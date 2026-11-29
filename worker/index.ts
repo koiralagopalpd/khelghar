@@ -97,7 +97,24 @@ export default {
         if(req.method==="PATCH"&&id){const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();if(!old)return json({error:"Room not found"},404);const room=JSON.parse(old.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(id));const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any);const next=state.room||{...room,...body,updatedAt:now};await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(next),next.status,next.isPublic?1:0,now,id).run();return json({item:next});}
         if(req.method==="DELETE"&&id){const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();if(!old)return json({ok:true});const room=JSON.parse(old.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await env.DB.prepare("DELETE FROM game_rooms WHERE id=?").bind(id).run();return json({ok:true});}
       }
-      if(table==="scoreClaims"&&req.method==="POST"){const claim=body.claim||body;if(claim.uid!==user.uid)return json({error:"Forbidden"},403);const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claim.id).first();if(exists)return json({points:0});const points=claim.won?25:5;await env.DB.prepare("INSERT INTO score_claims(id,uid,room_id,game_type,won,points,created_at) VALUES(?,?,?,?,?,?,?)").bind(claim.id,user.uid,claim.roomId,claim.gameType,claim.won?1:0,points,now).run();await env.DB.prepare("UPDATE users SET total_score=total_score+?,wins=wins+?,losses=losses+?,games_played=games_played+?,ludo_wins=ludo_wins+?,kaudi_wins=kaudi_wins+?,bagh_chal_wins=bagh_chal_wins+?,carrom_wins=carrom_wins+?,updated_at=? WHERE uid=?").bind(points,claim.won?1:0,claim.won?0:1,1,claim.won&&claim.gameType==="pasa_ludo"?1:0,claim.won&&claim.gameType==="kaudi_ludo"?1:0,claim.won&&claim.gameType==="bagh_chal"?1:0,claim.won&&claim.gameType==="carrom"?1:0,now,user.uid).run();return json({points});}
+      if(table==="scoreClaims"&&req.method==="POST"){
+        const claim=body.claim||body;if(claim.uid!==user.uid)return json({error:"Forbidden"},403);
+        const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claim.id).first();if(exists)return json({points:0});
+        if(claim.roomId){
+          if(claim.id!==claim.roomId+"_"+user.uid)return json({error:"Invalid score claim id"},400);
+          const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(claim.roomId)));
+          const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any),room=state.room;
+          if(!room||room.status!=="finished"||!room.playerUids?.includes(user.uid)||room.gameType!==claim.gameType)return json({error:"खेल सकिएपछि मात्र अंक दाबी गर्न मिल्छ।"},409);
+          const player=room.players?.find((p:any)=>p.uid===user.uid),winner=room.players?.find((p:any)=>p.uid===room.winnerUid);
+          if(!player)return json({error:"Player not found"},403);
+          const actualWon=claim.gameType==="carrom"&&winner?player.seatIndex%2===winner.seatIndex%2:room.winnerUid===user.uid;
+          if(Boolean(claim.won)!==actualWon)return json({error:"नतिजा मिलेन।"},403);
+        }
+        const points=claim.won?25:5;
+        await env.DB.prepare("INSERT INTO score_claims(id,uid,room_id,game_type,won,points,created_at) VALUES(?,?,?,?,?,?,?)").bind(claim.id,user.uid,claim.roomId||"",claim.gameType,claim.won?1:0,points,now).run();
+        await env.DB.prepare("UPDATE users SET total_score=total_score+?,wins=wins+?,losses=losses+?,games_played=games_played+?,ludo_wins=ludo_wins+?,kaudi_wins=kaudi_wins+?,bagh_chal_wins=bagh_chal_wins+?,carrom_wins=carrom_wins+?,updated_at=? WHERE uid=?").bind(points,claim.won?1:0,claim.won?0:1,1,claim.won&&claim.gameType==="pasa_ludo"?1:0,claim.won&&claim.gameType==="kaudi_ludo"?1:0,claim.won&&claim.gameType==="bagh_chal"?1:0,claim.won&&claim.gameType==="carrom"?1:0,now,user.uid).run();
+        return json({points});
+      }
       return json({error:"Unsupported operation",table,method:req.method},405);
     }
     if(path.startsWith("/api/room-hub/")){
