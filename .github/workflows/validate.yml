@@ -14,6 +14,7 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm run lint
+      - run: python scripts/check-d1-migrations.py
       - run: npm run build
       - run: test -f dist/_routes.json
       - run: npx wrangler@latest pages functions build functions --outdir .wrangler/pages-function-build
