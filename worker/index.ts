@@ -46,6 +46,7 @@ export default {
     if(path.startsWith("/api/data/")){
       const parts=path.slice("/api/data/".length).split("/").filter(Boolean);
       const table=parts[0], id=parts[1] ? decodeURIComponent(parts[1]) : "";
+      if(table==="username"&&req.method==="GET"&&id){const row=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE username_lower=?").bind(id.toLowerCase()).first<any>();return json({item:row||null});}
       const allowed=["users","friendRequests","chats","rooms","scoreClaims"];
       if(!allowed.includes(table))return json({error:"Unknown resource"},404);
       const body=req.method==="POST"||req.method==="PATCH" ? await req.json() as any : {};
