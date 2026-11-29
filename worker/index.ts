@@ -131,8 +131,8 @@ export default {
       }
       if(req.method==="GET"){
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
-        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
-        if(state.room&&!state.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid)&&room.status!=="waiting")return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
+        if(state.room&&!state.room.playerUids?.includes(user.uid)&&state.room.status!=="waiting")return json({error:"Forbidden"},403);
         return json({room:state.room||null});
       }
       if(req.method==="PUT"){
