@@ -724,6 +724,16 @@ export async function submitRoomMove(params: {
   }
 }
 
+// Permanently remove a game room. Used by the dashboard Dismiss action.
+export async function deleteGameRoom(roomId: string): Promise<void> {
+  const path = `rooms/${roomId}`;
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function deleteWaitingRoom(roomId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'rooms', roomId));
