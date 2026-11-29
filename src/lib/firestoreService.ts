@@ -868,8 +868,7 @@ export function subscribePublicWaitingRooms(
     (snap) => {
       const list = snap.docs
         .map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<GameRoom, 'id'>),
+          ...decodeGameRoom(d.id, d.data() as Record<string, unknown>),
         }))
         .filter((r) => r.status === 'waiting')
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
