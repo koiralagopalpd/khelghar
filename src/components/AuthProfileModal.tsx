@@ -1,21 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import {
-  User as FirebaseUser,
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
+import { CloudflareUser, createAccountWithEmail, signInWithEmail, signOutCloudflare, startGoogleSignIn } from '../lib/cloudflareAuth';
 import { Award, Check, Copy, Edit3, LogOut, Mail, RefreshCw, ShieldCheck, Trophy, UserCheck, X } from 'lucide-react';
-import { auth, googleProvider } from '../lib/firebase';
+
 import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/firestoreService';
 import { UserProfile } from '../types/game';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  firebaseUser: FirebaseUser | null;
+  firebaseUser: CloudflareUser | null;
   profile: UserProfile | null;
   onProfileCreated: (profile: UserProfile) => void;
   onAuthRefreshed?: () => void;
@@ -64,17 +57,14 @@ export const AuthProfileModal: React.FC<Props> = ({
     setUnauthorizedHost('');
     setCopiedHost(false);
     try {
-      const res = await signInWithPopup(auth, googleProvider);
-      if (!displayName && res.user.displayName) {
-        setDisplayName(res.user.displayName);
-      }
+      startGoogleSignIn();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('unauthorized-domain')) {
         const host = window.location.hostname;
         setUnauthorizedHost(host);
         setError(
-          `यो डोमेन (${host}) Firebase मा Authorized छैन। तलबाट कपी गरी Firebase Console → Authentication → Settings → Authorized domains मा थप्नुहोस्।`
+          `यो डोमेन (${host}) Google OAuth अनुमति नभएको डोमेन हो। Cloudflare Worker मा Google OAuth सेटअप जाँच्नुहोस्।`
         );
       } else if (msg.includes('popup-blocked')) {
         setError('ब्राउजरले Google Sign-In popup रोकेको छ। Popup अनुमति दिनुहोस् वा Email र Password बाट लगइन गर्नुहोस्।');
@@ -93,17 +83,16 @@ export const AuthProfileModal: React.FC<Props> = ({
     setInfoMsg('');
     try {
       if (emailMode === 'signup') {
-        const cred = await createUserWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
-        await sendEmailVerification(cred.user);
-        setInfoMsg('तपाईंको Email मा verification link पठाइएको छ। Verify गरेपछि तलको बटन थिच्नुहोस्।');
+        await createAccountWithEmail(emailInput.trim(), passwordInput);
+        setInfoMsg('खाता सफलतापूर्वक बन्यो। अब प्रोफाइल पूरा गर्नुहोस्।');
       } else {
-        await signInWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
+        await signInWithEmail(emailInput.trim(), passwordInput);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('operation-not-allowed')) {
         setError(
-          'Firebase Console → Authentication → Sign-in method मा गएर Email/Password Enable गर्नुहोस्, वा अहिले Google बाट सिधै लगइन गर्नुहोस्।'
+          'Cloudflare Email/Password सेवा अहिले उपलब्ध छैन।'
         );
       } else if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
         setError('Email वा Password मिलेन। कृपया जाँच गर्नुहोस्।');
@@ -122,12 +111,8 @@ export const AuthProfileModal: React.FC<Props> = ({
     setLoading(true);
     setError('');
     try {
-      await firebaseUser.reload();
-      await firebaseUser.getIdToken(true);
       onAuthRefreshed?.();
-      if (!auth.currentUser?.emailVerified) {
-        setError('Email अझै verify भएको छैन। कृपया inbox / spam folder हेर्नुहोस्।');
-      }
+      setInfoMsg('Cloudflare Session जाँच भयो।');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'जाँच गर्न सकिएन।');
     } finally {
@@ -140,8 +125,7 @@ export const AuthProfileModal: React.FC<Props> = ({
     setLoading(true);
     setError('');
     try {
-      await sendEmailVerification(firebaseUser);
-      setInfoMsg('Verification link फेरि पठाइएको छ।');
+      setInfoMsg('यो खातामा Email verification आवश्यक छैन।');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'पठाउन सकिएन।');
     } finally {
@@ -188,12 +172,12 @@ export const AuthProfileModal: React.FC<Props> = ({
   };
 
   const handleLogout = async () => {
-    await signOut(auth);
+    await signOutCloudflare();
     setEditingProfile(false);
     onClose();
   };
 
-  const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
+  const needsEmailVerification = false;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
