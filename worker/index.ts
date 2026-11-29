@@ -110,7 +110,7 @@ export default {
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
-  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const id=env.GAME_ROOMS.idFromName(path.slice(4));return env.GAME_ROOMS.get(id).fetch(req);}
+  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const id=env.GAME_ROOMS.idFromName(path.slice(4));return env.GAME_ROOMS.get(id).fetch(new Request(new URL("/ws", req.url), req));}
   return env.ASSETS.fetch(req);
  }
 };
