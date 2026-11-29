@@ -31,7 +31,7 @@ import {
   sendChatMessage,
   sendFriendRequest,
   subscribeChatMessages,
-} from '../lib/firestoreService';
+} from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
