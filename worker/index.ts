@@ -135,7 +135,7 @@ export default {
       if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
       const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
       if(action==="join"&&req.method==="POST"){
-        const player=await req.json() as any;if(!player||player.uid!==user.uid)return json({error:"Invalid player"},403);
+        const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
         const result=await stub.fetch("https://room.internal/join",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(player)});
