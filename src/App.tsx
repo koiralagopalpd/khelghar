@@ -41,7 +41,7 @@ import {
   toMillis,
   touchUserPresence,
   updateRoomControl,
-} from './lib/firestoreService';
+} from './lib/cloudflareService';
 import {
   clearActiveSession,
   loadActiveSession,
@@ -103,7 +103,7 @@ interface ReopenWaiting {
 }
 
 function GameShell() {
-  const [firebaseUser, setFirebaseUser] = useState<CloudflareUser | null>(null);
+  const [authUser, setAuthUser] = useState<CloudflareUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
@@ -309,7 +309,7 @@ function GameShell() {
   // Auth listener
   useEffect(() => {
     const unsub = onCloudflareAuthStateChanged((user) => {
-      setFirebaseUser(user);
+      setAuthUser(user);
       setAuthReady(true);
       if (!user) {
         setProfile(null);
@@ -328,23 +328,23 @@ function GameShell() {
     return () => unsub();
   }, []);
 
-  // Firestore listeners (only attached when authenticated & email verified)
+  // Cloudflare data listeners (only attached when authenticated & email verified)
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
-    if (!firebaseUser.emailVerified) {
+    if (!authReady || !authUser) return;
+    if (!authUser.emailVerified) {
       setShowAuthModal(true);
       return;
     }
 
     let promptedOnce = false;
-    const unsubProfile = subscribeUserProfile(firebaseUser.uid, (prof) => {
+    const unsubProfile = subscribeUserProfile(authUser.uid, (prof) => {
       setProfile(prof);
       if (!prof && !promptedOnce) {
         promptedOnce = true;
         setShowAuthModal(true);
       }
     });
-    const unsubFriends = subscribeFriendRequests(firebaseUser.uid, setFriendRequests);
+    const unsubFriends = subscribeFriendRequests(authUser.uid, setFriendRequests);
     const unsubBoard = subscribeLeaderboard(setLeaderboard);
     const unsubRooms = subscribePublicWaitingRooms(setPublicRooms);
 
@@ -353,7 +353,7 @@ function GameShell() {
       getRoomById(pendingRoomId)
         .then((rm) => {
           setPendingRoomId(null);
-          if (rm && rm.status === 'playing' && rm.playerUids.includes(firebaseUser.uid)) {
+          if (rm && rm.status === 'playing' && rm.playerUids.includes(authUser.uid)) {
             const ctrl = getRoomControl(rm);
             if (ctrl?.phase && ctrl.phase !== 'active') {
               clearActiveSession();
@@ -371,7 +371,7 @@ function GameShell() {
     }
 
     // Track user's unresolved rooms; incoming exit_pending & reopen_pending pop up directly over any screen
-    const unsubMyActive = subscribeMyActiveRooms(firebaseUser.uid, (myRooms) => {
+    const unsubMyActive = subscribeMyActiveRooms(authUser.uid, (myRooms) => {
       setMyActiveRooms(myRooms);
     });
 
@@ -383,7 +383,7 @@ function GameShell() {
       unsubMyActive();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, firebaseUser, authRefreshTick]);
+  }, [authReady, authUser, authRefreshTick]);
 
   // Listen to my chat threads for instant incoming Challenges, Rejects, Reopens, Exit Requests & In-Game Bubbles
   const outgoingRef = useRef(outgoingChallenge);
@@ -392,8 +392,8 @@ function GameShell() {
   activeRoomRef.current = activeRoom;
 
   useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified) return;
-    const myUid = firebaseUser.uid;
+    if (!authReady || !authUser?.emailVerified) return;
+    const myUid = authUser.uid;
     const unsub = subscribeMyChats(myUid, async (threads) => {
       const serverNow = getServerNowMs();
       const isInitialSnapshot = !threadsInitializedRef.current;
@@ -494,7 +494,7 @@ function GameShell() {
       }
     });
     return () => unsub();
-  }, [authReady, firebaseUser, showToast, triggerBubble]);
+  }, [authReady, authUser, showToast, triggerBubble]);
 
   // Direct fast subscription on all opponent chat threads while playing online (2P and 4P instant In-Game Bubbles)
   useEffect(() => {
@@ -614,7 +614,7 @@ function GameShell() {
 
   // Active Multiplayer Room listener + Pause / Dismiss / Reject-Exit sync
   useEffect(() => {
-    if (!activeRoom?.id || !firebaseUser) return;
+    if (!activeRoom?.id || !authUser) return;
     const unsub = subscribeRoom(activeRoom.id, (updated) => {
       if (!updated) {
         setShowExitChoiceModal(false);
@@ -663,7 +663,7 @@ function GameShell() {
       }
     });
     return () => unsub();
-  }, [activeRoom?.id, firebaseUser, showToast]);
+  }, [activeRoom?.id, authUser, showToast]);
 
   // Auto-execute requested Exit action (Pause or Dismiss) after 45s with no reaction
   useEffect(() => {
@@ -698,7 +698,7 @@ function GameShell() {
 
         const requestedAction = freshCtrl.exitAction ?? 'pause';
         if (requestedAction === 'dismiss') {
-          // A timeout-Dismiss must remove the Firestore document, not only
+          // A timeout-Dismiss must remove the Cloudflare room record, not only
           // mark it finished (finished rooms can reappear in stale clients).
           await deleteGameRoom(fresh.id);
           setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
@@ -2163,7 +2163,7 @@ function GameShell() {
       <AuthProfileModal
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}
-        firebaseUser={firebaseUser}
+        authUser={authUser}
         profile={profile}
         onProfileCreated={(created) => setProfile(created)}
         onAuthRefreshed={() => setAuthRefreshTick((t) => t + 1)}
