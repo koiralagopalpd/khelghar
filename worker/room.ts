@@ -49,6 +49,7 @@ export class GameRoomHub {
           const oldBoard={...(existing.gameState||{})}, newBoard={...(room.gameState||{})};
           delete oldBoard._roomControl; delete newBoard._roomControl;
           const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
+          if (existing.status === "waiting" && boardChanged && existing.hostUid!==actor) return new Response("Only the host may change a waiting room state",{status:403});
           if (existing.status === "playing" && boardChanged && room.moveCount===existing.moveCount) return new Response("A game-state change must increment the move counter",{status:409});
           if (existing.status === "playing" && boardChanged) {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
