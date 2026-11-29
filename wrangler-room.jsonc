@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "khelghar-room-hub",
+  "main": "worker/room-worker.ts",
+  "compatibility_date": "2026-11-30",
+  "durable_objects": {
+    "bindings": [{ "name": "GAME_ROOMS", "class_name": "GameRoomHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoomHub"] }]
+}
