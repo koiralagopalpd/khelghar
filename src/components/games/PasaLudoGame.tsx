@@ -241,13 +241,18 @@ export const PasaLudoGame: React.FC<Props> = ({
   const myColorIdx = state.colorIndices[mySeat] ?? 0;
   const viewTurns = (3 - myColorIdx + 4) % 4;
 
+  const roomControlPhase = (
+    room?.gameState as { _roomControl?: { phase?: string } } | undefined
+  )?._roomControl?.phase;
+
   const canActNow = useMemo(() => {
     if (state.phase === 'finished') return false;
     if (mode === 'online') {
+      if (roomControlPhase && roomControlPhase !== 'active') return false;
       return room?.status === 'playing' && mySeat === state.turnSeat;
     }
     return state.turnSeat === 0;
-  }, [state.phase, state.turnSeat, mode, room, mySeat]);
+  }, [state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   useEffect(() => {
     if (state.phase === 'finished' && state.winnerSeat !== null) {
@@ -271,16 +276,26 @@ export const PasaLudoGame: React.FC<Props> = ({
 
   const commitNextState = async (next: PasaLudoState) => {
     if (mode === 'online' && room) {
+      if (roomControlPhase && roomControlPhase !== 'active') return;
       const winnerPlayer =
         next.winnerSeat !== null ? room.players.find((p) => p.seatIndex === next.winnerSeat) : undefined;
-      await submitRoomMove({
-        roomId: room.id,
-        moveCount: room.moveCount + 1,
-        currentTurnSeat: next.turnSeat,
-        gameState: next as unknown as Record<string, unknown>,
-        winnerUid: winnerPlayer?.uid || '',
-        winnerName: winnerPlayer?.displayName || '',
-      });
+      const existingCtrl = (room.gameState as Record<string, unknown> | undefined)?._roomControl;
+      const payloadState: Record<string, unknown> = {
+        ...(next as unknown as Record<string, unknown>),
+        ...(existingCtrl ? { _roomControl: existingCtrl } : {}),
+      };
+      try {
+        await submitRoomMove({
+          roomId: room.id,
+          moveCount: room.moveCount + 1,
+          currentTurnSeat: next.turnSeat,
+          gameState: payloadState,
+          winnerUid: winnerPlayer?.uid || '',
+          winnerName: winnerPlayer?.displayName || '',
+        });
+      } catch {
+        // Room snapshot reconciles state
+      }
     } else {
       setLocalState(next);
     }
@@ -470,7 +485,11 @@ export const PasaLudoGame: React.FC<Props> = ({
     return null;
   };
 
-  const renderCornerBadge = (seat: number | null, verticalSide: 'top' | 'bottom') => {
+  const renderCornerBadge = (
+    seat: number | null,
+    verticalSide: 'top' | 'bottom',
+    horizSide: 'left' | 'right'
+  ) => {
     if (seat === null) return <div />;
     const theme = COLOR_THEMES[state.colorIndices[seat]];
     const homeCount = state.tokens[seat].filter((p) => p === 56).length;
@@ -492,7 +511,7 @@ export const PasaLudoGame: React.FC<Props> = ({
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
-        <InGameSpeechBubble text={bubbleText} side={verticalSide} />
+        <InGameSpeechBubble text={bubbleText} side={verticalSide} align={horizSide} />
         <div className="flex items-center gap-1.5 min-w-0">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
@@ -511,7 +530,9 @@ export const PasaLudoGame: React.FC<Props> = ({
           <span className="font-mono-tabular text-xs font-bold text-amber-300">
             {homeCount}/4
           </span>
-          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {isMe && onSendInGameChat && (
+            <InGameChatTrigger onSend={onSendInGameChat} align={horizSide} />
+          )}
         </div>
       </div>
     );
@@ -583,8 +604,8 @@ export const PasaLudoGame: React.FC<Props> = ({
           className="w-full grid grid-cols-2 gap-1.5"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
         >
-          {renderCornerBadge(tlSeat, 'top')}
-          {renderCornerBadge(trSeat, 'top')}
+          {renderCornerBadge(tlSeat, 'top', 'left')}
+          {renderCornerBadge(trSeat, 'top', 'right')}
         </div>
 
         {/* Square 15x15 Rotated Board */}
@@ -761,8 +782,8 @@ export const PasaLudoGame: React.FC<Props> = ({
           className="w-full grid grid-cols-2 gap-1.5"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
         >
-          {renderCornerBadge(blSeat, 'bottom')}
-          {renderCornerBadge(brSeat, 'bottom')}
+          {renderCornerBadge(blSeat, 'bottom', 'left')}
+          {renderCornerBadge(brSeat, 'bottom', 'right')}
         </div>
       </div>
 

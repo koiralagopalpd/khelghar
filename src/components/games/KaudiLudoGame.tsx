@@ -234,11 +234,18 @@ export const KaudiLudoGame: React.FC<Props> = ({
   const mySeatMap = state.seatIndices[mySeat] ?? 0;
   const viewTurns = mySeatMap;
 
+  const roomControlPhase = (
+    room?.gameState as { _roomControl?: { phase?: string } } | undefined
+  )?._roomControl?.phase;
+
   const canActNow = useMemo(() => {
     if (state.phase === 'finished') return false;
-    if (mode === 'online') return room?.status === 'playing' && mySeat === state.turnSeat;
+    if (mode === 'online') {
+      if (roomControlPhase && roomControlPhase !== 'active') return false;
+      return room?.status === 'playing' && mySeat === state.turnSeat;
+    }
     return state.turnSeat === 0;
-  }, [state.phase, state.turnSeat, mode, room, mySeat]);
+  }, [state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   useEffect(() => {
     if (state.phase === 'finished' && state.winnerSeat !== null) {
@@ -261,16 +268,26 @@ export const KaudiLudoGame: React.FC<Props> = ({
 
   const commitState = async (next: KaudiLudoState) => {
     if (mode === 'online' && room) {
+      if (roomControlPhase && roomControlPhase !== 'active') return;
       const winnerPlayer =
         next.winnerSeat !== null ? room.players.find((p) => p.seatIndex === next.winnerSeat) : undefined;
-      await submitRoomMove({
-        roomId: room.id,
-        moveCount: room.moveCount + 1,
-        currentTurnSeat: next.turnSeat,
-        gameState: next as unknown as Record<string, unknown>,
-        winnerUid: winnerPlayer?.uid || '',
-        winnerName: winnerPlayer?.displayName || '',
-      });
+      const existingCtrl = (room.gameState as Record<string, unknown> | undefined)?._roomControl;
+      const payloadState: Record<string, unknown> = {
+        ...(next as unknown as Record<string, unknown>),
+        ...(existingCtrl ? { _roomControl: existingCtrl } : {}),
+      };
+      try {
+        await submitRoomMove({
+          roomId: room.id,
+          moveCount: room.moveCount + 1,
+          currentTurnSeat: next.turnSeat,
+          gameState: payloadState,
+          winnerUid: winnerPlayer?.uid || '',
+          winnerName: winnerPlayer?.displayName || '',
+        });
+      } catch {
+        // Room snapshot reconciles state
+      }
     } else {
       setLocalState(next);
     }

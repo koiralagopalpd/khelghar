@@ -55,6 +55,12 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   }
 }
 
+let serverClockOffsetMs = 0;
+
+export function getServerNowMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
 export function subscribeUserProfile(
   uid: string,
   onData: (profile: UserProfile | null) => void
@@ -63,7 +69,18 @@ export function subscribeUserProfile(
   return onSnapshot(
     doc(db, 'users', uid),
     (snap) => {
-      onData(snap.exists() ? (snap.data() as UserProfile) : null);
+      if (snap.exists()) {
+        const data = snap.data() as UserProfile;
+        if (!snap.metadata.hasPendingWrites) {
+          const updatedMs = toMillis(data.updatedAt);
+          if (updatedMs > 0) {
+            serverClockOffsetMs = updatedMs - Date.now();
+          }
+        }
+        onData(data);
+      } else {
+        onData(null);
+      }
     },
     (error) => handleFirestoreError(error, OperationType.GET, path)
   );
@@ -165,9 +182,9 @@ export async function updateUserDisplayName(
   }
 }
 
-export const ONLINE_THRESHOLD_MS = 55_000;
+export const ONLINE_THRESHOLD_MS = 75_000;
 
-export function isUserOnline(profile: UserProfile | null | undefined, nowMs = Date.now()): boolean {
+export function isUserOnline(profile: UserProfile | null | undefined, nowMs = getServerNowMs()): boolean {
   if (!profile) return false;
   const lastMs = toMillis(profile.updatedAt);
   if (!lastMs) return false;
@@ -369,7 +386,7 @@ export async function fetchRecentThreadMessages(chatId: string, uid: string): Pr
     const q = query(
       collection(db, 'chats', chatId, 'messages'),
       where('participants', 'array-contains', uid),
-      limit(40)
+      limit(60)
     );
     const snap = await getDocs(q);
     return snap.docs
@@ -417,7 +434,7 @@ export function subscribeMyChats(
   const q = query(
     collection(db, 'chats'),
     where('participants', 'array-contains', uid),
-    limit(30)
+    limit(50)
   );
   return onSnapshot(
     q,
@@ -446,7 +463,9 @@ export async function sendChatMessage(params: {
   const cleanText = params.text.trim().slice(0, 500);
   if (!cleanText) return;
 
-  const msgId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  // Inverted timestamp with '0_' prefix so newest messages always sort FIRST in doc-ID order
+  const invTs = String(Math.max(0, 9_999_999_999_999 - Date.now())).padStart(13, '0');
+  const msgId = `0_${invTs}_${Math.random().toString(36).slice(2, 8)}`;
   const batch = writeBatch(db);
   const chatRef = doc(db, 'chats', chatId);
   const msgRef = doc(db, 'chats', chatId, 'messages', msgId);
@@ -675,22 +694,40 @@ export async function updateRoomControl(params: {
   statusOverride?: 'playing' | 'finished';
 }): Promise<void> {
   const path = `rooms/${params.room.id}`;
-  const nextGameState: Record<string, unknown> = {
-    ...(params.room.gameState || {}),
-    _roomControl: params.control,
-  };
-  try {
-    await updateDoc(doc(db, 'rooms', params.room.id), {
-      status: params.statusOverride ?? params.room.status,
-      currentTurnSeat: params.room.currentTurnSeat,
-      winnerUid: params.room.winnerUid || '',
-      winnerName: params.room.winnerName || '',
-      moveCount: params.room.moveCount + 1,
+  const roomRef = doc(db, 'rooms', params.room.id);
+
+  const attemptWrite = async (targetRoom: GameRoom) => {
+    const nextGameState: Record<string, unknown> = {
+      ...(targetRoom.gameState || {}),
+      _roomControl: params.control,
+    };
+    await updateDoc(roomRef, {
+      status: params.statusOverride ?? targetRoom.status,
+      currentTurnSeat: targetRoom.currentTurnSeat,
+      winnerUid: targetRoom.winnerUid || '',
+      winnerName: targetRoom.winnerName || '',
+      moveCount: targetRoom.moveCount + 1,
       gameState: nextGameState,
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  };
+
+  try {
+    await attemptWrite(params.room);
+  } catch (firstErr) {
+    try {
+      const snap = await getDoc(roomRef);
+      if (snap.exists()) {
+        const latest = { id: snap.id, ...(snap.data() as Omit<GameRoom, 'id'>) };
+        if (latest.status === 'playing') {
+          await attemptWrite(latest);
+          return;
+        }
+      }
+      handleFirestoreError(firstErr, OperationType.UPDATE, path);
+    } catch (retryErr) {
+      handleFirestoreError(retryErr, OperationType.UPDATE, path);
+    }
   }
 }
 
@@ -750,7 +787,7 @@ export function subscribeMyActiveRooms(
   const q = query(
     collection(db, 'rooms'),
     where('playerUids', 'array-contains', uid),
-    limit(15)
+    limit(100)
   );
   return onSnapshot(
     q,

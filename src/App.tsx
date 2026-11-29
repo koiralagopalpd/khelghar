@@ -21,6 +21,7 @@ import {
   fetchRecentThreadMessages,
   getPairId,
   getRoomById,
+  getServerNowMs,
   joinGameRoomByCode,
   sendChatMessage,
   sendInGameChatBurst,
@@ -286,9 +287,28 @@ function GameShell() {
         .catch(() => setPendingRoomId(null));
     }
 
-    // Track user's playing/waiting rooms passively for Dashboard & Lobby (NEVER force-hijack into board!)
+    // Track user's playing/waiting rooms passively for Dashboard & Lobby,
+    // surfacing ONLY an active incoming exit_pending request directed at this player.
     const unsubMyActive = subscribeMyActiveRooms(firebaseUser.uid, (myRooms) => {
       setMyActiveRooms(myRooms);
+      const pendingExitRoom = myRooms.find((r) => {
+        if (r.status !== 'playing') return false;
+        const ctrl = getRoomControl(r);
+        return (
+          ctrl?.phase === 'exit_pending' &&
+          ctrl.exitRequestedByUid &&
+          ctrl.exitRequestedByUid !== firebaseUser.uid &&
+          activeRoomRef.current?.id !== r.id
+        );
+      });
+      if (pendingExitRoom) {
+        lastRoomControlPhaseRef.current = 'exit_pending';
+        setShowSocialDrawer(false);
+        setShowLobbyModal(false);
+        setActiveRoom(pendingExitRoom);
+        setPlayMode('online');
+        setActiveGame(pendingExitRoom.gameType);
+      }
     });
 
     return () => {
@@ -311,8 +331,9 @@ function GameShell() {
     if (!authReady || !firebaseUser?.emailVerified) return;
     const myUid = firebaseUser.uid;
     const unsub = subscribeMyChats(myUid, async (threads) => {
-      const now = Date.now();
+      const serverNow = getServerNowMs();
       const isInitialSnapshot = !threadsInitializedRef.current;
+      threadsInitializedRef.current = true;
 
       for (const th of threads) {
         const lastAt = toMillis(th.lastMessageAt);
@@ -320,9 +341,8 @@ function GameShell() {
         lastSeenThreadAtRef.current[th.id] = Math.max(prevSeenAt, lastAt);
 
         if (th.lastSenderUid === myUid) continue;
-        // On initial mount, only inspect threads touched in the last 90s; afterwards inspect any newly updated thread regardless of clock skew
         if (isInitialSnapshot) {
-          if (!lastAt || now - lastAt > 90_000) continue;
+          if (!lastAt || serverNow - lastAt > 90_000) continue;
         } else if (lastAt && lastAt <= prevSeenAt) {
           continue;
         }
@@ -334,48 +354,49 @@ function GameShell() {
 
           if (m.senderUid === myUid) continue;
           const createdMs = toMillis(m.createdAt);
-          const ageMs = createdMs ? Math.max(0, now - createdMs) : 0;
+          const ageMs = createdMs ? Math.max(0, serverNow - createdMs) : 0;
 
-          if (m.inviteGameType === 'INGAME' && ageMs <= 20_000) {
-            if (activeRoomRef.current?.id === m.inviteRoomId) {
+          if (m.inviteGameType === 'INGAME') {
+            if ((!isInitialSnapshot || ageMs <= 20_000) && activeRoomRef.current?.id === m.inviteRoomId) {
               triggerBubble(m.senderUid, m.text);
               soundFX.playPlace();
             }
             continue;
           }
 
-          if (m.inviteGameType === 'REJECT' && ageMs <= 90_000) {
-            const curOut = outgoingRef.current;
-            if (curOut && curOut.roomId === m.inviteRoomId && outgoingHandledRef.current !== curOut.roomId) {
-              outgoingHandledRef.current = curOut.roomId;
-              deleteWaitingRoom(curOut.roomId);
-              setOutgoingChallenge(null);
-              showToast(`${curOut.targetUser.displayName} अहिले व्यस्त हुनुहुन्छ (Busy)!`, 'warn');
+          if (m.inviteGameType === 'REJECT') {
+            if (!isInitialSnapshot || ageMs <= 90_000) {
+              const curOut = outgoingRef.current;
+              if (curOut && curOut.roomId === m.inviteRoomId && outgoingHandledRef.current !== curOut.roomId) {
+                outgoingHandledRef.current = curOut.roomId;
+                deleteWaitingRoom(curOut.roomId);
+                setOutgoingChallenge(null);
+                showToast(`${curOut.targetUser.displayName} अहिले व्यस्त हुनुहुन्छ (Busy)!`, 'warn');
+              }
             }
             continue;
           }
 
           if (m.inviteGameType === 'CHALLENGE' && m.inviteRoomId) {
+            if (isInitialSnapshot && ageMs > 50_000) continue;
             const rm = await getRoomById(m.inviteRoomId);
             if (!rm || rm.status !== 'waiting' || rm.playerUids.includes(myUid)) continue;
             const inv = getRoomInvite(rm);
-            const serverRemaining = inv?.expiresAtMs ? inv.expiresAtMs - Date.now() : 45_000;
-            // Even with slight clock skew, if the room is still waiting and message arrived recently, grant up to 45s
+            const serverRemaining = inv?.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
             const localRemaining =
-              serverRemaining > 0 && serverRemaining <= 48_000 ? serverRemaining : 45_000;
-            if (!isInitialSnapshot || ageMs <= 45_000) {
-              soundFX.playPlace();
-              setIncomingChallenge({
-                room: rm,
-                fromUid: m.senderUid,
-                fromName: m.senderName,
-                expiresAtMs: Date.now() + localRemaining,
-              });
-            }
+              serverRemaining > 0 && serverRemaining <= 50_000 ? serverRemaining : 45_000;
+            soundFX.playPlace();
+            setIncomingChallenge({
+              room: rm,
+              fromUid: m.senderUid,
+              fromName: m.senderName,
+              expiresAtMs: Date.now() + localRemaining,
+            });
             continue;
           }
 
-          if (m.inviteGameType === 'EXIT_REQ' && m.inviteRoomId && (!isInitialSnapshot || ageMs <= 45_000)) {
+          if (m.inviteGameType === 'EXIT_REQ' && m.inviteRoomId) {
+            if (isInitialSnapshot && ageMs > 50_000) continue;
             const rm = await getRoomById(m.inviteRoomId);
             const ctrl = getRoomControl(rm);
             if (rm && rm.status === 'playing' && ctrl?.phase === 'exit_pending' && ctrl.exitRequestedByUid !== myUid) {
@@ -389,7 +410,8 @@ function GameShell() {
             continue;
           }
 
-          if (m.inviteGameType === 'REOPEN' && m.inviteRoomId && (!isInitialSnapshot || ageMs <= 45_000)) {
+          if (m.inviteGameType === 'REOPEN' && m.inviteRoomId) {
+            if (isInitialSnapshot && ageMs > 60_000) continue;
             if (activeRoomRef.current?.id === m.inviteRoomId) continue;
             const rm = await getRoomById(m.inviteRoomId);
             const ctrl = getRoomControl(rm);
@@ -400,33 +422,34 @@ function GameShell() {
           }
         }
       }
-      threadsInitializedRef.current = true;
     });
     return () => unsub();
   }, [authReady, firebaseUser, showToast, triggerBubble]);
 
-  // Direct fast subscription on 2P friend chat while playing online (for instant In-Game Bubbles)
+  // Direct fast subscription on all opponent chat threads while playing online (2P and 4P instant In-Game Bubbles)
   useEffect(() => {
-    if (!profile || !activeRoom || activeRoom.players.length !== 2) return;
-    const other = activeRoom.players.find((p) => p.uid !== profile.uid);
-    if (!other) return;
-    const chatId = getPairId(profile.uid, other.uid);
+    if (!profile || !activeRoom || activeRoom.players.length < 2) return;
+    const others = activeRoom.players.filter((p) => p.uid !== profile.uid);
+    if (others.length === 0) return;
     const roomId = activeRoom.id;
-    const unsub = subscribeChatMessages(chatId, profile.uid, (msgs) => {
-      const now = Date.now();
-      for (const m of msgs) {
-        if (seenChatMsgIdsRef.current.has(m.id)) continue;
-        seenChatMsgIdsRef.current.add(m.id);
-        if (m.senderUid === profile.uid) continue;
-        const createdMs = toMillis(m.createdAt);
-        const ageMs = createdMs ? Math.max(0, now - createdMs) : 0;
-        if (m.inviteGameType === 'INGAME' && m.inviteRoomId === roomId && ageMs <= 20_000) {
-          triggerBubble(m.senderUid, m.text);
-          soundFX.playPlace();
+    const unsubs = others.map((other) => {
+      const chatId = getPairId(profile.uid, other.uid);
+      return subscribeChatMessages(chatId, profile.uid, (msgs) => {
+        const serverNow = getServerNowMs();
+        for (const m of msgs) {
+          if (seenChatMsgIdsRef.current.has(m.id)) continue;
+          seenChatMsgIdsRef.current.add(m.id);
+          if (m.senderUid === profile.uid) continue;
+          const createdMs = toMillis(m.createdAt);
+          const ageMs = createdMs ? Math.max(0, serverNow - createdMs) : 0;
+          if (m.inviteGameType === 'INGAME' && m.inviteRoomId === roomId && ageMs <= 20_000) {
+            triggerBubble(m.senderUid, m.text);
+            soundFX.playPlace();
+          }
         }
-      }
+      });
     });
-    return () => unsub();
+    return () => unsubs.forEach((u) => u());
   }, [profile, activeRoom?.id, activeRoom?.players, triggerBubble]);
 
   // Subscribe to Outgoing Challenge Room: auto-start when B joins!
@@ -504,12 +527,19 @@ function GameShell() {
     showToast(`${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`, 'warn');
   }, [nowTick, outgoingChallenge, profile, showToast]);
 
-  // Incoming Challenge 45s auto-expire
+  // Incoming Challenge 45s auto-expire + auto-dismiss if host cancels or room disappears
   useEffect(() => {
     if (!incomingChallenge) return;
     if (nowTick >= incomingChallenge.expiresAtMs) {
       setIncomingChallenge(null);
+      return;
     }
+    const unsub = subscribeRoom(incomingChallenge.room.id, (rm) => {
+      if (!rm || rm.status !== 'waiting') {
+        setIncomingChallenge(null);
+      }
+    });
+    return () => unsub();
   }, [nowTick, incomingChallenge]);
 
   // Active Multiplayer Room listener + Pause / Dismiss sync
@@ -557,16 +587,17 @@ function GameShell() {
     return () => unsub();
   }, [activeRoom?.id, firebaseUser, showToast]);
 
-  // Auto-pause after 45s if Exit Request gets no reaction
+  // Auto-pause after 45s if Exit Request gets no reaction (with 2.5s non-requester fallback so B never hangs at 0s)
   useEffect(() => {
     if (!activeRoom || !profile) return;
     const ctrl = getRoomControl(activeRoom);
     if (!ctrl || ctrl.phase !== 'exit_pending') return;
-    if (ctrl.exitRequestedByUid !== profile.uid) return;
 
     const key = `${activeRoom.id}_${activeRoom.moveCount}`;
     const localDeadline = exitLocalDeadlinesRef.current[key] ?? (Date.now() + 45_000);
-    if (nowTick < localDeadline) return;
+    const isRequester = ctrl.exitRequestedByUid === profile.uid;
+    const triggerAt = isRequester ? localDeadline : localDeadline + 2500;
+    if (nowTick < triggerAt) return;
 
     if (autoPausedExitKeyRef.current === key) return;
     autoPausedExitKeyRef.current = key;
@@ -575,13 +606,20 @@ function GameShell() {
       try {
         const fresh = (await getRoomById(activeRoom.id)) ?? activeRoom;
         const freshCtrl = getRoomControl(fresh);
-        if (fresh.status !== 'playing' || freshCtrl?.phase !== 'exit_pending') return;
+        if (fresh.status !== 'playing' || freshCtrl?.phase !== 'exit_pending') {
+          lastRoomControlPhaseRef.current = freshCtrl?.phase ?? 'paused';
+          setActiveRoom(null);
+          setActiveGame(null);
+          setShowLobbyModal(false);
+          clearActiveSession();
+          return;
+        }
 
         await updateRoomControl({
           room: fresh,
           control: {
             phase: 'paused',
-            pausedByUid: profile.uid,
+            pausedByUid: freshCtrl.exitRequestedByUid || profile.uid,
             pausedAtMs: Date.now(),
           },
           statusOverride: 'playing',
@@ -607,6 +645,7 @@ function GameShell() {
         // Fallback return cleanly to dashboard if room already changed
         setActiveRoom(null);
         setActiveGame(null);
+        setShowLobbyModal(false);
         clearActiveSession();
       }
     })();
@@ -656,15 +695,35 @@ function GameShell() {
     setShowLobbyModal(true);
   };
 
-  const handleEnterRoom = (room: GameRoom) => {
-    lastRoomControlPhaseRef.current = getRoomControl(room)?.phase ?? 'active';
-    setActiveRoom(room);
-    if (room.status === 'playing') {
-      setPlayMode('online');
-      setActiveGame(room.gameType);
-      setShowLobbyModal(false);
-    } else {
-      setShowLobbyModal(true);
+  const handleEnterRoom = async (room: GameRoom) => {
+    try {
+      const fresh = (await getRoomById(room.id)) ?? room;
+      const ctrl = getRoomControl(fresh);
+      if (fresh.status === 'finished' || ctrl?.phase === 'dismissed') {
+        setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
+        showToast('यो खेल पहिले नै समाप्त वा खारेज भइसकेको छ।', 'warn');
+        return;
+      }
+      lastRoomControlPhaseRef.current = ctrl?.phase ?? 'active';
+      setActiveRoom(fresh);
+      if (fresh.status === 'playing') {
+        setPlayMode('online');
+        setActiveGame(fresh.gameType);
+        setShowLobbyModal(false);
+        setShowSocialDrawer(false);
+      } else {
+        setShowLobbyModal(true);
+      }
+    } catch {
+      lastRoomControlPhaseRef.current = getRoomControl(room)?.phase ?? 'active';
+      setActiveRoom(room);
+      if (room.status === 'playing') {
+        setPlayMode('online');
+        setActiveGame(room.gameType);
+        setShowLobbyModal(false);
+      } else {
+        setShowLobbyModal(true);
+      }
     }
   };
 
@@ -734,6 +793,14 @@ function GameShell() {
     try {
       const fresh = (await getRoomById(activeRoom.id)) ?? activeRoom;
       const ctrl = getRoomControl(fresh);
+      if (fresh.status !== 'playing' || ctrl?.phase === 'paused' || ctrl?.phase === 'dismissed') {
+        lastRoomControlPhaseRef.current = ctrl?.phase ?? 'paused';
+        setActiveRoom(null);
+        setActiveGame(null);
+        setShowLobbyModal(false);
+        clearActiveSession();
+        return;
+      }
       if (acceptPause) {
         lastRoomControlPhaseRef.current = 'paused';
         await updateRoomControl({
@@ -879,6 +946,7 @@ function GameShell() {
     if (!incomingChallenge || !profile) return;
     const { room } = incomingChallenge;
     setIncomingChallenge(null);
+    setShowSocialDrawer(false);
     try {
       const joined = await joinGameRoomByCode(room.id, profile);
       lastRoomControlPhaseRef.current = 'active';

@@ -305,11 +305,18 @@ export const BaghChalGame: React.FC<Props> = ({
   const myOnlineSide: 'G' | 'T' = mySeat === 0 ? 'G' : 'T';
   const mySide: 'G' | 'T' = mode === 'online' ? myOnlineSide : aiPlayerSide;
 
+  const roomControlPhase = (
+    room?.gameState as { _roomControl?: { phase?: string } } | undefined
+  )?._roomControl?.phase;
+
   const canActNow = useMemo(() => {
     if (state.winner) return false;
-    if (mode === 'online') return room?.status === 'playing' && state.turn === myOnlineSide;
+    if (mode === 'online') {
+      if (roomControlPhase && roomControlPhase !== 'active') return false;
+      return room?.status === 'playing' && state.turn === myOnlineSide;
+    }
     return state.turn === aiPlayerSide;
-  }, [state.winner, state.turn, mode, room, myOnlineSide, aiPlayerSide]);
+  }, [state.winner, state.turn, mode, room, myOnlineSide, aiPlayerSide, roomControlPhase]);
 
   const goatPlayerName = useMemo(() => {
     if (mode === 'online' && room) return room.players.find((p) => p.seatIndex === 0)?.displayName || 'बाख्रा';
@@ -343,16 +350,26 @@ export const BaghChalGame: React.FC<Props> = ({
   const commitState = async (next: BaghChalState) => {
     setSelectedIdx(null);
     if (mode === 'online' && room) {
+      if (roomControlPhase && roomControlPhase !== 'active') return;
       const winnerSeat = next.winner === 'G' ? 0 : next.winner === 'T' ? 1 : -1;
       const winnerPlayer = winnerSeat >= 0 ? room.players.find((p) => p.seatIndex === winnerSeat) : undefined;
-      await submitRoomMove({
-        roomId: room.id,
-        moveCount: room.moveCount + 1,
-        currentTurnSeat: next.turn === 'G' ? 0 : 1,
-        gameState: next as unknown as Record<string, unknown>,
-        winnerUid: winnerPlayer?.uid || '',
-        winnerName: winnerPlayer?.displayName || '',
-      });
+      const existingCtrl = (room.gameState as Record<string, unknown> | undefined)?._roomControl;
+      const payloadState: Record<string, unknown> = {
+        ...(next as unknown as Record<string, unknown>),
+        ...(existingCtrl ? { _roomControl: existingCtrl } : {}),
+      };
+      try {
+        await submitRoomMove({
+          roomId: room.id,
+          moveCount: room.moveCount + 1,
+          currentTurnSeat: next.turn === 'G' ? 0 : 1,
+          gameState: payloadState,
+          winnerUid: winnerPlayer?.uid || '',
+          winnerName: winnerPlayer?.displayName || '',
+        });
+      } catch {
+        // Room snapshot reconciles state
+      }
     } else {
       setLocalState(next);
     }

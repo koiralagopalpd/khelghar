@@ -430,11 +430,20 @@ export const CarromGame: React.FC<Props> = ({
     return getCanonicalStrikerPos(activeSide, offset);
   }, [activeSide, state.turnSeat, mySeat, strikerOffset]);
 
+  const roomControlPhase = (
+    room?.gameState as { _roomControl?: { phase?: string } } | undefined
+  )?._roomControl?.phase;
+  const roomControlPhaseRef = useRef(roomControlPhase);
+  roomControlPhaseRef.current = roomControlPhase;
+
   const canShoot = useMemo(() => {
     if (isSimulating || state.winnerSeat !== null) return false;
-    if (mode === 'online') return room?.status === 'playing' && mySeat === state.turnSeat;
+    if (mode === 'online') {
+      if (roomControlPhase && roomControlPhase !== 'active') return false;
+      return room?.status === 'playing' && mySeat === state.turnSeat;
+    }
     return state.turnSeat === 0;
-  }, [isSimulating, state.winnerSeat, state.turnSeat, mode, room, mySeat]);
+  }, [isSimulating, state.winnerSeat, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   const simBodiesRef = useRef<
     {
@@ -485,16 +494,26 @@ export const CarromGame: React.FC<Props> = ({
   const commitState = useCallback(
     async (next: CarromState) => {
       if (mode === 'online' && room) {
+        if (roomControlPhaseRef.current && roomControlPhaseRef.current !== 'active') return;
         const winnerPlayer =
           next.winnerSeat !== null ? room.players.find((p) => p.seatIndex === next.winnerSeat) : undefined;
-        await submitRoomMove({
-          roomId: room.id,
-          moveCount: room.moveCount + 1,
-          currentTurnSeat: next.turnSeat,
-          gameState: next as unknown as Record<string, unknown>,
-          winnerUid: winnerPlayer?.uid || '',
-          winnerName: winnerPlayer?.displayName || '',
-        });
+        const existingCtrl = (room.gameState as Record<string, unknown> | undefined)?._roomControl;
+        const payloadState: Record<string, unknown> = {
+          ...(next as unknown as Record<string, unknown>),
+          ...(existingCtrl ? { _roomControl: existingCtrl } : {}),
+        };
+        try {
+          await submitRoomMove({
+            roomId: room.id,
+            moveCount: room.moveCount + 1,
+            currentTurnSeat: next.turnSeat,
+            gameState: payloadState,
+            winnerUid: winnerPlayer?.uid || '',
+            winnerName: winnerPlayer?.displayName || '',
+          });
+        } catch {
+          // Room snapshot will reconcile state if concurrent update occurred
+        }
       } else {
         setLocalState(next);
       }
@@ -896,7 +915,7 @@ export const CarromGame: React.FC<Props> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!canShoot || isStrikerBlocked) return;
     const pt = toCanonicalBoardCoord(e);
-    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 30) {
+    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 44) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragAim(pt);
     }

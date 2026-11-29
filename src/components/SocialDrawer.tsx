@@ -22,6 +22,7 @@ import {
   createGameRoom,
   findUserByUsername,
   getFriendsProfiles,
+  getServerNowMs,
   getUserProfile,
   isUserOnline,
   joinGameRoomByCode,
@@ -72,7 +73,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [inviting, setInviting] = useState(false);
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [nowTick, setNowTick] = useState(() => getServerNowMs());
 
   const [friends, setFriends] = useState<UserProfile[]>([]);
   const [activeFriend, setActiveFriend] = useState<UserProfile | null>(null);
@@ -111,7 +112,7 @@ export const SocialDrawer: React.FC<Props> = ({
             if (!prev) return list[0] ?? null;
             return list.find((f) => f.uid === prev.uid) ?? list[0] ?? null;
           });
-          setNowTick(Date.now());
+          setNowTick(getServerNowMs());
         })
         .catch(() => {});
     };
@@ -182,11 +183,15 @@ export const SocialDrawer: React.FC<Props> = ({
     if (!currentUser || !activeFriend || !chatText.trim()) return;
     const text = chatText;
     setChatText('');
-    await sendChatMessage({
-      sender: currentUser,
-      recipientUid: activeFriend.uid,
-      text,
-    });
+    try {
+      await sendChatMessage({
+        sender: currentUser,
+        recipientUid: activeFriend.uid,
+        text,
+      });
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'सन्देश पठाउन सकिएन।');
+    }
   };
 
   const handleInviteFriendToGame = async (gameType: GameType) => {

@@ -12,9 +12,10 @@ export const QUICK_CHAT_CHIPS = [
 
 interface TriggerProps {
   onSend: (text: string) => void;
+  align?: 'left' | 'right';
 }
 
-export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend }) => {
+export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'right' }) => {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -61,7 +62,9 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend }) => {
 
       {open && (
         <div
-          className="absolute bottom-full right-0 mb-2 w-64 max-w-[82vw] bg-[#19120D]/95 border border-amber-400/50 rounded-xl p-2 shadow-2xl z-40 space-y-2 backdrop-blur-sm"
+          className={`absolute bottom-full ${
+            align === 'left' ? 'left-0' : 'right-0'
+          } mb-2 w-64 max-w-[82vw] bg-[#19120D]/95 border border-amber-400/50 rounded-xl p-2 shadow-2xl z-40 space-y-2 backdrop-blur-sm`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-2">
@@ -122,16 +125,24 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend }) => {
 interface BubbleProps {
   text?: string | null;
   side: 'top' | 'bottom' | 'left' | 'right';
+  align?: 'left' | 'center' | 'right';
 }
 
-export const InGameSpeechBubble: React.FC<BubbleProps> = ({ text, side }) => {
+export const InGameSpeechBubble: React.FC<BubbleProps> = ({ text, side, align = 'center' }) => {
   if (!text) return null;
+
+  const horizAlign =
+    align === 'left'
+      ? 'left-1'
+      : align === 'right'
+      ? 'right-1'
+      : 'left-1/2 -translate-x-1/2';
 
   const posClass =
     side === 'top'
-      ? 'top-full left-1/2 -translate-x-1/2 mt-1.5'
+      ? `top-full ${horizAlign} mt-1.5`
       : side === 'bottom'
-      ? 'bottom-full right-1 mb-1.5'
+      ? `bottom-full ${align === 'center' ? 'right-1' : horizAlign} mb-1.5`
       : side === 'left'
       ? 'left-full top-1/2 -translate-y-1/2 ml-1.5'
       : 'right-full top-1/2 -translate-y-1/2 mr-1.5';
