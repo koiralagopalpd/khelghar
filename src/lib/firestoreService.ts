@@ -238,9 +238,15 @@ export async function sendFriendRequest(
   const path = `friendRequests/${requestId}`;
 
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      const data = existing.data() as FriendRequest;
+    const existingSnap = await getDocs(
+      query(
+        collection(db, 'friendRequests'),
+        where('participants', 'array-contains', fromUser.uid)
+      )
+    );
+    const existingDoc = existingSnap.docs.find((d) => d.id === requestId);
+    if (existingDoc) {
+      const data = existingDoc.data() as FriendRequest;
       if (data.status === 'accepted') {
         throw new Error('तपाईंहरू पहिले नै साथी हुनुहुन्छ।');
       }
@@ -303,8 +309,14 @@ export async function ensureChatThread(uidA: string, uidB: string): Promise<stri
   const path = `chats/${chatId}`;
 
   try {
-    const snap = await getDoc(chatRef);
-    if (!snap.exists()) {
+    const existingChats = await getDocs(
+      query(
+        collection(db, 'chats'),
+        where('participants', 'array-contains', uidA)
+      )
+    );
+    const chatExists = existingChats.docs.some((d) => d.id === chatId);
+    if (!chatExists) {
       await setDoc(chatRef, {
         participants,
         lastMessage: '',
@@ -698,8 +710,10 @@ export async function recordMatchResult(params: {
     if (params.roomId) {
       const claimId = `${params.roomId}_${params.uid}`;
       const claimRef = doc(db, 'scoreClaims', claimId);
-      const existingClaim = await getDoc(claimRef);
-      if (existingClaim.exists()) {
+      const existingClaims = await getDocs(
+        query(collection(db, 'scoreClaims'), where('uid', '==', params.uid))
+      );
+      if (existingClaims.docs.some((d) => d.id === claimId)) {
         return 0;
       }
       const userSnap = await getDoc(userRef);
