@@ -204,6 +204,23 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentTurnSeat', 'winnerUid', 'winnerName', 'moveCount', 'gameState', 'updatedAt']);
     }
 
+    // Room-control actions (exit/pause/replay) change only the control metadata.
+    function isRoomControlAction() {
+      return existing().status == 'playing'
+        && incoming().status == existing().status
+        && request.auth.uid in existing().playerUids
+        && incoming().moveCount == existing().moveCount + 1
+        && incoming().currentTurnSeat == existing().currentTurnSeat
+        && incoming().winnerUid == existing().winnerUid
+        && incoming().winnerName == existing().winnerName
+        && incoming().playerUids == existing().playerUids
+        && incoming().players == existing().players
+        && incoming().gameState is map
+        && existing().gameState is map
+        && incoming().gameState.diff(existing().gameState).affectedKeys().hasOnly(['_roomControl'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['moveCount', 'gameState', 'updatedAt']);
+    }
+
     // Collection Rules
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
@@ -379,7 +396,7 @@ service cloud.firestore {
         && incoming().isPublic == existing().isPublic
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isJoinRoomAction() || isLeaveRoomAction() || isStartRoomAction() || isPlayMoveAction());
+        && (isJoinRoomAction() || isLeaveRoomAction() || isStartRoomAction() || isPlayMoveAction() || isRoomControlAction());
       // A verified participant may permanently dismiss a room from their
       // dashboard, whether it is waiting, active, paused, or finished.
       // This is a document delete, not a local-only dashboard hide.
