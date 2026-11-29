@@ -46,8 +46,6 @@ export class GameRoomHub {
           if (existing.status === "waiting" && room.status === "finished") return new Response("A room must start before it can finish",{status:409});
           if (room.moveCount < existing.moveCount || room.moveCount > existing.moveCount+1) return new Response("Invalid room move count",{status:409});
           if (existing.status === "playing" && room.status === "waiting") return new Response("A started room cannot return to waiting",{status:409});
-          const oldControl=JSON.stringify(existing.gameState?._roomControl||null), newControl=JSON.stringify(room.gameState?._roomControl||null);
-          const isControlChange=oldControl!==newControl;
           const oldBoard={...(existing.gameState||{})}, newBoard={...(room.gameState||{})};
           delete oldBoard._roomControl; delete newBoard._roomControl;
           const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
