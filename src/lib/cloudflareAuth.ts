@@ -3,7 +3,7 @@ export async function cloudflareRequest<T=any>(path:string,method='GET',body?:un
 let listenerSet=new Set<(user:CloudflareUser|null)=>void>();
 let current:CloudflareUser|null=null,ready=false;
 async function refresh(){try{const r=await cloudflareRequest<{user:CloudflareUser|null}>('/auth/session');current=r.user;}catch{current=null;}ready=true;listenerSet.forEach(fn=>fn(current));}
-export function onCloudflareAuthStateChanged(fn:(user:CloudflareUser|null)=>void){listenerSet.add(fn);if(ready)fn(current);else void refresh();return()=>listenerSet.delete(fn);}
+export function onCloudflareAuthStateChanged(fn:(user:CloudflareUser|null)=>void){listenerSet.add(fn);if(ready)fn(current);else void refresh();return()=>{listenerSet.delete(fn);};}
 export async function signInWithEmail(email:string,password:string){await cloudflareRequest('/auth/login','POST',{email,password});await refresh();}
 export async function createAccountWithEmail(email:string,password:string){await cloudflareRequest('/auth/register','POST',{email,password});await refresh();}
 export async function signOutCloudflare(){await cloudflareRequest('/auth/logout','POST',{});current=null;ready=true;listenerSet.forEach(fn=>fn(null));}
