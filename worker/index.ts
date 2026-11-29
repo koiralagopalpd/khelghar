@@ -14,6 +14,28 @@ export default {
   if(path==="/api/health")return json({ok:true,service:"khelghar-cloudflare",time:Date.now()});
   if(path.startsWith("/api/")){
    try{
+    if(path==="/api/auth/google/start"&&req.method==="GET"){
+      if(!env.GOOGLE_CLIENT_ID)return json({error:"Google OAuth Client ID Cloudflare मा सेट गरिएको छैन।"},503);
+      const state=b64(crypto.getRandomValues(new Uint8Array(24))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"");
+      const redirect=new URL("/api/auth/google/callback",url.origin).toString();
+      const target=new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      target.searchParams.set("client_id",env.GOOGLE_CLIENT_ID);target.searchParams.set("redirect_uri",redirect);target.searchParams.set("response_type","code");target.searchParams.set("scope","openid email profile");target.searchParams.set("state",state);target.searchParams.set("prompt","select_account");
+      return new Response(null,{status:302,headers:{location:target.toString(),"set-cookie":`khel_oauth_state=${state}; HttpOnly; Secure; SameSite=Lax; Path=/api/auth/google; Max-Age=600`}});
+    }
+    if(path==="/api/auth/google/callback"&&req.method==="GET"){
+      const state=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_oauth_state="))?.slice(17);
+      if(!state||state!==url.searchParams.get("state"))return new Response("OAuth state invalid",{status:400});
+      const code=url.searchParams.get("code");if(!code||!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)return new Response("Google OAuth configuration missing",{status:503});
+      const redirect=new URL("/api/auth/google/callback",url.origin).toString();
+      const tokenRes=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirect,grant_type:"authorization_code"})});
+      const tokens=await tokenRes.json<any>();if(!tokenRes.ok||!tokens.access_token)return new Response("Google sign-in failed",{status:401});
+      const infoRes=await fetch("https://openidconnect.googleapis.com/v1/userinfo",{headers:{authorization:`Bearer ${tokens.access_token}`}});const info=await infoRes.json<any>();
+      if(!infoRes.ok||!info.email||info.email_verified!==true)return new Response("Google email is not verified",{status:401});
+      let account=await env.DB.prepare("SELECT uid FROM users WHERE email=?").bind(String(info.email).toLowerCase()).first<any>();
+      if(!account){const uid=crypto.randomUUID();await env.DB.prepare("INSERT INTO users(uid,email,display_name,email_verified,created_at,updated_at) VALUES(?,?,?,1,?,?)").bind(uid,String(info.email).toLowerCase(),String(info.name||"").slice(0,40),Date.now(),Date.now()).run();account={uid};}
+      else await env.DB.prepare("UPDATE users SET email_verified=1,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,updated_at=? WHERE uid=?").bind(String(info.name||"").slice(0,40),Date.now(),account.uid).run();
+      const token=await session(account.uid,env);return new Response(null,{status:302,headers:{location:env.APP_ORIGIN||url.origin,"set-cookie":cookie(token,2592000)+"; Path=/","cache-control":"no-store"}});
+    }
     if(path==="/api/auth/register"&&req.method==="POST"){const b=await req.json<any>(),email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");if(!/^\S+@\S+\.\S+$/.test(email)||password.length<8)return json({error:"सही Email र कम्तीमा ८ अक्षरको Password राख्नुहोस्।"},400);const uid=crypto.randomUUID(),salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(password,salt);await env.DB.prepare("INSERT INTO users(uid,email,password_hash,password_salt,email_verified,created_at,updated_at) VALUES(?,?,?,?,1,?,?)").bind(uid,email,hash,b64(salt),Date.now(),Date.now()).run();const token=await session(uid,env);return new Response(JSON.stringify({user:{uid,email,emailVerified:true}}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json<any>(),email=String(b.email||"").trim().toLowerCase(),u=await env.DB.prepare("SELECT uid,password_hash,password_salt FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash)return json({error:"Email वा Password मिलेन।"},401);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(await derive(String(b.password||""),salt)!==u.password_hash)return json({error:"Email वा Password मिलेन।"},401);const token=await session(u.uid,env);return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env)}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/session"){const u=await currentUser(req,env);return json({user:u||null});}
