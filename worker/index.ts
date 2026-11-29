@@ -139,7 +139,7 @@ export default {
         const room=await req.json() as any;if(!room?.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
         const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json","x-user-id":user.uid},body:JSON.stringify(room)});return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
       }
-      if(req.method==="DELETE"){const roomState=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(roomState.room&&!roomState.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
+      if(req.method==="DELETE"){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({ok:true});const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
       return json({error:"Method not allowed"},405);
     }
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
