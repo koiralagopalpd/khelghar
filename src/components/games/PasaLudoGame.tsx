@@ -5,6 +5,7 @@ import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
+import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
 
 export interface PasaLudoState {
   playerCount: number;
@@ -169,6 +170,8 @@ interface Props {
   currentUser: UserProfile | null;
   onExit: () => void;
   onScoreSaved?: () => void;
+  chatBubbles?: Record<string, string>;
+  onSendInGameChat?: (text: string) => void;
 }
 
 export const PasaLudoGame: React.FC<Props> = ({
@@ -177,6 +180,8 @@ export const PasaLudoGame: React.FC<Props> = ({
   currentUser,
   onExit,
   onScoreSaved,
+  chatBubbles,
+  onSendInGameChat,
 }) => {
   const [localState, setLocalState] = useState<PasaLudoState>(() => {
     const saved = loadAiGameState<PasaLudoState>('pasa_ludo');
@@ -465,19 +470,29 @@ export const PasaLudoGame: React.FC<Props> = ({
     return null;
   };
 
-  const renderCornerBadge = (seat: number | null) => {
+  const renderCornerBadge = (seat: number | null, verticalSide: 'top' | 'bottom') => {
     if (seat === null) return <div />;
     const theme = COLOR_THEMES[state.colorIndices[seat]];
     const homeCount = state.tokens[seat].filter((p) => p === 56).length;
     const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    const isMe = seat === mySeat;
+    const seatUid =
+      mode === 'online' && room
+        ? room.players.find((p) => p.seatIndex === seat)?.uid ?? ''
+        : isMe
+        ? currentUser?.uid || 'local'
+        : '';
+    const bubbleText = seatUid ? chatBubbles?.[seatUid] : undefined;
+
     return (
       <div
-        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+        className={`relative px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
+        <InGameSpeechBubble text={bubbleText} side={verticalSide} />
         <div className="flex items-center gap-1.5 min-w-0">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
@@ -492,9 +507,12 @@ export const PasaLudoGame: React.FC<Props> = ({
             {playerNames[seat]}
           </span>
         </div>
-        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">
-          {homeCount}/4
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="font-mono-tabular text-xs font-bold text-amber-300">
+            {homeCount}/4
+          </span>
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+        </div>
       </div>
     );
   };
@@ -512,9 +530,13 @@ export const PasaLudoGame: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExit}
-          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+            mode === 'online'
+              ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
+              : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
+          }`}
         >
-          ← लबी
+          {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
         <span className="text-xs font-display font-semibold text-amber-200 truncate">
@@ -561,8 +583,8 @@ export const PasaLudoGame: React.FC<Props> = ({
           className="w-full grid grid-cols-2 gap-1.5"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
         >
-          {renderCornerBadge(tlSeat)}
-          {renderCornerBadge(trSeat)}
+          {renderCornerBadge(tlSeat, 'top')}
+          {renderCornerBadge(trSeat, 'top')}
         </div>
 
         {/* Square 15x15 Rotated Board */}
@@ -739,8 +761,8 @@ export const PasaLudoGame: React.FC<Props> = ({
           className="w-full grid grid-cols-2 gap-1.5"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
         >
-          {renderCornerBadge(blSeat)}
-          {renderCornerBadge(brSeat)}
+          {renderCornerBadge(blSeat, 'bottom')}
+          {renderCornerBadge(brSeat, 'bottom')}
         </div>
       </div>
 

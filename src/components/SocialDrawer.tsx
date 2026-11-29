@@ -22,6 +22,8 @@ import {
   createGameRoom,
   findUserByUsername,
   getFriendsProfiles,
+  getUserProfile,
+  isUserOnline,
   joinGameRoomByCode,
   removeFriendRequest,
   respondFriendRequest,
@@ -38,7 +40,7 @@ function buildInitialGameState(gameType: GameType): Record<string, unknown> {
   if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'kaudi_ludo') return createInitialKaudiLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'bagh_chal') return createInitialBaghChalState() as unknown as Record<string, unknown>;
-  return createInitialCarromState() as unknown as Record<string, unknown>;
+  return createInitialCarromState(2) as unknown as Record<string, unknown>;
 }
 
 interface Props {
@@ -49,6 +51,7 @@ interface Props {
   leaderboard: UserProfile[];
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
+  onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
 }
 
 export const SocialDrawer: React.FC<Props> = ({
@@ -59,6 +62,7 @@ export const SocialDrawer: React.FC<Props> = ({
   leaderboard,
   onRequireLogin,
   onEnterRoom,
+  onStartOutgoingChallenge,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>('friends');
   const [searchQuery, setSearchQuery] = useState('');
@@ -66,6 +70,9 @@ export const SocialDrawer: React.FC<Props> = ({
   const [searchError, setSearchError] = useState('');
   const [searching, setSearching] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [inviteError, setInviteError] = useState('');
+  const [inviting, setInviting] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [friends, setFriends] = useState<UserProfile[]>([]);
   const [activeFriend, setActiveFriend] = useState<UserProfile | null>(null);
@@ -90,21 +97,29 @@ export const SocialDrawer: React.FC<Props> = ({
     [friendRequests, currentUser]
   );
 
-  // Load accepted friends profiles
+  // Load & periodically refresh accepted friends profiles (for real-time Online/Offline status)
   useEffect(() => {
     if (!currentUser) {
       setFriends([]);
       return;
     }
-    getFriendsProfiles(friendRequests, currentUser.uid)
-      .then((list) => {
-        setFriends(list);
-        if (!activeFriend && list.length > 0) {
-          setActiveFriend(list[0]);
-        }
-      })
-      .catch(() => {});
-  }, [friendRequests, currentUser, activeFriend]);
+    const loadFriends = () => {
+      getFriendsProfiles(friendRequests, currentUser.uid)
+        .then((list) => {
+          setFriends(list);
+          setActiveFriend((prev) => {
+            if (!prev) return list[0] ?? null;
+            return list.find((f) => f.uid === prev.uid) ?? list[0] ?? null;
+          });
+          setNowTick(Date.now());
+        })
+        .catch(() => {});
+    };
+    loadFriends();
+    if (!isOpen) return;
+    const poll = setInterval(loadFriends, 12_000);
+    return () => clearInterval(poll);
+  }, [friendRequests, currentUser, isOpen]);
 
   // Subscribe to 1-on-1 chat messages
   useEffect(() => {
@@ -175,27 +190,55 @@ export const SocialDrawer: React.FC<Props> = ({
   };
 
   const handleInviteFriendToGame = async (gameType: GameType) => {
-    if (!currentUser || !activeFriend) return;
-    setShowInvitePicker(false);
-    const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
-    const room = await createGameRoom({
-      host: currentUser,
-      gameType,
-      maxPlayers: 2,
-      isPublic: false,
-      initialGameState: buildInitialGameState(gameType),
-    });
+    if (!currentUser || !activeFriend || inviting) return;
+    setInviting(true);
+    setInviteError('');
+    try {
+      const freshFriend = await getUserProfile(activeFriend.uid);
+      if (!freshFriend || !isUserOnline(freshFriend)) {
+        setInviteError(`${activeFriend.displayName} अहिले अनलाइन हुनुहुन्न (Offline)।`);
+        setShowInvitePicker(false);
+        setFriends((prev) =>
+          freshFriend ? prev.map((f) => (f.uid === freshFriend.uid ? freshFriend : f)) : prev
+        );
+        return;
+      }
 
-    await sendChatMessage({
-      sender: currentUser,
-      recipientUid: activeFriend.uid,
-      text: `${gameMeta.titleNe} खेल्न आउनुहोस्! Room: ${room.roomCode}`,
-      inviteRoomId: room.id,
-      inviteGameType: gameType,
-    });
+      setShowInvitePicker(false);
+      const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
+      const baseState = buildInitialGameState(gameType);
+      const room = await createGameRoom({
+        host: currentUser,
+        gameType,
+        maxPlayers: 2,
+        isPublic: false,
+        initialGameState: {
+          ...baseState,
+          _invite: {
+            toUid: activeFriend.uid,
+            toName: activeFriend.displayName,
+            fromUid: currentUser.uid,
+            fromName: currentUser.displayName,
+            expiresAtMs: Date.now() + 45_000,
+          },
+        },
+      });
 
-    onEnterRoom(room);
-    onClose();
+      await sendChatMessage({
+        sender: currentUser,
+        recipientUid: activeFriend.uid,
+        text: `🎮 ${gameMeta.titleNe} खेल्न अनुरोध पठाइयो (Room: ${room.roomCode})`,
+        inviteRoomId: room.id,
+        inviteGameType: 'CHALLENGE',
+      });
+
+      onStartOutgoingChallenge(room, freshFriend);
+      onClose();
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'अनुरोध पठाउन सकिएन।');
+    } finally {
+      setInviting(false);
+    }
   };
 
   const handleJoinInviteFromChat = async (roomId: string) => {
@@ -421,40 +464,59 @@ export const SocialDrawer: React.FC<Props> = ({
                     माथि username खोजेर वा लिडरबोर्डबाट साथी थप्नुहोस्।
                   </p>
                 ) : (
-                  friends.map((fr) => (
-                    <div
-                      key={fr.uid}
-                      className="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold shrink-0"
-                          style={{ backgroundColor: fr.avatarColor }}
-                        >
-                          {fr.displayName.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-[#F5EFE6] truncate">
-                            {fr.displayName}
-                          </div>
-                          <div className="text-xs font-mono text-[#A89682]">
-                            @{fr.username} · {fr.totalScore} अंक
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveFriend(fr);
-                          setTab('chat');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-200 text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                  friends.map((fr) => {
+                    const online = isUserOnline(fr, nowTick);
+                    return (
+                      <div
+                        key={fr.uid}
+                        className="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
                       >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        <span>च्याट / खेल</span>
-                      </button>
-                    </div>
-                  ))
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="relative shrink-0">
+                            <div
+                              className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold"
+                              style={{ backgroundColor: fr.avatarColor }}
+                            >
+                              {fr.displayName.slice(0, 1).toUpperCase()}
+                            </div>
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#19130F] ${
+                                online ? 'bg-emerald-400' : 'bg-zinc-500'
+                              }`}
+                              title={online ? 'अनलाइन' : 'अफलाइन'}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-[#F5EFE6] truncate flex items-center gap-1.5">
+                              <span className="truncate">{fr.displayName}</span>
+                              <span
+                                className={`text-[10px] font-medium ${
+                                  online ? 'text-emerald-300' : 'text-[#8C7A68]'
+                                }`}
+                              >
+                                {online ? 'अनलाइन' : 'अफलाइन'}
+                              </span>
+                            </div>
+                            <div className="text-xs font-mono text-[#A89682]">
+                              @{fr.username} · {fr.totalScore} अंक
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveFriend(fr);
+                            setInviteError('');
+                            setTab('chat');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-200 text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>च्याट / खेल</span>
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </>
@@ -468,40 +530,65 @@ export const SocialDrawer: React.FC<Props> = ({
                 <>
                   {/* Friend Selector */}
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-2 border-b border-white/10">
-                    {friends.map((fr) => (
-                      <button
-                        key={fr.uid}
-                        type="button"
-                        onClick={() => setActiveFriend(fr)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                          activeFriend?.uid === fr.uid
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-                        }`}
-                      >
-                        {fr.displayName}
-                      </button>
-                    ))}
+                    {friends.map((fr) => {
+                      const online = isUserOnline(fr, nowTick);
+                      return (
+                        <button
+                          key={fr.uid}
+                          type="button"
+                          onClick={() => {
+                            setActiveFriend(fr);
+                            setInviteError('');
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                            activeFriend?.uid === fr.uid
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+                          }`}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              online ? 'bg-emerald-300' : 'bg-zinc-500'
+                            }`}
+                          />
+                          <span>{fr.displayName}</span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {/* Direct Game Challenge Launcher */}
                   {activeFriend && (
-                    <div className="mb-3">
+                    <div className="mb-3 space-y-2">
                       <button
                         type="button"
-                        onClick={() => setShowInvitePicker(!showInvitePicker)}
-                        className="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                        disabled={inviting}
+                        onClick={() => {
+                          setInviteError('');
+                          setShowInvitePicker(!showInvitePicker);
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
                         <Gamepad2 className="w-4 h-4" />
-                        <span>{activeFriend.displayName} लाई खेलमा चुनौती दिनुहोस्</span>
+                        <span>
+                          {activeFriend.displayName} लाई खेल अनुरोध पठाउनुहोस्{' '}
+                          ({isUserOnline(activeFriend, nowTick) ? 'अनलाइन' : 'अफलाइन'})
+                        </span>
                       </button>
 
+                      {inviteError && (
+                        <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
+                          {inviteError}
+                        </div>
+                      )}
+
                       {showInvitePicker && (
-                        <div className="mt-2 grid grid-cols-2 gap-2 p-2 rounded-xl bg-black/40 border border-white/10">
+                        <div className="grid grid-cols-2 gap-2 p-2 rounded-xl bg-black/40 border border-white/10">
                           {GAMES_CATALOG.map((g) => (
                             <button
                               key={g.id}
                               type="button"
+                              disabled={inviting}
                               onClick={() => handleInviteFriendToGame(g.id)}
                               className="p-2 rounded-lg bg-white/5 hover:bg-amber-600/30 text-left text-xs text-[#F5EFE6] cursor-pointer transition-colors"
                             >
@@ -523,6 +610,29 @@ export const SocialDrawer: React.FC<Props> = ({
                     ) : (
                       messages.map((m) => {
                         const isMe = m.senderUid === currentUser?.uid;
+                        const isSystemLog = [
+                          'REJECT',
+                          'TIMEOUT',
+                          'PLAYED',
+                          'PAUSE',
+                          'DISMISS',
+                          'REOPEN',
+                        ].includes(m.inviteGameType);
+                        const showJoinBtn =
+                          Boolean(m.inviteRoomId) &&
+                          !isSystemLog &&
+                          m.inviteGameType !== 'INGAME';
+
+                        if (isSystemLog) {
+                          return (
+                            <div key={m.id} className="flex justify-center">
+                              <span className="px-3 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] text-[#CBBBA6] text-center">
+                                {m.text}
+                              </span>
+                            </div>
+                          );
+                        }
+
                         return (
                           <div
                             key={m.id}
@@ -536,7 +646,7 @@ export const SocialDrawer: React.FC<Props> = ({
                               }`}
                             >
                               <p className="break-words">{m.text}</p>
-                              {m.inviteRoomId && (
+                              {showJoinBtn && (
                                 <button
                                   type="button"
                                   onClick={() => handleJoinInviteFromChat(m.inviteRoomId)}

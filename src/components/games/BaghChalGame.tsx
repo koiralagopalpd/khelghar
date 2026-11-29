@@ -5,6 +5,7 @@ import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
+import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
 
 export type Piece = 'T' | 'G' | null;
 
@@ -246,6 +247,8 @@ interface Props {
   currentUser: UserProfile | null;
   onExit: () => void;
   onScoreSaved?: () => void;
+  chatBubbles?: Record<string, string>;
+  onSendInGameChat?: (text: string) => void;
 }
 
 export const BaghChalGame: React.FC<Props> = ({
@@ -254,6 +257,8 @@ export const BaghChalGame: React.FC<Props> = ({
   currentUser,
   onExit,
   onScoreSaved,
+  chatBubbles,
+  onSendInGameChat,
 }) => {
   const [aiPlayerSide, setAiPlayerSide] = useState<'G' | 'T'>('G');
   const [localState, setLocalState] = useState<BaghChalState>(() => {
@@ -412,17 +417,28 @@ export const BaghChalGame: React.FC<Props> = ({
     return { x: 55 + c * 97.5, y: 55 + r * 97.5 };
   };
 
-  const renderSidePlate = (side: 'G' | 'T') => {
+  const renderSidePlate = (side: 'G' | 'T', edge: 'top' | 'bottom') => {
     const isTurn = state.turn === side && !state.winner;
     const isGoat = side === 'G';
+    const isMe = side === mySide;
+    const seatIdx = side === 'G' ? 0 : 1;
+    const uidKey =
+      mode === 'online' && room
+        ? room.players.find((p) => p.seatIndex === seatIdx)?.uid ?? ''
+        : isMe
+        ? currentUser?.uid || 'local'
+        : '';
+    const bubbleText = uidKey ? chatBubbles?.[uidKey] : undefined;
+
     return (
       <div
-        className={`w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+        className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
+        <InGameSpeechBubble text={bubbleText} side={edge} />
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -438,9 +454,12 @@ export const BaghChalGame: React.FC<Props> = ({
             {isGoat ? goatPlayerName : tigerPlayerName}
           </span>
         </div>
-        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">
-          {isGoat ? `बाँकी: ${state.goatsToPlace}` : `सिकार: ${state.goatsCaptured}/5`}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="font-mono-tabular text-xs font-bold text-amber-300">
+            {isGoat ? `बाँकी: ${state.goatsToPlace}` : `सिकार: ${state.goatsCaptured}/5`}
+          </span>
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+        </div>
       </div>
     );
   };
@@ -455,9 +474,13 @@ export const BaghChalGame: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExit}
-          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+            mode === 'online'
+              ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
+              : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
+          }`}
         >
-          ← लबी
+          {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
         <span className="text-xs font-display font-semibold text-amber-200 truncate">
@@ -506,7 +529,7 @@ export const BaghChalGame: React.FC<Props> = ({
           className="w-full"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
         >
-          {renderSidePlate(topSide)}
+          {renderSidePlate(topSide, 'top')}
         </div>
 
         <div
@@ -645,7 +668,7 @@ export const BaghChalGame: React.FC<Props> = ({
           className="w-full"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
         >
-          {renderSidePlate(bottomSide)}
+          {renderSidePlate(bottomSide, 'bottom')}
         </div>
       </div>
 

@@ -5,6 +5,7 @@ import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
+import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
 
 export interface KaudiLudoState {
   playerCount: number;
@@ -162,6 +163,8 @@ interface Props {
   currentUser: UserProfile | null;
   onExit: () => void;
   onScoreSaved?: () => void;
+  chatBubbles?: Record<string, string>;
+  onSendInGameChat?: (text: string) => void;
 }
 
 export const KaudiLudoGame: React.FC<Props> = ({
@@ -170,6 +173,8 @@ export const KaudiLudoGame: React.FC<Props> = ({
   currentUser,
   onExit,
   onScoreSaved,
+  chatBubbles,
+  onSendInGameChat,
 }) => {
   const [localState, setLocalState] = useState<KaudiLudoState>(() => {
     const saved = loadAiGameState<KaudiLudoState>('kaudi_ludo');
@@ -416,18 +421,31 @@ export const KaudiLudoGame: React.FC<Props> = ({
     return null;
   };
 
-  const renderHorizontalSeat = (seat: number) => {
+  const getBubbleForSeat = (seat: number) => {
+    const isMe = seat === mySeat;
+    const uidKey =
+      mode === 'online' && room
+        ? room.players.find((p) => p.seatIndex === seat)?.uid ?? ''
+        : isMe
+        ? currentUser?.uid || 'local'
+        : '';
+    return uidKey ? chatBubbles?.[uidKey] : undefined;
+  };
+
+  const renderHorizontalSeat = (seat: number, side: 'top' | 'bottom') => {
     const th = KAUDI_THEMES[state.seatIndices[seat]];
     const homeCount = state.tokens[seat].filter((p) => p === 24).length;
     const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    const isMe = seat === mySeat;
     return (
       <div
-        className={`w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+        className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
+        <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -437,7 +455,10 @@ export const KaudiLudoGame: React.FC<Props> = ({
           <span className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/80" style={{ backgroundColor: th.hex }} />
           <span className="text-xs sm:text-sm font-semibold text-[#F5EFE6] truncate">{playerNames[seat]}</span>
         </div>
-        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">{homeCount}/4</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="font-mono-tabular text-xs font-bold text-amber-300">{homeCount}/4</span>
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+        </div>
       </div>
     );
   };
@@ -448,12 +469,13 @@ export const KaudiLudoGame: React.FC<Props> = ({
     const isTurn = state.turnSeat === seat && state.phase !== 'finished';
     return (
       <div
-        className={`w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
+        className={`relative w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
+        <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
         <span
           className={`w-2 h-2 rounded-full shrink-0 ${
             isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
@@ -489,9 +511,13 @@ export const KaudiLudoGame: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExit}
-          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+            mode === 'online'
+              ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
+              : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
+          }`}
         >
-          ← लबी
+          {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
         <span className="text-xs font-display font-semibold text-amber-200 truncate">
@@ -542,7 +568,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
             <>
               {topSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
-                  {renderHorizontalSeat(topSeat)}
+                  {renderHorizontalSeat(topSeat, 'top')}
                 </div>
               )}
 
@@ -665,7 +691,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
 
               {bottomSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
-                  {renderHorizontalSeat(bottomSeat)}
+                  {renderHorizontalSeat(bottomSeat, 'bottom')}
                 </div>
               )}
             </>

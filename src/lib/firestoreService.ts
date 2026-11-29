@@ -21,6 +21,7 @@ import {
   FriendRequest,
   GameRoom,
   GameType,
+  RoomControlMeta,
   RoomPlayer,
   UserProfile,
 } from '../types/game';
@@ -161,6 +162,28 @@ export async function updateUserDisplayName(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export const ONLINE_THRESHOLD_MS = 55_000;
+
+export function isUserOnline(profile: UserProfile | null | undefined, nowMs = Date.now()): boolean {
+  if (!profile) return false;
+  const lastMs = toMillis(profile.updatedAt);
+  if (!lastMs) return false;
+  return nowMs - lastMs <= ONLINE_THRESHOLD_MS;
+}
+
+export async function touchUserPresence(profile: UserProfile): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', profile.uid), {
+      displayName: profile.displayName,
+      avatarColor: profile.avatarColor,
+      isPublicProfile: profile.isPublicProfile,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical background presence heartbeat
   }
 }
 
@@ -332,12 +355,32 @@ export async function ensureChatThread(uidA: string, uidB: string): Promise<stri
   }
 }
 
-function toMillis(ts: unknown): number {
+export function toMillis(ts: unknown): number {
   if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
   if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
     return (ts as { toMillis: () => number }).toMillis();
   }
   return 0;
+}
+
+export async function fetchRecentThreadMessages(chatId: string, uid: string): Promise<ChatMessage[]> {
+  try {
+    const q = query(
+      collection(db, 'chats', chatId, 'messages'),
+      where('participants', 'array-contains', uid),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ChatMessage, 'id'>),
+      }))
+      .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+  } catch {
+    return [];
+  }
 }
 
 export function subscribeChatMessages(
@@ -430,6 +473,27 @@ export async function sendChatMessage(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `chats/${chatId}/messages/${msgId}`);
   }
+}
+
+export async function sendInGameChatBurst(params: {
+  sender: UserProfile;
+  room: GameRoom;
+  text: string;
+}): Promise<void> {
+  const cleanText = params.text.trim().slice(0, 120);
+  if (!cleanText) return;
+  const recipients = params.room.players.filter((p) => p.uid !== params.sender.uid);
+  await Promise.all(
+    recipients.map((recipient) =>
+      sendChatMessage({
+        sender: params.sender,
+        recipientUid: recipient.uid,
+        text: cleanText,
+        inviteRoomId: params.room.id,
+        inviteGameType: 'INGAME',
+      }).catch(() => {})
+    )
+  );
 }
 
 // Multiplayer Game Rooms
@@ -590,6 +654,39 @@ export async function submitRoomMove(params: {
       winnerName: (params.winnerName || '').slice(0, 40),
       moveCount: params.moveCount,
       gameState: params.gameState,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteWaitingRoom(roomId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId));
+  } catch {
+    // Ignore if already started or removed
+  }
+}
+
+export async function updateRoomControl(params: {
+  room: GameRoom;
+  control: RoomControlMeta;
+  statusOverride?: 'playing' | 'finished';
+}): Promise<void> {
+  const path = `rooms/${params.room.id}`;
+  const nextGameState: Record<string, unknown> = {
+    ...(params.room.gameState || {}),
+    _roomControl: params.control,
+  };
+  try {
+    await updateDoc(doc(db, 'rooms', params.room.id), {
+      status: params.statusOverride ?? params.room.status,
+      currentTurnSeat: params.room.currentTurnSeat,
+      winnerUid: params.room.winnerUid || '',
+      winnerName: params.room.winnerName || '',
+      moveCount: params.room.moveCount + 1,
+      gameState: nextGameState,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

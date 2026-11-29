@@ -5,6 +5,7 @@ import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
+import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
 
 export interface CarromCoin {
   id: number;
@@ -342,6 +343,8 @@ interface Props {
   currentUser: UserProfile | null;
   onExit: () => void;
   onScoreSaved?: () => void;
+  chatBubbles?: Record<string, string>;
+  onSendInGameChat?: (text: string) => void;
 }
 
 export const CarromGame: React.FC<Props> = ({
@@ -350,6 +353,8 @@ export const CarromGame: React.FC<Props> = ({
   currentUser,
   onExit,
   onScoreSaved,
+  chatBubbles,
+  onSendInGameChat,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [localState, setLocalState] = useState<CarromState>(() => {
@@ -957,18 +962,31 @@ export const CarromGame: React.FC<Props> = ({
     return state.scores[seat % 2] ?? 0;
   };
 
-  const renderHorizontalBezelSeat = (seat: number) => {
+  const getBubbleForSeat = (seat: number) => {
+    const isMe = seat === mySeat;
+    const uidKey =
+      mode === 'online' && room
+        ? room.players.find((p) => p.seatIndex === seat)?.uid ?? ''
+        : isMe
+        ? currentUser?.uid || 'local'
+        : '';
+    return uidKey ? chatBubbles?.[uidKey] : undefined;
+  };
+
+  const renderHorizontalBezelSeat = (seat: number, side: 'top' | 'bottom') => {
     const isTurn = state.turnSeat === seat && state.winnerSeat === null;
     const hasQueen = state.queenOwnerSeat === seat;
     const isWhite = seat % 2 === 0;
+    const isMe = seat === mySeat;
     return (
       <div
-        className={`w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+        className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
             : 'bg-[#26160D] border-amber-500/25'
         }`}
       >
+        <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -990,6 +1008,7 @@ export const CarromGame: React.FC<Props> = ({
           <span className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-300">
             {seatScoreFor(seat)}
           </span>
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
         </div>
       </div>
     );
@@ -1001,12 +1020,13 @@ export const CarromGame: React.FC<Props> = ({
     const isWhite = seat % 2 === 0;
     return (
       <div
-        className={`w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
+        className={`relative w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
           isTurn
             ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
             : 'bg-[#26160D] border-amber-500/25'
         }`}
       >
+        <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
         <span
           className={`w-2.5 h-2.5 rounded-full shrink-0 ${
             isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
@@ -1048,9 +1068,13 @@ export const CarromGame: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExit}
-          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+            mode === 'online'
+              ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
+              : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
+          }`}
         >
-          ← लबी
+          {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
         <div className="flex items-center gap-2 text-xs text-[#CBBBA6] font-mono-tabular truncate">
@@ -1110,7 +1134,7 @@ export const CarromGame: React.FC<Props> = ({
               {/* Top Bezel */}
               {topSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
-                  {renderHorizontalBezelSeat(topSeat)}
+                  {renderHorizontalBezelSeat(topSeat, 'top')}
                 </div>
               )}
 
@@ -1171,7 +1195,7 @@ export const CarromGame: React.FC<Props> = ({
               {/* Bottom Bezel (Always Player's Own Side) */}
               {bottomSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
-                  {renderHorizontalBezelSeat(bottomSeat)}
+                  {renderHorizontalBezelSeat(bottomSeat, 'bottom')}
                 </div>
               )}
             </>

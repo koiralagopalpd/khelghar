@@ -31,8 +31,11 @@ interface Props {
   currentUser: UserProfile | null;
   activeRoom: GameRoom | null;
   publicRooms: GameRoom[];
+  pausedRooms?: GameRoom[];
   onRequireLogin: () => void;
   onRoomJoined: (room: GameRoom | null) => void;
+  onReopenRoom?: (room: GameRoom) => void;
+  onDismissRoom?: (room: GameRoom) => void;
 }
 
 export const GameLobbyModal: React.FC<Props> = ({
@@ -41,8 +44,11 @@ export const GameLobbyModal: React.FC<Props> = ({
   currentUser,
   activeRoom,
   publicRooms,
+  pausedRooms = [],
   onRequireLogin,
   onRoomJoined,
+  onReopenRoom,
+  onDismissRoom,
 }) => {
   const [selectedGame, setSelectedGame] = useState<GameType>('pasa_ludo');
   const [maxPlayers, setMaxPlayers] = useState(2);
@@ -227,6 +233,58 @@ export const GameLobbyModal: React.FC<Props> = ({
           </div>
         ) : (
           <>
+            {pausedRooms.length > 0 && (
+              <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/35 space-y-2.5">
+                <h3 className="text-xs font-semibold text-amber-200">
+                  रोकिएका खेलहरू (Paused · {pausedRooms.length})
+                </h3>
+                <div className="space-y-2">
+                  {pausedRooms.map((rm) => {
+                    const meta = GAMES_CATALOG.find((g) => g.id === rm.gameType);
+                    const others = rm.players
+                      .filter((p) => p.uid !== currentUser?.uid)
+                      .map((p) => p.displayName)
+                      .join(', ');
+                    return (
+                      <div
+                        key={rm.id}
+                        className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#F5EFE6] truncate">
+                            {meta?.titleNe} · {others || rm.roomCode}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#A89682]">
+                            Room: {rm.roomCode}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onReopenRoom && (
+                            <button
+                              type="button"
+                              onClick={() => onReopenRoom(rm)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              फेरि खोल्नुहोस्
+                            </button>
+                          )}
+                          {onDismissRoom && (
+                            <button
+                              type="button"
+                              onClick={() => onDismissRoom(rm)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 text-xs font-medium cursor-pointer"
+                            >
+                              खारेज
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Create Room Section */}
             <div className="p-4 rounded-xl bg-black/25 border border-white/10 space-y-4">
               <h3 className="text-sm font-semibold text-amber-200">नयाँ रुम बनाउनुहोस्</h3>

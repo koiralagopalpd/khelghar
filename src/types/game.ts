@@ -64,6 +64,25 @@ export interface RoomPlayer {
   seatIndex: number;
 }
 
+export interface RoomInviteMeta {
+  toUid: string;
+  toName: string;
+  fromUid: string;
+  fromName: string;
+  expiresAtMs: number;
+}
+
+export interface RoomControlMeta {
+  phase: 'active' | 'exit_pending' | 'paused' | 'dismissed';
+  exitRequestedByUid?: string;
+  exitRequestedByName?: string;
+  exitExpiresAtMs?: number;
+  pausedByUid?: string;
+  pausedAtMs?: number;
+  reopenRequestedByUid?: string;
+  reopenRequestedByName?: string;
+}
+
 export interface GameRoom {
   id: string;
   roomCode: string;
