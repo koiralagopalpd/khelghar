@@ -89,6 +89,23 @@ export default {
       if(table==="scoreClaims"&&req.method==="POST"){const claim=body.claim||body;if(claim.uid!==user.uid)return json({error:"Forbidden"},403);const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claim.id).first();if(exists)return json({points:0});const points=claim.won?25:5;await env.DB.prepare("INSERT INTO score_claims(id,uid,room_id,game_type,won,points,created_at) VALUES(?,?,?,?,?,?,?)").bind(claim.id,user.uid,claim.roomId,claim.gameType,claim.won?1:0,points,now).run();await env.DB.prepare("UPDATE users SET total_score=total_score+?,wins=wins+?,losses=losses+?,games_played=games_played+?,ludo_wins=ludo_wins+?,kaudi_wins=kaudi_wins+?,bagh_chal_wins=bagh_chal_wins+?,carrom_wins=carrom_wins+?,updated_at=? WHERE uid=?").bind(points,claim.won?1:0,claim.won?0:1,1,claim.won&&claim.gameType==="pasa_ludo"?1:0,claim.won&&claim.gameType==="kaudi_ludo"?1:0,claim.won&&claim.gameType==="bagh_chal"?1:0,claim.won&&claim.gameType==="carrom"?1:0,now,user.uid).run();return json({points});}
       return json({error:"Unsupported operation",table,method:req.method},405);
     }
+    if(path.startsWith("/api/room-hub/")){
+      const roomId=decodeURIComponent(path.slice("/api/room-hub/".length));
+      if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
+      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
+      if(req.method==="GET"){
+        let state=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
+        if(state.room&&!state.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
+        return json({room:state.room||null});
+      }
+      if(req.method==="PUT"){
+        const room=await req.json<any>();if(!room?.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
+        const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
+      }
+      if(req.method==="DELETE"){const roomState=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());if(roomState.room&&!roomState.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
+      return json({error:"Method not allowed"},405);
+    }
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
