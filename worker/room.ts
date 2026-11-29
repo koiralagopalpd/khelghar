@@ -20,7 +20,7 @@ export class GameRoomHub {
     if (url.pathname === "/state") {
       if (request.method === "GET") return Response.json({room: await this.state.storage.get("room") ?? null});
       if (request.method === "PUT") {
-        const room = await request.json<any>();
+        const room = await request.json() as any;
         if (!room || typeof room !== "object" || typeof room.id !== "string") return new Response("Invalid room state", {status:400});
         await this.state.storage.put("room", room);
         const packet = JSON.stringify({type:"room:state",room,serverAt:Date.now()});
