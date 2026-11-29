@@ -51,13 +51,19 @@ export class GameRoomHub {
           const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
           if (existing.status === "waiting" && boardChanged && existing.hostUid!==actor) return new Response("Only the host may change a waiting room state",{status:403});
           if (existing.status === "playing" && boardChanged && room.moveCount===existing.moveCount) return new Response("A game-state change must increment the move counter",{status:409});
+          if (existing.status === "playing" && room.status==="finished" && !boardChanged) return new Response("Finishing a game must include its winning state",{status:409});
           if (existing.status === "playing" && boardChanged) {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
             if (!active || active.uid!==actor) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
           }
           if (room.currentTurnSeat<0 || room.currentTurnSeat>=room.players.length) return new Response("Invalid current turn seat",{status:400});
           if (room.status==="finished"&&!room.winnerUid) return new Response("Finished room must identify its winner",{status:400});
-          if (room.winnerUid && !newIds.includes(room.winnerUid)) return new Response("Winner must be a room player",{status:400});
+          if (room.winnerUid && (!newIds.includes(room.winnerUid)||room.status!=="finished")) return new Response("Winner must be a room player in a finished game",{status:400});
+          if (room.status==="finished") {
+            const winnerSeat=room.gameType==="bagh_chal"?(room.gameState?.winner==="G"?0:room.gameState?.winner==="T"?1:-1):room.gameState?.winnerSeat;
+            const winner=room.players.find((p:any)=>p.seatIndex===winnerSeat);
+            if (!winner||winner.uid!==room.winnerUid) return new Response("Winner does not match the game state",{status:403});
+          }
         }
         await this.state.storage.put("room", room);
         const packet = JSON.stringify({type:"room:state",room,serverAt:Date.now()});
