@@ -699,11 +699,9 @@ function GameShell() {
 
         const requestedAction = freshCtrl.exitAction ?? 'pause';
         if (requestedAction === 'dismiss') {
-          await updateRoomControl({
-            room: fresh,
-            control: { phase: 'dismissed' },
-            statusOverride: 'finished',
-          });
+          // A timeout-Dismiss must remove the Firestore document, not only
+          // mark it finished (finished rooms can reappear in stale clients).
+          await deleteGameRoom(fresh.id);
           setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
           fresh.players
             .filter((p) => p.uid !== profile.uid)
@@ -1081,11 +1079,8 @@ function GameShell() {
         const requestedAction = ctrl.exitAction ?? 'pause';
         if (requestedAction === 'dismiss') {
           lastRoomControlPhaseRef.current = 'dismissed';
-          await updateRoomControl({
-            room: fresh,
-            control: { phase: 'dismissed' },
-            statusOverride: 'finished',
-          });
+          // Accepting Dismiss permanently deletes the shared room.
+          await deleteGameRoom(fresh.id);
           setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
           others.forEach((o) => {
             sendChatMessage({
