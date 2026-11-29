@@ -43,6 +43,15 @@ export default {
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
+    if(path.startsWith("/api/chat-hub/")){
+      const parts=path.slice("/api/chat-hub/".length).split("/");const chatId=decodeURIComponent(parts[0]||"");
+      if(parts[1]!=="broadcast"||req.method!=="POST")return json({error:"Not found"},404);
+      const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();if(!chat)return json({error:"Chat not found"},404);
+      const event=await req.json() as any;if(!event?.message||event.message.senderUid!==user.uid)return json({error:"Invalid chat event"},403);
+      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
+      const result=await stub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message:event.message})});
+      return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
+    }
     if(path.startsWith("/api/data/")){
       const parts=path.slice("/api/data/".length).split("/").filter(Boolean);
       const table=parts[0], id=parts[1] ? decodeURIComponent(parts[1]) : "";
@@ -120,6 +129,7 @@ export default {
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
+  if(path.startsWith("/ws/chat/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);return env.GAME_ROOMS.get(id).fetch(new Request(new URL("/ws",req.url),req));}
   if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});return stub.fetch(new Request(new URL("/ws", req.url), req));}
   return env.ASSETS.fetch(req);
  }
