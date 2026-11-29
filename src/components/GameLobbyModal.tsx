@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Globe, Lock, Play, Users, X } from 'lucide-react';
-import { GAMES_CATALOG, GameRoom, GameType, UserProfile } from '../types/game';
+import { GAMES_CATALOG, GameRoom, GameType, RoomControlMeta, UserProfile } from '../types/game';
 import {
   createGameRoom,
   joinGameRoomByCode,
@@ -32,6 +32,7 @@ interface Props {
   activeRoom: GameRoom | null;
   publicRooms: GameRoom[];
   pausedRooms?: GameRoom[];
+  hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onRoomJoined: (room: GameRoom | null) => void;
   onReopenRoom?: (room: GameRoom) => void;
@@ -45,6 +46,7 @@ export const GameLobbyModal: React.FC<Props> = ({
   activeRoom,
   publicRooms,
   pausedRooms = [],
+  hasUnresolvedRoom = false,
   onRequireLogin,
   onRoomJoined,
   onReopenRoom,
@@ -66,6 +68,10 @@ export const GameLobbyModal: React.FC<Props> = ({
   const handleCreate = async () => {
     if (!currentUser) {
       onRequireLogin();
+      return;
+    }
+    if (hasUnresolvedRoom) {
+      setError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई पूरा वा खारेज गर्नुहोस्।');
       return;
     }
     setLoading(true);
@@ -90,6 +96,10 @@ export const GameLobbyModal: React.FC<Props> = ({
   const handleJoinCode = async (code: string) => {
     if (!currentUser) {
       onRequireLogin();
+      return;
+    }
+    if (hasUnresolvedRoom) {
+      setError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई पूरा वा खारेज गर्नुहोस्।');
       return;
     }
     setLoading(true);
@@ -236,11 +246,16 @@ export const GameLobbyModal: React.FC<Props> = ({
             {pausedRooms.length > 0 && (
               <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/35 space-y-2.5">
                 <h3 className="text-xs font-semibold text-amber-200">
-                  रोकिएका खेलहरू (Paused · {pausedRooms.length})
+                  चालु तथा रोकिएका खेलहरू ({pausedRooms.length})
                 </h3>
                 <div className="space-y-2">
                   {pausedRooms.map((rm) => {
                     const meta = GAMES_CATALOG.find((g) => g.id === rm.gameType);
+                    const ctrl = (rm.gameState as Record<string, unknown> | undefined)?._roomControl as
+                      | RoomControlMeta
+                      | undefined;
+                    const isPaused = rm.status === 'playing' && ctrl?.phase === 'paused';
+                    const isReopenPending = rm.status === 'playing' && ctrl?.phase === 'reopen_pending';
                     const others = rm.players
                       .filter((p) => p.uid !== currentUser?.uid)
                       .map((p) => p.displayName)
@@ -255,17 +270,33 @@ export const GameLobbyModal: React.FC<Props> = ({
                             {meta?.titleNe} · {others || rm.roomCode}
                           </div>
                           <div className="text-[11px] font-mono text-[#A89682]">
-                            Room: {rm.roomCode}
+                            Room: {rm.roomCode} ·{' '}
+                            {rm.status === 'waiting'
+                              ? 'प्रतीक्षारत (Waiting)'
+                              : isPaused
+                              ? 'रोकिएको (Paused)'
+                              : isReopenPending
+                              ? 'Replay अनुरोध...'
+                              : 'चालु (Active)'}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {onReopenRoom && (
+                          {isPaused && onReopenRoom && (
                             <button
                               type="button"
                               onClick={() => onReopenRoom(rm)}
                               className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
                             >
-                              फेरि खोल्नुहोस्
+                              फेरि खेल्नुहोस् (Replay)
+                            </button>
+                          )}
+                          {!isPaused && !isReopenPending && (
+                            <button
+                              type="button"
+                              onClick={() => onRoomJoined(rm)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              खोल्नुहोस्
                             </button>
                           )}
                           {onDismissRoom && (
@@ -282,6 +313,12 @@ export const GameLobbyModal: React.FC<Props> = ({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {hasUnresolvedRoom && (
+              <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-xs text-amber-100 leading-relaxed">
+                तपाईंको एउटा खेल अझै चालु वा रोकिएको छ। पहिले ड्यासबोर्ड वा माथिको सूचीबाट त्यसलाई पूरा (Replay) वा खारेज (Dismiss) गरेपछि मात्र अर्को खेल खोल्न मिल्नेछ।
               </div>
             )}
 
@@ -355,8 +392,8 @@ export const GameLobbyModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleCreate}
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold cursor-pointer"
+                disabled={loading || hasUnresolvedRoom}
+                className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
               >
                 {loading ? 'रुम बन्दैछ...' : 'रुम सिर्जना गर्नुहोस्'}
               </button>
@@ -373,7 +410,7 @@ export const GameLobbyModal: React.FC<Props> = ({
               />
               <button
                 type="button"
-                disabled={loading || !joinCode.trim()}
+                disabled={loading || !joinCode.trim() || hasUnresolvedRoom}
                 onClick={() => handleJoinCode(joinCode)}
                 className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >

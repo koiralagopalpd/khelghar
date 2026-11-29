@@ -797,7 +797,13 @@ export function subscribeMyActiveRooms(
           id: d.id,
           ...(d.data() as Omit<GameRoom, 'id'>),
         }))
-        .filter((r) => r.status === 'playing' || r.status === 'waiting')
+        .filter((r) => {
+          if (r.status !== 'playing' && r.status !== 'waiting') return false;
+          const ctrl = (r.gameState as Record<string, unknown> | undefined)?._roomControl as
+            | RoomControlMeta
+            | undefined;
+          return ctrl?.phase !== 'dismissed';
+        })
         .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
       onData(list);
     },

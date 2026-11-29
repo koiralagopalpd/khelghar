@@ -73,7 +73,8 @@ export interface RoomInviteMeta {
 }
 
 export interface RoomControlMeta {
-  phase: 'active' | 'exit_pending' | 'paused' | 'dismissed';
+  phase: 'active' | 'exit_pending' | 'paused' | 'reopen_pending' | 'dismissed';
+  exitAction?: 'pause' | 'dismiss';
   exitRequestedByUid?: string;
   exitRequestedByName?: string;
   exitExpiresAtMs?: number;
@@ -81,6 +82,7 @@ export interface RoomControlMeta {
   pausedAtMs?: number;
   reopenRequestedByUid?: string;
   reopenRequestedByName?: string;
+  reopenExpiresAtMs?: number;
 }
 
 export interface GameRoom {

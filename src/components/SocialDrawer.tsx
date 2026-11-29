@@ -50,6 +50,7 @@ interface Props {
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
   leaderboard: UserProfile[];
+  hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
@@ -61,6 +62,7 @@ export const SocialDrawer: React.FC<Props> = ({
   currentUser,
   friendRequests,
   leaderboard,
+  hasUnresolvedRoom = false,
   onRequireLogin,
   onEnterRoom,
   onStartOutgoingChallenge,
@@ -196,6 +198,11 @@ export const SocialDrawer: React.FC<Props> = ({
 
   const handleInviteFriendToGame = async (gameType: GameType) => {
     if (!currentUser || !activeFriend || inviting) return;
+    if (hasUnresolvedRoom) {
+      setInviteError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई समाप्त वा खारेज गर्नुहोस्।');
+      setShowInvitePicker(false);
+      return;
+    }
     setInviting(true);
     setInviteError('');
     try {
@@ -249,6 +256,10 @@ export const SocialDrawer: React.FC<Props> = ({
   const handleJoinInviteFromChat = async (roomId: string) => {
     if (!currentUser) {
       onRequireLogin();
+      return;
+    }
+    if (hasUnresolvedRoom) {
+      setInviteError('पहिले चालु वा रोकिएको खेल समाप्त वा खारेज गर्नुहोस्।');
       return;
     }
     try {
@@ -567,7 +578,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <div className="mb-3 space-y-2">
                       <button
                         type="button"
-                        disabled={inviting}
+                        disabled={inviting || hasUnresolvedRoom}
                         onClick={() => {
                           setInviteError('');
                           setShowInvitePicker(!showInvitePicker);
@@ -576,8 +587,11 @@ export const SocialDrawer: React.FC<Props> = ({
                       >
                         <Gamepad2 className="w-4 h-4" />
                         <span>
-                          {activeFriend.displayName} लाई खेल अनुरोध पठाउनुहोस्{' '}
-                          ({isUserOnline(activeFriend, nowTick) ? 'अनलाइन' : 'अफलाइन'})
+                          {hasUnresolvedRoom
+                            ? 'पहिले चालु/रोकिएको खेल समाप्त वा खारेज गर्नुहोस्'
+                            : `${activeFriend.displayName} लाई खेल अनुरोध पठाउनुहोस् (${
+                                isUserOnline(activeFriend, nowTick) ? 'अनलाइन' : 'अफलाइन'
+                              })`}
                         </span>
                       </button>
 
@@ -623,6 +637,10 @@ export const SocialDrawer: React.FC<Props> = ({
                           'DISMISS',
                           'REOPEN',
                           'EXIT_REQ',
+                          'REOPEN_REQ',
+                          'REOPEN_REJECT',
+                          'REOPEN_TIMEOUT',
+                          'CANCEL_EXIT',
                         ].includes(m.inviteGameType);
                         const showJoinBtn =
                           Boolean(m.inviteRoomId) &&
