@@ -91,9 +91,17 @@ export default {
       return json({error:"Unsupported operation",table,method:req.method},405);
     }
     if(path.startsWith("/api/room-hub/")){
-      const roomId=decodeURIComponent(path.slice("/api/room-hub/".length));
+      const hubParts=path.slice("/api/room-hub/".length).split("/");const roomId=decodeURIComponent(hubParts[0]||"");const action=hubParts[1]||"";
       if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
       const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
+      if(action==="join"&&req.method==="POST"){
+        const player=await req.json() as any;if(!player||player.uid!==user.uid)return json({error:"Invalid player"},403);
+        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
+        const result=await stub.fetch("https://room.internal/join",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(player)});
+        const payload=await result.json() as any;if(!result.ok)return json(payload,result.status);
+        const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
+      }
       if(req.method==="GET"){
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
