@@ -3,6 +3,13 @@ export class GameRoomHub {
   constructor(state: DurableObjectState) { this.state = state; }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/broadcast" && request.method === "POST") {
+      const event = await request.json() as any;
+      if (!event || !["chat:message","room:chat"].includes(event.type)) return new Response("Invalid event",{status:400});
+      const packet=JSON.stringify({...event,serverAt:Date.now()});
+      for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
+      return Response.json({ok:true});
+    }
     if (url.pathname === "/join" && request.method === "POST") {
       const room = await this.state.storage.get<any>("room");
       if (!room) return Response.json({error:"Room not found"},{status:404});
