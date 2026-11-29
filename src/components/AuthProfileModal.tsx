@@ -44,6 +44,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [infoMsg, setInfoMsg] = useState('');
   const [unauthorizedHost, setUnauthorizedHost] = useState('');
   const [copiedHost, setCopiedHost] = useState(false);
+  const [copiedUsername, setCopiedUsername] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -468,7 +469,22 @@ export const AuthProfileModal: React.FC<Props> = ({
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="text-xs font-mono text-amber-300">@{profile.username}</div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono text-amber-300">@{profile.username}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(profile.username);
+                      setCopiedUsername(true);
+                      setTimeout(() => setCopiedUsername(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#CBBBA6] cursor-pointer"
+                    title="साथीलाई पठाउन username कपी गर्नुहोस्"
+                  >
+                    {copiedUsername ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedUsername ? 'कपी भयो' : 'कपी'}</span>
+                  </button>
+                </div>
                 <div className="text-[11px] text-[#8C7A68] truncate">
                   लगइन Email (गोप्य): {firebaseUser.email}
                 </div>
