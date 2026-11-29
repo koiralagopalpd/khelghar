@@ -15,3 +15,5 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
+      - run: npx wrangler@latest pages functions build functions --outdir .wrangler/pages-function-build
+      - run: npx wrangler@latest deploy --dry-run --config wrangler-room.jsonc
