@@ -58,6 +58,31 @@ export default {
       const result=await stub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message})});
       return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
     }
+    if(path.startsWith("/api/room-hub/")){
+      const hubParts=path.slice("/api/room-hub/".length).split("/");const roomId=decodeURIComponent(hubParts[0]||"");const action=hubParts[1]||"";
+      if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
+      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
+      if(action==="join"&&req.method==="POST"){
+        const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
+        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
+        const result=await stub.fetch("https://room.internal/join",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(player)});
+        const payload=await result.json() as any;if(!result.ok)return json(payload,result.status);
+        const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
+      }
+      if(req.method==="GET"){
+        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid)&&room.status!=="waiting")return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
+        if(state.room&&!state.room.playerUids?.includes(user.uid)&&state.room.status!=="waiting")return json({error:"Forbidden"},403);
+        return json({room:state.room||null});
+      }
+      if(req.method==="PUT"){
+        const room=await req.json() as any;const current=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isSelfLeaving=current.room?.status==="waiting"&&current.room.playerUids?.includes(user.uid)&&!room?.playerUids?.includes(user.uid)&&room?.playerUids?.length===current.room.playerUids.length-1;if(!room||(!room.playerUids?.includes(user.uid)&&!isSelfLeaving))return json({error:"Forbidden"},403);
+        const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json","x-user-id":user.uid},body:JSON.stringify(room)});return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
+      }
+      if(req.method==="DELETE"){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({ok:true});const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
+      return json({error:"Method not allowed"},405);
+    }
     if(path.startsWith("/api/data/")){
       const parts=path.slice("/api/data/".length).split("/").filter(Boolean);
       const table=parts[0], id=parts[1] ? decodeURIComponent(parts[1]) : "";
@@ -129,31 +154,6 @@ export default {
         return json({points});
       }
       return json({error:"Unsupported operation",table,method:req.method},405);
-    }
-    if(path.startsWith("/api/room-hub/")){
-      const hubParts=path.slice("/api/room-hub/".length).split("/");const roomId=decodeURIComponent(hubParts[0]||"");const action=hubParts[1]||"";
-      if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
-      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
-      if(action==="join"&&req.method==="POST"){
-        const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
-        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
-        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
-        const result=await stub.fetch("https://room.internal/join",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(player)});
-        const payload=await result.json() as any;if(!result.ok)return json(payload,result.status);
-        const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
-      }
-      if(req.method==="GET"){
-        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
-        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid)&&room.status!=="waiting")return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
-        if(state.room&&!state.room.playerUids?.includes(user.uid)&&state.room.status!=="waiting")return json({error:"Forbidden"},403);
-        return json({room:state.room||null});
-      }
-      if(req.method==="PUT"){
-        const room=await req.json() as any;const current=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isSelfLeaving=current.room?.status==="waiting"&&current.room.playerUids?.includes(user.uid)&&!room?.playerUids?.includes(user.uid)&&room?.playerUids?.length===current.room.playerUids.length-1;if(!room||(!room.playerUids?.includes(user.uid)&&!isSelfLeaving))return json({error:"Forbidden"},403);
-        const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json","x-user-id":user.uid},body:JSON.stringify(room)});return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
-      }
-      if(req.method==="DELETE"){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({ok:true});const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
-      return json({error:"Method not allowed"},405);
     }
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
     return json({error:"API route is not implemented yet",path},501);
