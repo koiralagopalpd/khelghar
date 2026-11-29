@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { auth } from './lib/firebase';
 import {
+  deleteGameRoom,
   deleteWaitingRoom,
   fetchRecentThreadMessages,
   getPairId,
@@ -1382,46 +1383,20 @@ function GameShell() {
   const handleDismissOrCancelRoom = async (room: GameRoom) => {
     if (!profile) return;
     try {
-      const fresh = (await getRoomById(room.id)) ?? room;
-      if (fresh.status === 'waiting') {
-        await leaveGameRoom(fresh, profile.uid);
-        setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
-        if (activeRoomRef.current?.id === fresh.id) {
-          setActiveRoom(null);
-          clearActiveSession();
-        }
-        showToast('प्रतीक्षारत रुम रद्द गरियो।', 'info');
-        return;
-      }
-      if (fresh.status !== 'playing') {
-        setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
-        return;
-      }
-      await updateRoomControl({
-        room: fresh,
-        control: { phase: 'dismissed' },
-        statusOverride: 'finished',
-      });
-      setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
-      if (activeRoomRef.current?.id === fresh.id) {
+      // Dashboard Dismiss means permanently delete the room document, not
+      // merely hide it locally or mark it finished. This survives refresh.
+      await deleteGameRoom(room.id);
+      setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
+      if (activeRoomRef.current?.id === room.id) {
         lastRoomControlPhaseRef.current = 'dismissed';
         setActiveRoom(null);
         setActiveGame(null);
         clearActiveSession();
       }
-      const others = fresh.players.filter((p) => p.uid !== profile.uid);
-      others.forEach((o) => {
-        sendChatMessage({
-          sender: profile,
-          recipientUid: o.uid,
-          text: `🗑️ ${profile.displayName} ले खेल स्थायी रूपमा खारेज (Dismiss) गर्नुभयो।`,
-          inviteRoomId: fresh.id,
-          inviteGameType: 'DISMISS',
-        }).catch(() => {});
-      });
-      showToast('🗑️ खेल खारेज (Dismiss) गरियो।', 'info');
+      if (reopenWaitingRoom?.room.id === room.id) setReopenWaitingRoom(null);
+      showToast('🗑️ खेल स्थायी रूपमा खारेज गरियो।', 'info');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'खेल खारेज गर्न सकिएन।', 'warn');
+      showToast(err instanceof Error ? err.message : 'खेल स्थायी रूपमा खारेज गर्न सकिएन।', 'warn');
     }
   };
 
