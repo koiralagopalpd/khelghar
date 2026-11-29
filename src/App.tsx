@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { CloudflareUser, onCloudflareAuthStateChanged } from './lib/cloudflareAuth';
 import {
   Bot,
   Check,
@@ -104,7 +104,7 @@ interface ReopenWaiting {
 }
 
 function GameShell() {
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<CloudflareUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
@@ -309,7 +309,7 @@ function GameShell() {
 
   // Auth listener
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onCloudflareAuthStateChanged((user) => {
       setFirebaseUser(user);
       setAuthReady(true);
       if (!user) {
