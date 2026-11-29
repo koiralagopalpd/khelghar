@@ -22,7 +22,7 @@ export class GameRoomHub {
     this.state.acceptWebSocket(server);
     const room = await this.state.storage.get("room");
     server.send(JSON.stringify({type:"connected",room:room ?? null,at:Date.now()}));
-    return new Response(null,{status:101,webSocket:client});
+    return new Response(null,{status:101,webSocket:client} as any);
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string" || message.length > 65536) return;
