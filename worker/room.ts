@@ -48,10 +48,16 @@ export class GameRoomHub {
           if (existing.status === "playing" && room.status === "waiting") return new Response("A started room cannot return to waiting",{status:409});
           const oldControl=JSON.stringify(existing.gameState?._roomControl||null), newControl=JSON.stringify(room.gameState?._roomControl||null);
           const isControlChange=oldControl!==newControl;
-          if (existing.status === "playing" && room.moveCount>existing.moveCount && !isControlChange) {
+          const oldBoard={...(existing.gameState||{})}, newBoard={...(room.gameState||{})};
+          delete oldBoard._roomControl; delete newBoard._roomControl;
+          const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
+          if (existing.status === "playing" && boardChanged && room.moveCount===existing.moveCount) return new Response("A game-state change must increment the move counter",{status:409});
+          if (existing.status === "playing" && boardChanged && !isControlChange) {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
             if (!active || active.uid!==actor) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
           }
+          if (room.currentTurnSeat<0 || room.currentTurnSeat>=room.players.length) return new Response("Invalid current turn seat",{status:400});
+          if (room.status==="finished"&&!room.winnerUid) return new Response("Finished room must identify its winner",{status:400});
           if (room.winnerUid && !newIds.includes(room.winnerUid)) return new Response("Winner must be a room player",{status:400});
         }
         await this.state.storage.put("room", room);
