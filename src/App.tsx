@@ -227,7 +227,11 @@ function GameShell() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#120E0B] text-[#F5EFE6] flex flex-col">
+    <div
+      className={`w-full bg-[#120E0B] text-[#F5EFE6] flex flex-col ${
+        activeGame ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       {/* Compact Game HUD Header */}
       <header className="h-16 px-4 sm:px-6 border-b border-amber-500/15 bg-[#17120E]/95 flex items-center justify-between gap-4 shrink-0 z-30">
         <button
@@ -293,7 +297,7 @@ function GameShell() {
 
       {/* Main Viewport: Either Active Game Board OR Chautari Hub */}
       {activeGame ? (
-        <main className="flex-1 flex items-center justify-center bg-[#120E0B]">
+        <main className="flex-1 min-h-0 flex items-center justify-center bg-[#120E0B] overflow-hidden">
           {activeGame === 'pasa_ludo' && (
             <PasaLudoGame
               mode={playMode}

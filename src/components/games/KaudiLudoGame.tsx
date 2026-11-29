@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Crown, RotateCcw, Shield, Trophy, Users } from 'lucide-react';
+import { Crown, RotateCcw, Trophy, Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
@@ -12,7 +12,7 @@ export interface KaudiLudoState {
   tokens: number[][]; // 0 = home castle, 1..15 = outer, 16..23 = inner, 24 = center goal
   capturesUnlocked: boolean[];
   turnSeat: number;
-  shells: number[]; // 4 cowrie shells (0 = back, 1 = mouth-up)
+  shells: number[];
   rollValue: number | null;
   phase: 'roll' | 'move' | 'finished';
   winnerSeat: number | null;
@@ -26,7 +26,6 @@ const KAUDI_THEMES = [
   { nameNe: 'हरित', nameEn: 'Emerald', hex: '#059669', light: '#6EE7B7', startCastle: [2, 0] as [number, number] },
 ];
 
-// Base counter-clockwise outer ring starting from [4,2]
 const OUTER_RING: [number, number][] = [
   [4, 2], [4, 3], [4, 4], [3, 4],
   [2, 4], [1, 4], [0, 4], [0, 3],
@@ -34,13 +33,20 @@ const OUTER_RING: [number, number][] = [
   [2, 0], [3, 0], [4, 0], [4, 1],
 ];
 
-// Base clockwise inner ring starting from [3,1] (entered after [4,1])
 const INNER_RING: [number, number][] = [
   [3, 1], [2, 1], [1, 1], [1, 2],
   [1, 3], [2, 3], [3, 3], [3, 2],
 ];
 
 const SAFE_CASTLES = new Set(['4,2', '2,4', '0,2', '2,0', '2,2']);
+
+function rotateCoord5(r: number, c: number, turns: number): [number, number] {
+  const t = ((turns % 4) + 4) % 4;
+  if (t === 0) return [r, c];
+  if (t === 1) return [c, 4 - r];
+  if (t === 2) return [4 - r, 4 - c];
+  return [4 - c, r];
+}
 
 function getPathCoord(seatIdx: number, pos: number): [number, number] {
   if (pos >= 24) return [2, 2];
@@ -58,7 +64,7 @@ export function createInitialKaudiLudoState(playerCount = 2): KaudiLudoState {
     playerCount,
     seatIndices,
     tokens: Array.from({ length: playerCount }, () => [0, 0, 0, 0]),
-    capturesUnlocked: Array.from({ length: playerCount }, () => true), // Enabled smoothly with capture bonus
+    capturesUnlocked: Array.from({ length: playerCount }, () => true),
     turnSeat: 0,
     shells: [1, 0, 1, 0],
     rollValue: null,
@@ -208,25 +214,25 @@ export const KaudiLudoGame: React.FC<Props> = ({
         return found ? found.displayName : `खेलाडी ${idx + 1}`;
       });
     }
-    if (mode === 'ai') {
-      return state.playerCount === 2
-        ? [currentUser?.displayName || 'तपाईं', 'चौतारी AI']
-        : [currentUser?.displayName || 'तपाईं', 'AI काशी', 'AI पाटन', 'AI भक्तपुर'];
-    }
-    return Array.from({ length: state.playerCount }, (_, i) => `खेलाडी ${i + 1}`);
+    return state.playerCount === 2
+      ? [currentUser?.displayName || 'तपाईं', 'चौतारी AI']
+      : [currentUser?.displayName || 'तपाईं', 'AI काशी', 'AI पाटन', 'AI भक्तपुर'];
   }, [mode, room, state.playerCount, currentUser]);
 
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
     const found = room.players.find((p) => p.uid === currentUser.uid);
-    return found ? found.seatIndex : -1;
+    return found ? found.seatIndex : 0;
   }, [mode, room, currentUser]);
+
+  // Rotate so my home castle is ALWAYS at Bottom [4, 2]
+  const mySeatMap = state.seatIndices[mySeat] ?? 0;
+  const viewTurns = mySeatMap;
 
   const canActNow = useMemo(() => {
     if (state.phase === 'finished') return false;
     if (mode === 'online') return room?.status === 'playing' && mySeat === state.turnSeat;
-    if (mode === 'ai') return state.turnSeat === 0;
-    return true;
+    return state.turnSeat === 0;
   }, [state.phase, state.turnSeat, mode, room, mySeat]);
 
   useEffect(() => {
@@ -319,7 +325,6 @@ export const KaudiLudoGame: React.FC<Props> = ({
     await commitState(next);
   };
 
-  // AI Turn
   useEffect(() => {
     if (mode !== 'ai' || state.phase === 'finished' || state.turnSeat === 0) return;
 
@@ -401,240 +406,321 @@ export const KaudiLudoGame: React.FC<Props> = ({
     setScoreSaved(false);
   };
 
-  return (
-    <div className="min-h-[calc(100vh-4.5rem)] w-full flex flex-col lg:flex-row items-center justify-center gap-8 px-4 py-4 max-w-6xl mx-auto">
-      {/* 5x5 Handloom Changa-Po Board */}
-      <div className="w-full max-w-[520px] aspect-square bg-[#1E2A4A] border-4 border-[#D97706]/60 rounded-2xl p-3 shadow-2xl select-none">
-        <div className="w-full h-full grid grid-cols-5 grid-rows-5 gap-1.5 bg-[#0F172A] p-1.5 rounded-xl">
-          {Array.from({ length: 25 }, (_, i) => {
-            const r = Math.floor(i / 5);
-            const c = i % 5;
-            const key = `${r},${c}`;
-            const isSafe = SAFE_CASTLES.has(key);
-            const isCenter = r === 2 && c === 2;
-            const castleTheme = KAUDI_THEMES.find((t) => t.startCastle[0] === r && t.startCastle[1] === c);
-            const cellTokens = tokensBySquare.get(key) || [];
+  // Visual side -> seat index (0=Bottom, 1=Right, 2=Top, 3=Left)
+  const seatAtVisualSide = (visualSide: number): number | null => {
+    for (let seat = 0; seat < state.playerCount; seat++) {
+      const canonical = state.seatIndices[seat];
+      const visual = (canonical - viewTurns + 4) % 4;
+      if (visual === visualSide) return seat;
+    }
+    return null;
+  };
 
-            return (
-              <div
-                key={key}
-                className={`relative rounded-lg border flex items-center justify-center p-1 transition-colors ${
-                  isCenter
-                    ? 'bg-gradient-to-br from-amber-700/60 to-amber-900/80 border-amber-400/70'
-                    : castleTheme
-                    ? 'bg-[#2A2018] border-amber-500/40'
-                    : 'bg-[#F3E5CE]/10 border-amber-200/15'
+  const renderHorizontalSeat = (seat: number) => {
+    const th = KAUDI_THEMES[state.seatIndices[seat]];
+    const homeCount = state.tokens[seat].filter((p) => p === 24).length;
+    const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    return (
+      <div
+        className={`w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+          isTurn
+            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+            : 'bg-[#1E1712] border-amber-500/20'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
+            }`}
+          />
+          <span className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/80" style={{ backgroundColor: th.hex }} />
+          <span className="text-xs sm:text-sm font-semibold text-[#F5EFE6] truncate">{playerNames[seat]}</span>
+        </div>
+        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">{homeCount}/4</span>
+      </div>
+    );
+  };
+
+  const renderVerticalSeat = (seat: number, side: 'left' | 'right') => {
+    const th = KAUDI_THEMES[state.seatIndices[seat]];
+    const homeCount = state.tokens[seat].filter((p) => p === 24).length;
+    const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    return (
+      <div
+        className={`w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
+          isTurn
+            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+            : 'bg-[#1E1712] border-amber-500/20'
+        }`}
+      >
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
+          }`}
+        />
+        <div
+          className="flex items-center gap-1.5 min-h-0 overflow-hidden"
+          style={{
+            writingMode: 'vertical-rl',
+            transform: side === 'left' ? 'rotate(180deg)' : undefined,
+          }}
+        >
+          <span className="w-2 h-2 rounded-full shrink-0 border border-white/80" style={{ backgroundColor: th.hex }} />
+          <span className="text-[11px] font-semibold text-[#F5EFE6] truncate max-h-24">{playerNames[seat]}</span>
+        </div>
+        <span className="font-mono-tabular text-[11px] font-bold text-amber-300 shrink-0">{homeCount}/4</span>
+      </div>
+    );
+  };
+
+  const topSeat = seatAtVisualSide(2);
+  const bottomSeat = seatAtVisualSide(0);
+  const leftSeat = seatAtVisualSide(3);
+  const rightSeat = seatAtVisualSide(1);
+  const currentScoreValue =
+    state.rollValue ??
+    (state.shells.reduce((a, b) => a + b, 0) === 0 ? 8 : state.shells.reduce((a, b) => a + b, 0));
+
+  return (
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+      {/* Slim Top Bar */}
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+        <button
+          type="button"
+          onClick={onExit}
+          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          ← लबी
+        </button>
+
+        <span className="text-xs font-display font-semibold text-amber-200 truncate">
+          कौडी लुडो (चाँगा-पो)
+        </span>
+
+        {mode !== 'online' ? (
+          <div className="flex items-center gap-1 shrink-0">
+            <Users className="w-3.5 h-3.5 text-[#A89682] hidden sm:block" />
+            {[2, 4].map((cnt) => (
+              <button
+                key={cnt}
+                type="button"
+                onClick={() => handleRestart(cnt)}
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  localPlayerCount === cnt
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
                 }`}
               >
-                {/* Crossed Changa-Po safe mark */}
-                {isSafe && !isCenter && (
-                  <svg viewBox="0 0 40 40" className="absolute inset-2 w-[calc(100%-16px)] h-[calc(100%-16px)] opacity-35 pointer-events-none">
-                    <line x1="2" y1="2" x2="38" y2="38" stroke={castleTheme?.hex || '#FCD34D'} strokeWidth="2.5" />
-                    <line x1="38" y1="2" x2="2" y2="38" stroke={castleTheme?.hex || '#FCD34D'} strokeWidth="2.5" />
-                  </svg>
-                )}
+                {cnt}P
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => handleRestart(localPlayerCount)}
+              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
+              title="नयाँ खेल"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
+            {room?.roomCode}
+          </span>
+        )}
+      </div>
 
-                {isCenter && (
-                  <Crown className="w-7 h-7 text-amber-300/70 pointer-events-none" />
-                )}
+      {/* Board + 4-Side Bezel Indicators */}
+      <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {(() => {
+          const hasSides = leftSeat !== null || rightSeat !== null;
+          const boardSideExpr = hasSides
+            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 15rem))'
+            : 'min(94vw, calc(100dvh - 15rem))';
+          return (
+            <>
+              {topSeat !== null && (
+                <div className="w-full" style={{ maxWidth: boardSideExpr }}>
+                  {renderHorizontalSeat(topSeat)}
+                </div>
+              )}
 
-                {castleTheme && (
-                  <span
-                    className="absolute top-1 left-1.5 text-[10px] font-semibold opacity-75 pointer-events-none"
-                    style={{ color: castleTheme.light }}
-                  >
-                    {castleTheme.nameNe}
-                  </span>
-                )}
+              <div className="flex items-stretch justify-center gap-1.5 w-full relative">
+                {leftSeat !== null && renderVerticalSeat(leftSeat, 'left')}
 
-                {cellTokens.length > 0 && (
-                  <div className="relative z-10 flex flex-wrap items-center justify-center gap-1">
-                    {cellTokens.map((tk) => {
-                      const th = KAUDI_THEMES[tk.themeIdx];
-                      const sz = cellTokens.length > 2 ? 'w-5 h-5' : 'w-7 h-7';
+                <div
+                  className="aspect-square shrink-0 bg-[#1E2A4A] border-2 border-[#D97706]/60 rounded-2xl p-2 shadow-2xl relative"
+                  style={{ width: boardSideExpr }}
+                >
+                  <div className="w-full h-full grid grid-cols-5 grid-rows-5 gap-1 bg-[#0F172A] p-1 rounded-xl">
+                    {Array.from({ length: 25 }, (_, i) => {
+                      const vr = Math.floor(i / 5);
+                      const vc = i % 5;
+                      const [r, c] = rotateCoord5(vr, vc, (4 - viewTurns) % 4);
+                      const key = `${r},${c}`;
+                      const isSafe = SAFE_CASTLES.has(key);
+                      const isCenter = r === 2 && c === 2;
+                      const castleTheme = KAUDI_THEMES.find((t) => t.startCastle[0] === r && t.startCastle[1] === c);
+                      const cellTokens = tokensBySquare.get(key) || [];
+
                       return (
-                        <button
-                          key={`${tk.seat}-${tk.tokenIdx}`}
-                          type="button"
-                          disabled={!tk.selectable}
-                          onClick={() => handleTokenClick(tk.seat, tk.tokenIdx)}
-                          className={`${sz} rounded-full border-2 border-white shadow-lg transition-transform duration-150 flex items-center justify-center ${
-                            tk.selectable
-                              ? 'scale-110 ring-2 ring-amber-300 animate-bounce cursor-pointer z-20'
-                              : 'cursor-default'
+                        <div
+                          key={`${vr}-${vc}`}
+                          className={`relative rounded-lg border flex items-center justify-center p-0.5 transition-colors ${
+                            isCenter
+                              ? 'bg-gradient-to-br from-amber-700/60 to-amber-900/80 border-amber-400/70'
+                              : castleTheme
+                              ? 'bg-[#2A2018] border-amber-500/40'
+                              : 'bg-[#F3E5CE]/10 border-amber-200/15'
                           }`}
-                          style={{
-                            background: `radial-gradient(circle at 35% 30%, ${th.light}, ${th.hex} 75%)`,
-                          }}
                         >
-                          <span className="w-1.5 h-1.5 rounded-full bg-white/80" />
-                        </button>
+                          {isSafe && !isCenter && (
+                            <svg
+                              viewBox="0 0 40 40"
+                              className="absolute inset-1.5 w-[calc(100%-12px)] h-[calc(100%-12px)] opacity-35 pointer-events-none"
+                            >
+                              <line x1="2" y1="2" x2="38" y2="38" stroke={castleTheme?.hex || '#FCD34D'} strokeWidth="2.5" />
+                              <line x1="38" y1="2" x2="2" y2="38" stroke={castleTheme?.hex || '#FCD34D'} strokeWidth="2.5" />
+                            </svg>
+                          )}
+
+                          {isCenter && <Crown className="w-6 h-6 text-amber-300/75 pointer-events-none" />}
+
+                          {castleTheme && (
+                            <span
+                              className="absolute top-0.5 left-1 text-[9px] font-semibold opacity-75 pointer-events-none"
+                              style={{ color: castleTheme.light }}
+                            >
+                              {castleTheme.nameNe}
+                            </span>
+                          )}
+
+                          {cellTokens.length > 0 && (
+                            <div className="relative z-10 flex flex-wrap items-center justify-center gap-0.5">
+                              {cellTokens.map((tk) => {
+                                const th = KAUDI_THEMES[tk.themeIdx];
+                                const sz = cellTokens.length > 2 ? 'w-4 h-4' : 'w-6 h-6';
+                                return (
+                                  <button
+                                    key={`${tk.seat}-${tk.tokenIdx}`}
+                                    type="button"
+                                    disabled={!tk.selectable}
+                                    onClick={() => handleTokenClick(tk.seat, tk.tokenIdx)}
+                                    className={`${sz} rounded-full border-2 border-white shadow-lg transition-transform duration-150 flex items-center justify-center ${
+                                      tk.selectable
+                                        ? 'scale-110 ring-2 ring-amber-300 animate-bounce cursor-pointer z-20'
+                                        : 'cursor-default'
+                                    }`}
+                                    style={{
+                                      background: `radial-gradient(circle at 35% 30%, ${th.light}, ${th.hex} 75%)`,
+                                    }}
+                                  >
+                                    <span className="w-1 h-1 rounded-full bg-white/80" />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
-                )}
+
+                  {state.phase === 'finished' && state.winnerSeat !== null && (
+                    <div className="absolute inset-0 bg-black/75 rounded-2xl flex items-center justify-center p-4 z-30">
+                      <div className="bg-[#1E1712] border border-amber-400/60 rounded-2xl p-5 max-w-xs w-full text-center space-y-3 shadow-2xl">
+                        <Trophy className="w-9 h-9 text-amber-300 mx-auto" />
+                        <h3 className="font-display text-xl font-bold text-amber-100">
+                          {playerNames[state.winnerSeat]} विजयी!
+                        </h3>
+                        <p className="text-xs text-[#CBBBA6]">
+                          {currentUser ? 'स्कोर प्रोफाइलमा सेभ भयो।' : 'शुभकामना!'}
+                        </p>
+                        <div className="flex items-center justify-center gap-2 pt-1">
+                          {mode !== 'online' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRestart(localPlayerCount)}
+                              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              फेरि खेल्नुहोस्
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={onExit}
+                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
+                          >
+                            लबी
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {rightSeat !== null && renderVerticalSeat(rightSeat, 'right')}
               </div>
-            );
-          })}
-        </div>
+
+              {bottomSeat !== null && (
+                <div className="w-full" style={{ maxWidth: boardSideExpr }}>
+                  {renderHorizontalSeat(bottomSeat)}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
-      {/* Right HUD & Cowrie Shells */}
-      <div className="w-full max-w-[420px] flex flex-col gap-4">
-        <div className="bg-[#1E1712] border border-amber-500/20 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-amber-100">
-                नेपाली कौडी लुडो (चाँगा-पो)
-              </h2>
-              <p className="text-xs text-[#A89682]">
-                ४ कौडी · ४ (चौका) र ० (अठ्ठा) मा बोनस पालो
-              </p>
-            </div>
-            <button
-              onClick={onExit}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-white/15 hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              लबीमा फर्कनुहोस्
-            </button>
-          </div>
-
-          {/* Players */}
-          <div className="grid grid-cols-2 gap-2.5">
-            {Array.from({ length: state.playerCount }, (_, seat) => {
-              const th = KAUDI_THEMES[state.seatIndices[seat]];
-              const homeCount = state.tokens[seat].filter((p) => p === 24).length;
-              const isTurn = state.turnSeat === seat && state.phase !== 'finished';
-              return (
-                <div
-                  key={seat}
-                  className={`p-3 rounded-xl border ${
-                    isTurn ? 'bg-amber-500/15 border-amber-400/60' : 'bg-black/25 border-white/10'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-3 h-3 rounded-full shrink-0 border border-white/70" style={{ backgroundColor: th.hex }} />
-                      <span className="text-sm font-medium truncate text-[#F5EFE6]">{playerNames[seat]}</span>
-                    </div>
-                    <span className="font-mono-tabular text-xs text-amber-300">{homeCount}/4</span>
-                  </div>
-                  <div className="mt-1 text-[11px] text-[#A89682]">
-                    {isTurn ? 'कौडी फाल्ने पालो' : th.nameNe}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 4 Cowrie Shells Display + Throw CTA */}
-          <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                {state.shells.map((mouthUp, i) => (
-                  <div
-                    key={i}
-                    className={`w-10 h-12 rounded-full border-2 flex items-center justify-center transition-transform duration-200 ${
-                      rolling ? 'animate-spin' : ''
-                    } ${
-                      mouthUp === 1
-                        ? 'bg-[#FAF5EB] border-amber-200 shadow-md'
-                        : 'bg-[#A68B6B] border-[#6E563C]'
-                    }`}
-                    title={mouthUp === 1 ? 'उत्तानो (Mouth Up)' : 'घोप्टो (Back Up)'}
-                  >
-                    {mouthUp === 1 ? (
-                      <div className="w-2.5 h-7 rounded-full bg-[#3D2817] border border-amber-900/40" />
-                    ) : (
-                      <div className="w-5 h-7 rounded-full border border-[#5A422B]/40 bg-[#C2A988]/50" />
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="text-right">
-                <div className="text-[11px] text-[#A89682]">कौडी अंक</div>
-                <div className="font-mono-tabular text-2xl font-bold text-amber-300">
-                  {state.rollValue ?? (state.shells.reduce((a, b) => a + b, 0) === 0 ? 8 : state.shells.reduce((a, b) => a + b, 0))}
-                </div>
-              </div>
-            </div>
-
-            <p className="text-sm text-[#E6D9C7]">{state.lastEvent}</p>
-
-            <button
-              type="button"
-              onClick={handleThrowShells}
-              disabled={!canActNow || state.phase !== 'roll' || rolling}
-              className={`w-full py-3 rounded-xl font-semibold text-sm transition-all ${
-                canActNow && state.phase === 'roll'
-                  ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-lg cursor-pointer active:scale-[0.99]'
-                  : 'bg-[#2A2018] text-[#A89682] cursor-not-allowed'
+      {/* Compact Bottom 4 Cowrie Shells + Throw Action Bar */}
+      <div
+        className="w-full bg-[#1E1712] border border-amber-500/25 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 shrink-0"
+        style={{
+          maxWidth:
+            leftSeat !== null || rightSeat !== null
+              ? 'min(calc(96vw - 4.75rem), calc(100dvh - 15rem))'
+              : 'min(94vw, calc(100dvh - 15rem))',
+        }}
+      >
+        <div className="flex items-center gap-1.5 shrink-0">
+          {state.shells.map((mouthUp, i) => (
+            <div
+              key={i}
+              className={`w-6 h-8 rounded-full border flex items-center justify-center transition-transform duration-200 ${
+                rolling ? 'animate-spin' : ''
+              } ${
+                mouthUp === 1 ? 'bg-[#FAF5EB] border-amber-200' : 'bg-[#A68B6B] border-[#6E563C]'
               }`}
             >
-              {rolling
-                ? 'कौडी खस्दैछ...'
-                : state.phase === 'move'
-                ? 'बोर्डमा चम्किरहेको गोटी छान्नुहोस्'
-                : 'कौडी फाल्नुहोस्'}
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-[#A89682] pt-1 border-t border-white/10">
-            <span className="flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-amber-400" />
-              × चिन्ह भएका कोठा सुरक्षित हुन्छन्
-            </span>
-            {mode !== 'online' && (
-              <div className="flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" />
-                {[2, 4].map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    onClick={() => handleRestart(cnt)}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                      localPlayerCount === cnt ? 'bg-amber-600 text-white' : 'bg-white/5 hover:bg-white/10'
-                    }`}
-                  >
-                    {cnt}P
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => handleRestart(localPlayerCount)}
-                  className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
+              {mouthUp === 1 ? (
+                <div className="w-1.5 h-5 rounded-full bg-[#3D2817]" />
+              ) : (
+                <div className="w-3 h-5 rounded-full bg-[#C2A988]/50" />
+              )}
+            </div>
+          ))}
+          <span className="font-mono-tabular text-lg font-bold text-amber-300 ml-1">
+            {currentScoreValue}
+          </span>
         </div>
 
-        {state.phase === 'finished' && state.winnerSeat !== null && (
-          <div className="bg-gradient-to-br from-amber-900/50 to-[#1E1712] border border-amber-400/50 rounded-2xl p-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Trophy className="w-7 h-7 text-amber-300 shrink-0" />
-              <div>
-                <h3 className="font-display text-lg font-semibold text-amber-100">
-                  {playerNames[state.winnerSeat]} विजयी!
-                </h3>
-                <p className="text-xs text-amber-200/80">
-                  {currentUser ? 'स्कोर प्रोफाइलमा सेभ भयो।' : 'शुभकामना!'}
-                </p>
-              </div>
-            </div>
-            {mode !== 'online' && (
-              <button
-                type="button"
-                onClick={() => handleRestart(localPlayerCount)}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
-              >
-                फेरि खेल्नुहोस्
-              </button>
-            )}
-          </div>
-        )}
+        <p className="text-[11px] text-[#CBBBA6] truncate hidden sm:block flex-1 text-center">
+          {state.lastEvent}
+        </p>
+
+        <button
+          type="button"
+          onClick={handleThrowShells}
+          disabled={!canActNow || state.phase !== 'roll' || rolling}
+          className={`px-3.5 py-2 rounded-xl font-semibold text-xs whitespace-nowrap shrink-0 transition-all ${
+            canActNow && state.phase === 'roll'
+              ? 'bg-amber-600 hover:bg-amber-500 text-white shadow cursor-pointer active:scale-95'
+              : 'bg-[#2A2018] text-[#A89682] cursor-not-allowed'
+          }`}
+        >
+          {rolling ? 'खस्दै...' : state.phase === 'move' ? 'गोटी छान्नुहोस्' : 'कौडी फाल्नुहोस्'}
+        </button>
       </div>
     </div>
   );

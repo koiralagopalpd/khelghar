@@ -22,7 +22,7 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number): R
   if (gameType === 'bagh_chal') {
     return createInitialBaghChalState() as unknown as Record<string, unknown>;
   }
-  return createInitialCarromState() as unknown as Record<string, unknown>;
+  return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
 }
 
 interface Props {
@@ -54,7 +54,8 @@ export const GameLobbyModal: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const supportsFourPlayers = selectedGame === 'pasa_ludo' || selectedGame === 'kaudi_ludo';
+  const supportsFourPlayers =
+    selectedGame === 'pasa_ludo' || selectedGame === 'kaudi_ludo' || selectedGame === 'carrom';
 
   const handleCreate = async () => {
     if (!currentUser) {
@@ -237,7 +238,7 @@ export const GameLobbyModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setSelectedGame(g.id);
-                      if (g.id === 'bagh_chal' || g.id === 'carrom') setMaxPlayers(2);
+                      if (g.id === 'bagh_chal') setMaxPlayers(2);
                     }}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                       selectedGame === g.id

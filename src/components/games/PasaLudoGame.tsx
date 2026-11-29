@@ -9,7 +9,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 export interface PasaLudoState {
   playerCount: number;
   colorIndices: number[]; // e.g., [0, 2] for 2P or [0, 1, 2, 3] for 4P
-  tokens: number[][]; // tokens[seat][0..3], -1 = yard, 0..50 = track, 51..55 = stretch, 56 = home
+  tokens: number[][]; // -1 = yard, 0..50 = track, 51..55 = stretch, 56 = home
   turnSeat: number;
   dice: number | null;
   phase: 'roll' | 'move' | 'finished';
@@ -25,7 +25,6 @@ const COLOR_THEMES = [
   { nameNe: 'नीलो', nameEn: 'Blue', hex: '#2563EB', light: '#93C5FD', dark: '#1E3A8A', startIdx: 39 },
 ];
 
-// 52 outer track coordinates [row, col] in 15x15 grid
 const MAIN_TRACK: [number, number][] = [
   [6, 1], [6, 2], [6, 3], [6, 4], [6, 5],
   [5, 6], [4, 6], [3, 6], [2, 6], [1, 6], [0, 6],
@@ -42,20 +41,28 @@ const MAIN_TRACK: [number, number][] = [
 ];
 
 const HOME_STRETCH: [number, number][][] = [
-  [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]], // Red
-  [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]], // Green
-  [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]], // Yellow
-  [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]], // Blue
+  [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]],
+  [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+  [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]],
+  [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
 ];
 
 const YARD_SLOTS: [number, number][][] = [
-  [[2, 2], [2, 3], [3, 2], [3, 3]],       // Red TL
-  [[2, 11], [2, 12], [3, 11], [3, 12]],   // Green TR
-  [[11, 11], [11, 12], [12, 11], [12, 12]], // Yellow BR
-  [[11, 2], [11, 3], [12, 2], [12, 3]],   // Blue BL
+  [[2, 2], [2, 3], [3, 2], [3, 3]],
+  [[2, 11], [2, 12], [3, 11], [3, 12]],
+  [[11, 11], [11, 12], [12, 11], [12, 12]],
+  [[11, 2], [11, 3], [12, 2], [12, 3]],
 ];
 
 const SAFE_TRACK_INDICES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+
+function rotateCoord15(r: number, c: number, turns: number): [number, number] {
+  const t = ((turns % 4) + 4) % 4;
+  if (t === 0) return [r, c];
+  if (t === 1) return [c, 14 - r];
+  if (t === 2) return [14 - r, 14 - c];
+  return [14 - c, r];
+}
 
 export function createInitialPasaLudoState(playerCount = 2): PasaLudoState {
   const colorIndices = playerCount === 2 ? [0, 2] : [0, 1, 2, 3].slice(0, playerCount);
@@ -214,32 +221,29 @@ export const PasaLudoGame: React.FC<Props> = ({
         return found ? found.displayName : `खेलाडी ${idx + 1}`;
       });
     }
-    if (mode === 'ai') {
-      return state.playerCount === 2
-        ? [currentUser?.displayName || 'तपाईं', 'चौतारी AI']
-        : [currentUser?.displayName || 'तपाईं', 'AI पहाड', 'AI हिमाल', 'AI तराई'];
-    }
-    return Array.from({ length: state.playerCount }, (_, i) => `खेलाडी ${i + 1}`);
+    return state.playerCount === 2
+      ? [currentUser?.displayName || 'तपाईं', 'चौतारी AI']
+      : [currentUser?.displayName || 'तपाईं', 'AI पहाड', 'AI हिमाल', 'AI तराई'];
   }, [mode, room, state.playerCount, currentUser]);
 
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
     const found = room.players.find((p) => p.uid === currentUser.uid);
-    return found ? found.seatIndex : -1;
+    return found ? found.seatIndex : 0;
   }, [mode, room, currentUser]);
+
+  // Rotate board so my home yard is ALWAYS at Bottom-Left (color slot 3)
+  const myColorIdx = state.colorIndices[mySeat] ?? 0;
+  const viewTurns = (3 - myColorIdx + 4) % 4;
 
   const canActNow = useMemo(() => {
     if (state.phase === 'finished') return false;
     if (mode === 'online') {
       return room?.status === 'playing' && mySeat === state.turnSeat;
     }
-    if (mode === 'ai') {
-      return state.turnSeat === 0;
-    }
-    return true;
+    return state.turnSeat === 0;
   }, [state.phase, state.turnSeat, mode, room, mySeat]);
 
-  // Victory celebration & score recording
   useEffect(() => {
     if (state.phase === 'finished' && state.winnerSeat !== null) {
       soundFX.playWin();
@@ -300,7 +304,7 @@ export const PasaLudoGame: React.FC<Props> = ({
         phase: 'roll',
         consecutiveSixes: 0,
         turnSeat: nextTurn,
-        lastEvent: `${playerNames[seat]} लाई लगातार ३ छक्का आयो — पालो अर्कोमा गयो!`,
+        lastEvent: `${playerNames[seat]} लाई लगातार ३ छक्का — पालो अर्कोमा!`,
       });
       return;
     }
@@ -319,7 +323,6 @@ export const PasaLudoGame: React.FC<Props> = ({
       return;
     }
 
-    // Auto-move if only 1 distinct position can move (makes gameplay snappy!)
     const uniquePositions = new Set(validMoves.map((idx) => curState.tokens[seat][idx]));
     if (validMoves.length === 1 || uniquePositions.size === 1) {
       soundFX.playStep();
@@ -339,7 +342,7 @@ export const PasaLudoGame: React.FC<Props> = ({
       dice: roll,
       phase: 'move',
       consecutiveSixes: nextSixCount,
-      lastEvent: `${playerNames[seat]} लाई ${roll} आयो — कुन गोटी चाल्ने छान्नुहोस्।`,
+      lastEvent: `${playerNames[seat]} लाई ${roll} आयो — गोटी छान्नुहोस्।`,
     });
   };
 
@@ -354,7 +357,6 @@ export const PasaLudoGame: React.FC<Props> = ({
     await commitNextState(next);
   };
 
-  // AI Turn Loop
   useEffect(() => {
     if (mode !== 'ai' || state.phase === 'finished' || state.turnSeat === 0) return;
 
@@ -366,7 +368,6 @@ export const PasaLudoGame: React.FC<Props> = ({
       } else if (state.phase === 'move' && state.dice !== null) {
         const valid = getValidTokenMoves(state, state.turnSeat, state.dice);
         if (valid.length > 0) {
-          // Pick smartest move: capture > leave yard > enter home > advance furthest
           let bestIdx = valid[0];
           let bestScore = -999;
           const colorIdx = state.colorIndices[state.turnSeat];
@@ -412,8 +413,8 @@ export const PasaLudoGame: React.FC<Props> = ({
     setScoreSavedForMatch(false);
   };
 
-  // Map every token to [row, col] on the 15x15 board
-  const tokensByCell = useMemo(() => {
+  // Map every token to canonical [row, col], keyed by canonical coord
+  const tokensByCanonicalCell = useMemo(() => {
     const map = new Map<string, { seat: number; tokenIdx: number; colorIdx: number; selectable: boolean }[]>();
     const validMoves =
       canActNow && state.phase === 'move' && state.dice !== null
@@ -432,7 +433,6 @@ export const PasaLudoGame: React.FC<Props> = ({
         } else if (pos <= 55) {
           rc = HOME_STRETCH[colorIdx][pos - 51];
         } else {
-          // Home center offsets
           const offsets: [number, number][] = [
             [7, 6.35],
             [6.35, 7],
@@ -455,306 +455,329 @@ export const PasaLudoGame: React.FC<Props> = ({
     return map;
   }, [state, canActNow]);
 
+  // Visual quadrant -> seat index (0=TL, 1=TR, 2=BR, 3=BL)
+  const seatAtVisualCorner = (visualCorner: number): number | null => {
+    for (let seat = 0; seat < state.playerCount; seat++) {
+      const canonicalCorner = state.colorIndices[seat];
+      const visual = (canonicalCorner + viewTurns) % 4;
+      if (visual === visualCorner) return seat;
+    }
+    return null;
+  };
+
+  const renderCornerBadge = (seat: number | null) => {
+    if (seat === null) return <div />;
+    const theme = COLOR_THEMES[state.colorIndices[seat]];
+    const homeCount = state.tokens[seat].filter((p) => p === 56).length;
+    const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    return (
+      <div
+        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+          isTurn
+            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+            : 'bg-[#1E1712] border-amber-500/20'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
+            }`}
+          />
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/80"
+            style={{ backgroundColor: theme.hex }}
+          />
+          <span className="text-xs font-semibold text-[#F5EFE6] truncate">
+            {playerNames[seat]}
+          </span>
+        </div>
+        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">
+          {homeCount}/4
+        </span>
+      </div>
+    );
+  };
+
   const activeTheme = COLOR_THEMES[state.colorIndices[state.turnSeat] ?? 0];
+  const tlSeat = seatAtVisualCorner(0);
+  const trSeat = seatAtVisualCorner(1);
+  const brSeat = seatAtVisualCorner(2);
+  const blSeat = seatAtVisualCorner(3);
 
   return (
-    <div className="min-h-[calc(100vh-4.5rem)] w-full flex flex-col lg:flex-row items-center justify-center gap-6 px-4 py-4 max-w-6xl mx-auto">
-      {/* Board Area */}
-      <div className="relative w-full max-w-[560px] aspect-square bg-[#241B14] border-4 border-[#5C3D24] rounded-2xl p-2 shadow-2xl select-none">
-        <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#F5EAD6] rounded-xl overflow-hidden border border-[#4A321F] relative">
-          {Array.from({ length: 15 * 15 }, (_, idx) => {
-            const r = Math.floor(idx / 15);
-            const c = idx % 15;
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+      {/* Slim Top Bar */}
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+        <button
+          type="button"
+          onClick={onExit}
+          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          ← लबी
+        </button>
 
-            // Identify quadrant yards
-            const isRedYard = r < 6 && c < 6;
-            const isGreenYard = r < 6 && c > 8;
-            const isYellowYard = r > 8 && c > 8;
-            const isBlueYard = r > 8 && c < 6;
-            const isCenter = r >= 6 && r <= 8 && c >= 6 && c <= 8;
+        <span className="text-xs font-display font-semibold text-amber-200 truncate">
+          नेपाली पासा लुडो
+        </span>
 
-            let bgClass = 'bg-[#FAF3E6]';
-            let isStar = false;
-
-            if (isRedYard) bgClass = 'bg-[#B91C1C]';
-            else if (isGreenYard) bgClass = 'bg-[#15803D]';
-            else if (isYellowYard) bgClass = 'bg-[#CA8A04]';
-            else if (isBlueYard) bgClass = 'bg-[#1D4ED8]';
-            else if (isCenter) bgClass = 'bg-[#2B1F16]';
-            else {
-              // Colored home stretches & start cells
-              if (r === 7 && c >= 1 && c <= 5) bgClass = 'bg-[#FCA5A5]';
-              if (c === 7 && r >= 1 && r <= 5) bgClass = 'bg-[#86EFAC]';
-              if (r === 7 && c >= 9 && c <= 13) bgClass = 'bg-[#FDE047]';
-              if (c === 7 && r >= 9 && r <= 13) bgClass = 'bg-[#93C5FD]';
-
-              if (r === 6 && c === 1) bgClass = 'bg-[#DC2626]';
-              if (r === 1 && c === 8) bgClass = 'bg-[#16A34A]';
-              if (r === 8 && c === 13) bgClass = 'bg-[#EAB308]';
-              if (r === 13 && c === 6) bgClass = 'bg-[#2563EB]';
-
-              const trackIdx = MAIN_TRACK.findIndex(([tr, tc]) => tr === r && tc === c);
-              if (trackIdx !== -1 && SAFE_TRACK_INDICES.has(trackIdx)) {
-                isStar = true;
-              }
-            }
-
-            const isYardInner =
-              (r >= 1 && r <= 4 && c >= 1 && c <= 4) ||
-              (r >= 1 && r <= 4 && c >= 10 && c <= 13) ||
-              (r >= 10 && r <= 13 && c >= 10 && c <= 13) ||
-              (r >= 10 && r <= 13 && c >= 1 && c <= 4);
-
-            const cellTokens = tokensByCell.get(`${r},${c}`) || [];
-
-            return (
-              <div
-                key={`${r}-${c}`}
-                className={`relative flex items-center justify-center ${
-                  isRedYard || isGreenYard || isYellowYard || isBlueYard || isCenter
-                    ? bgClass
-                    : `${bgClass} border-[0.5px] border-[#C9B79C]`
+        {mode !== 'online' ? (
+          <div className="flex items-center gap-1 shrink-0">
+            <Users className="w-3.5 h-3.5 text-[#A89682] hidden sm:block" />
+            {[2, 4].map((cnt) => (
+              <button
+                key={cnt}
+                type="button"
+                onClick={() => handleRestartLocal(cnt)}
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  localPlayerCount === cnt
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
                 }`}
               >
-                {isYardInner && (
-                  <div className="w-full h-full bg-[#FAF3E6]/95 flex items-center justify-center">
-                    {((r === 2 || r === 3 || r === 11 || r === 12) &&
-                      (c === 2 || c === 3 || c === 11 || c === 12)) && (
-                      <div className="w-3/4 h-3/4 rounded-full border border-[#D4C3A8] bg-white/80" />
-                    )}
-                  </div>
-                )}
-
-                {isStar && (
-                  <Star className="w-3.5 h-3.5 text-[#7C5A38]/70 fill-[#7C5A38]/20 pointer-events-none" />
-                )}
-
-                {r === 7 && c === 7 && (
-                  <Crown className="w-5 h-5 text-amber-400 pointer-events-none" />
-                )}
-
-                {/* Render tokens stacked in this cell */}
-                {cellTokens.length > 0 && (
-                  <div className="absolute inset-0 flex items-center justify-center flex-wrap gap-0.5 z-10 p-0.5">
-                    {cellTokens.map((tk) => {
-                      const theme = COLOR_THEMES[tk.colorIdx];
-                      const sizeClass = cellTokens.length > 1 ? 'w-3.5 h-3.5' : 'w-[76%] h-[76%]';
-                      return (
-                        <button
-                          key={`${tk.seat}-${tk.tokenIdx}`}
-                          type="button"
-                          onClick={() => handleSelectToken(tk.seat, tk.tokenIdx)}
-                          disabled={!tk.selectable}
-                          aria-label={`${theme.nameEn} token ${tk.tokenIdx + 1}`}
-                          className={`${sizeClass} rounded-full border-2 border-white shadow-md transition-transform duration-150 flex items-center justify-center ${
-                            tk.selectable
-                              ? 'scale-110 ring-2 ring-amber-300 animate-bounce cursor-pointer z-20'
-                              : 'cursor-default'
-                          }`}
-                          style={{
-                            background: `radial-gradient(circle at 35% 30%, ${theme.light}, ${theme.hex} 65%, ${theme.dark})`,
-                          }}
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-white/80" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Center finished tokens overlay */}
-          {Array.from(tokensByCell.entries())
-            .filter(([key]) => key.includes('.'))
-            .map(([key, list]) => {
-              const [rr, cc] = key.split(',').map(Number);
-              return (
-                <div
-                  key={key}
-                  style={{
-                    top: `${(rr / 15) * 100}%`,
-                    left: `${(cc / 15) * 100}%`,
-                    width: `${(1 / 15) * 100}%`,
-                    height: `${(1 / 15) * 100}%`,
-                  }}
-                  className="absolute flex items-center justify-center z-20 pointer-events-none"
-                >
-                  {list.map((tk) => (
-                    <span
-                      key={`${tk.seat}-${tk.tokenIdx}`}
-                      className="w-3 h-3 rounded-full border border-white shadow"
-                      style={{ backgroundColor: COLOR_THEMES[tk.colorIdx].hex }}
-                    />
-                  ))}
-                </div>
-              );
-            })}
-        </div>
-      </div>
-
-      {/* Right Control & Score HUD */}
-      <div className="w-full max-w-[420px] flex flex-col gap-4">
-        <div className="bg-[#1E1712] border border-amber-500/20 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-amber-100">
-                नेपाली पासा लुडो
-              </h2>
-              <p className="text-xs text-[#A89682]">
-                {mode === 'online'
-                  ? `Room: ${room?.roomCode} · अनलाइन मल्टिप्लेयर`
-                  : 'चौतारी AI विरुद्ध'}
-              </p>
-            </div>
-            <button
-              onClick={onExit}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-white/15 hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              लबीमा फर्कनुहोस्
-            </button>
-          </div>
-
-          {/* Player Roster */}
-          <div className="grid grid-cols-2 gap-2.5">
-            {Array.from({ length: state.playerCount }, (_, seat) => {
-              const theme = COLOR_THEMES[state.colorIndices[seat]];
-              const homeCount = state.tokens[seat].filter((p) => p === 56).length;
-              const isTurn = state.turnSeat === seat && state.phase !== 'finished';
-              return (
-                <div
-                  key={seat}
-                  className={`p-3 rounded-xl border transition-colors ${
-                    isTurn
-                      ? 'bg-amber-500/15 border-amber-400/60'
-                      : 'bg-black/25 border-white/10'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/70"
-                        style={{ backgroundColor: theme.hex }}
-                      />
-                      <span className="text-sm font-medium truncate text-[#F5EFE6]">
-                        {playerNames[seat]}
-                      </span>
-                    </div>
-                    <span className="font-mono-tabular text-xs text-amber-300 shrink-0">
-                      {homeCount}/4
-                    </span>
-                  </div>
-                  <div className="mt-1 text-[11px] text-[#A89682]">
-                    {isTurn ? 'पालो चलिरहेको छ' : theme.nameNe}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Dice & Action Zone */}
-          <div className="p-4 rounded-xl bg-black/30 border border-white/10 flex items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 text-xs text-amber-300/90">
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: activeTheme.hex }}
-                />
-                <span className="truncate font-medium">
-                  {playerNames[state.turnSeat]} को पालो
-                </span>
-              </div>
-              <p className="text-sm text-[#E6D9C7] leading-snug">{state.lastEvent}</p>
-            </div>
-
+                {cnt}P
+              </button>
+            ))}
             <button
               type="button"
-              onClick={handleRollDice}
-              disabled={!canActNow || state.phase !== 'roll' || isRolling}
-              className={`w-20 h-20 rounded-2xl border-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-all ${
-                canActNow && state.phase === 'roll'
-                  ? 'bg-amber-600 hover:bg-amber-500 border-amber-300 text-white shadow-lg cursor-pointer active:scale-95'
-                  : 'bg-[#2A2018] border-white/15 text-[#A89682] cursor-not-allowed'
-              }`}
+              onClick={() => handleRestartLocal(localPlayerCount)}
+              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
+              title="नयाँ खेल"
             >
-              {state.dice ? (
-                <span className="font-mono-tabular text-3xl font-bold text-white">
-                  {state.dice}
-                </span>
-              ) : (
-                <Dices className={`w-7 h-7 ${isRolling ? 'animate-spin' : ''}`} />
-              )}
-              <span className="text-[11px] font-medium whitespace-nowrap">
-                {isRolling ? 'घुम्दै...' : state.phase === 'move' ? 'गोटी छान्नुहोस्' : 'पासा'}
-              </span>
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
           </div>
+        ) : (
+          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
+            {room?.roomCode}
+          </span>
+        )}
+      </div>
 
-          {/* Local Mode Player Count Switcher */}
-          {mode !== 'online' && (
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
-              <div className="flex items-center gap-1.5 text-xs text-[#A89682]">
-                <Users className="w-4 h-4" />
-                <span>खेलाडी संख्या:</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {[2, 4].map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    onClick={() => handleRestartLocal(cnt)}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      localPlayerCount === cnt
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-white/5 hover:bg-white/10 text-[#CBBBA6]'
-                    }`}
-                  >
-                    {cnt}P
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => handleRestartLocal(localPlayerCount)}
-                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
-                  title="नयाँ खेल"
+      {/* Board + Top/Bottom Edge Player Badges */}
+      <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {/* Top Row Players (TL / TR) */}
+        <div
+          className="w-full grid grid-cols-2 gap-1.5"
+          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+        >
+          {renderCornerBadge(tlSeat)}
+          {renderCornerBadge(trSeat)}
+        </div>
+
+        {/* Square 15x15 Rotated Board */}
+        <div
+          className="w-full aspect-square bg-[#241B14] border-2 border-[#5C3D24] rounded-2xl p-1.5 shadow-2xl relative"
+          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+        >
+          <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#F5EAD6] rounded-xl overflow-hidden border border-[#4A321F] relative">
+            {Array.from({ length: 15 * 15 }, (_, idx) => {
+              const vr = Math.floor(idx / 15);
+              const vc = idx % 15;
+              const [r, c] = rotateCoord15(vr, vc, (4 - viewTurns) % 4);
+
+              const isRedYard = r < 6 && c < 6;
+              const isGreenYard = r < 6 && c > 8;
+              const isYellowYard = r > 8 && c > 8;
+              const isBlueYard = r > 8 && c < 6;
+              const isCenter = r >= 6 && r <= 8 && c >= 6 && c <= 8;
+
+              let bgClass = 'bg-[#FAF3E6]';
+              let isStar = false;
+
+              if (isRedYard) bgClass = 'bg-[#B91C1C]';
+              else if (isGreenYard) bgClass = 'bg-[#15803D]';
+              else if (isYellowYard) bgClass = 'bg-[#CA8A04]';
+              else if (isBlueYard) bgClass = 'bg-[#1D4ED8]';
+              else if (isCenter) bgClass = 'bg-[#2B1F16]';
+              else {
+                if (r === 7 && c >= 1 && c <= 5) bgClass = 'bg-[#FCA5A5]';
+                if (c === 7 && r >= 1 && r <= 5) bgClass = 'bg-[#86EFAC]';
+                if (r === 7 && c >= 9 && c <= 13) bgClass = 'bg-[#FDE047]';
+                if (c === 7 && r >= 9 && r <= 13) bgClass = 'bg-[#93C5FD]';
+
+                if (r === 6 && c === 1) bgClass = 'bg-[#DC2626]';
+                if (r === 1 && c === 8) bgClass = 'bg-[#16A34A]';
+                if (r === 8 && c === 13) bgClass = 'bg-[#EAB308]';
+                if (r === 13 && c === 6) bgClass = 'bg-[#2563EB]';
+
+                const trackIdx = MAIN_TRACK.findIndex(([tr, tc]) => tr === r && tc === c);
+                if (trackIdx !== -1 && SAFE_TRACK_INDICES.has(trackIdx)) {
+                  isStar = true;
+                }
+              }
+
+              const isYardInner =
+                (r >= 1 && r <= 4 && c >= 1 && c <= 4) ||
+                (r >= 1 && r <= 4 && c >= 10 && c <= 13) ||
+                (r >= 10 && r <= 13 && c >= 10 && c <= 13) ||
+                (r >= 10 && r <= 13 && c >= 1 && c <= 4);
+
+              const cellTokens = tokensByCanonicalCell.get(`${r},${c}`) || [];
+
+              return (
+                <div
+                  key={`${vr}-${vc}`}
+                  className={`relative flex items-center justify-center ${
+                    isRedYard || isGreenYard || isYellowYard || isBlueYard || isCenter
+                      ? bgClass
+                      : `${bgClass} border-[0.5px] border-[#C9B79C]`
+                  }`}
                 >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
+                  {isYardInner && (
+                    <div className="w-full h-full bg-[#FAF3E6]/95 flex items-center justify-center">
+                      {(r === 2 || r === 3 || r === 11 || r === 12) &&
+                        (c === 2 || c === 3 || c === 11 || c === 12) && (
+                          <div className="w-3/4 h-3/4 rounded-full border border-[#D4C3A8] bg-white/80" />
+                        )}
+                    </div>
+                  )}
+
+                  {isStar && (
+                    <Star className="w-3 h-3 text-[#7C5A38]/70 fill-[#7C5A38]/20 pointer-events-none" />
+                  )}
+
+                  {r === 7 && c === 7 && (
+                    <Crown className="w-4 h-4 text-amber-400 pointer-events-none" />
+                  )}
+
+                  {cellTokens.length > 0 && (
+                    <div className="absolute inset-0 flex items-center justify-center flex-wrap gap-0.5 z-10 p-0.5">
+                      {cellTokens.map((tk) => {
+                        const theme = COLOR_THEMES[tk.colorIdx];
+                        const sizeClass = cellTokens.length > 1 ? 'w-3 h-3' : 'w-[78%] h-[78%]';
+                        return (
+                          <button
+                            key={`${tk.seat}-${tk.tokenIdx}`}
+                            type="button"
+                            onClick={() => handleSelectToken(tk.seat, tk.tokenIdx)}
+                            disabled={!tk.selectable}
+                            aria-label={`${theme.nameEn} token ${tk.tokenIdx + 1}`}
+                            className={`${sizeClass} rounded-full border-2 border-white shadow-md transition-transform duration-150 flex items-center justify-center ${
+                              tk.selectable
+                                ? 'scale-110 ring-2 ring-amber-300 animate-bounce cursor-pointer z-20'
+                                : 'cursor-default'
+                            }`}
+                            style={{
+                              background: `radial-gradient(circle at 35% 30%, ${theme.light}, ${theme.hex} 65%, ${theme.dark})`,
+                            }}
+                          >
+                            <span className="w-1 h-1 rounded-full bg-white/80" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Center finished tokens */}
+            {Array.from(tokensByCanonicalCell.entries())
+              .filter(([key]) => key.includes('.'))
+              .map(([key, list]) => {
+                const [rr, cc] = key.split(',').map(Number);
+                const [vrr, vcc] = rotateCoord15(rr, cc, viewTurns);
+                return (
+                  <div
+                    key={key}
+                    style={{
+                      top: `${(vrr / 15) * 100}%`,
+                      left: `${(vcc / 15) * 100}%`,
+                      width: `${(1 / 15) * 100}%`,
+                      height: `${(1 / 15) * 100}%`,
+                    }}
+                    className="absolute flex items-center justify-center z-20 pointer-events-none"
+                  >
+                    {list.map((tk) => (
+                      <span
+                        key={`${tk.seat}-${tk.tokenIdx}`}
+                        className="w-2.5 h-2.5 rounded-full border border-white shadow"
+                        style={{ backgroundColor: COLOR_THEMES[tk.colorIdx].hex }}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+          </div>
+
+          {state.phase === 'finished' && state.winnerSeat !== null && (
+            <div className="absolute inset-0 bg-black/75 rounded-2xl flex items-center justify-center p-4 z-30">
+              <div className="bg-[#1E1712] border border-amber-400/60 rounded-2xl p-5 max-w-xs w-full text-center space-y-3 shadow-2xl">
+                <Trophy className="w-9 h-9 text-amber-300 mx-auto" />
+                <h3 className="font-display text-xl font-bold text-amber-100">
+                  {playerNames[state.winnerSeat]} विजयी!
+                </h3>
+                <p className="text-xs text-[#CBBBA6]">
+                  {currentUser ? 'स्कोर प्रोफाइलमा सेभ भयो।' : 'बधाई छ!'}
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  {mode !== 'online' && (
+                    <button
+                      type="button"
+                      onClick={() => handleRestartLocal(localPlayerCount)}
+                      className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      फेरि खेल्नुहोस्
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
+                  >
+                    लबी
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Victory Card */}
-        {state.phase === 'finished' && state.winnerSeat !== null && (
-          <div className="bg-gradient-to-br from-amber-900/50 to-[#1E1712] border border-amber-400/50 rounded-2xl p-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-300 shrink-0">
-                <Trophy className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-display text-lg font-semibold text-amber-100">
-                  {playerNames[state.winnerSeat]} विजयी!
-                </h3>
-                <p className="text-xs text-amber-200/80">
-                  {currentUser
-                    ? 'तपाईंको प्रोफाइलमा स्कोर सेभ भयो।'
-                    : 'बधाई छ! फेरि अर्को खेल खेल्नुहोस्।'}
-                </p>
-              </div>
-            </div>
-            {mode !== 'online' && (
-              <button
-                type="button"
-                onClick={() => handleRestartLocal(localPlayerCount)}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                फेरि खेल्नुहोस्
-              </button>
-            )}
-          </div>
-        )}
+        {/* Bottom Row Players (BL = Me / BR) */}
+        <div
+          className="w-full grid grid-cols-2 gap-1.5"
+          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+        >
+          {renderCornerBadge(blSeat)}
+          {renderCornerBadge(brSeat)}
+        </div>
+      </div>
+
+      {/* Compact Bottom Dice Action Bar */}
+      <div
+        className="w-full bg-[#1E1712] border border-amber-500/25 rounded-xl px-3 py-1.5 flex items-center justify-between gap-3 shrink-0"
+        style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0"
+            style={{ backgroundColor: activeTheme.hex }}
+          />
+          <p className="text-xs text-[#E6D9C7] truncate">{state.lastEvent}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleRollDice}
+          disabled={!canActNow || state.phase !== 'roll' || isRolling}
+          className={`px-4 py-2 rounded-xl border flex items-center gap-2 shrink-0 transition-all ${
+            canActNow && state.phase === 'roll'
+              ? 'bg-amber-600 hover:bg-amber-500 border-amber-300 text-white shadow cursor-pointer active:scale-95'
+              : 'bg-[#2A2018] border-white/15 text-[#A89682] cursor-not-allowed'
+          }`}
+        >
+          {state.dice ? (
+            <span className="font-mono-tabular text-lg font-bold text-white leading-none">
+              {state.dice}
+            </span>
+          ) : (
+            <Dices className={`w-4 h-4 ${isRolling ? 'animate-spin' : ''}`} />
+          )}
+          <span className="text-xs font-semibold whitespace-nowrap">
+            {isRolling ? '...' : state.phase === 'move' ? 'गोटी छान्नुहोस्' : 'पासा'}
+          </span>
+        </button>
       </div>
     </div>
   );

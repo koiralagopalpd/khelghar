@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Crown, RotateCcw, Target, Trophy } from 'lucide-react';
+import { Crown, RotateCcw, Target, Trophy, Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
@@ -23,20 +23,24 @@ export interface CarromShot {
   strikerY: number;
   vx: number;
   vy: number;
+  preShotCoins?: CarromCoin[];
 }
 
 export interface CarromState {
+  playerCount?: number;
   coins: CarromCoin[];
-  turnSeat: number; // 0 = White (bottom), 1 = Black (top)
-  queenOwnerSeat: number | null; // null = on board or unclaimed, 0/1 = covered!
-  queenPendingSeat: number | null; // pocketed Queen, needs cover on this or next turn
-  scores: [number, number];
+  turnSeat: number;
+  queenOwnerSeat: number | null;
+  queenPendingSeat: number | null;
+  scores: [number, number]; // Team scores: [White (even seats), Black (odd seats)]
+  seatScores?: number[]; // Per-seat points pocketed
   winnerSeat: number | null;
   lastShot: CarromShot | null;
   lastEvent: string;
 }
 
 const BOARD_SIZE = 640;
+const CENTER = 320;
 const RIM = 44;
 const INNER_MIN = RIM;
 const INNER_MAX = BOARD_SIZE - RIM;
@@ -50,68 +54,95 @@ const POCKETS: [number, number][] = [
   [574, 574],
 ];
 
-const BASELINE_Y: [number, number] = [516, 124];
-const BASELINE_X_MIN = 134;
-const BASELINE_X_MAX = 506;
+const BASELINE_DIST = 196; // 516 - 320 = 196; 320 - 196 = 124
+const SLIDER_MAX_OFFSET = 186; // 320 ± 186 => [134, 506]
 
-export function createInitialCarromState(): CarromState {
-  const cx = 320;
-  const cy = 320;
+function seatToSide(seat: number, playerCount: number): number {
+  if (playerCount <= 2) return seat === 0 ? 0 : 2;
+  return seat % 4; // 0=Bottom, 1=Right, 2=Top, 3=Left
+}
+
+// Given a canonical side (0=Bottom, 1=Right, 2=Top, 3=Left) and viewer's left-to-right offset [-186..+186]
+function getCanonicalStrikerPos(side: number, offset: number): { x: number; y: number } {
+  if (side === 0) return { x: CENTER + offset, y: CENTER + BASELINE_DIST };
+  if (side === 1) return { x: CENTER + BASELINE_DIST, y: CENTER - offset };
+  if (side === 2) return { x: CENTER - offset, y: CENTER - BASELINE_DIST };
+  return { x: CENTER - BASELINE_DIST, y: CENTER + offset };
+}
+
+function unrotatePoint(vx: number, vy: number, viewTurns: number): { x: number; y: number } {
+  const dx = vx - CENTER;
+  const dy = vy - CENTER;
+  const t = ((viewTurns % 4) + 4) % 4;
+  if (t === 0) return { x: vx, y: vy };
+  if (t === 1) return { x: CENTER + dy, y: CENTER - dx };
+  if (t === 2) return { x: CENTER - dx, y: CENTER - dy };
+  return { x: CENTER - dy, y: CENTER + dx };
+}
+
+export function createInitialCarromState(playerCount = 2): CarromState {
+  const count = playerCount >= 4 ? 4 : 2;
   const coins: CarromCoin[] = [];
   let id = 0;
 
-  // Queen at center
-  coins.push({ id: id++, type: 'Q', x: cx, y: cy, vx: 0, vy: 0, pocketed: false });
+  coins.push({ id: id++, type: 'Q', x: CENTER, y: CENTER, vx: 0, vy: 0, pocketed: false });
 
-  // Inner ring of 6 coins
   const r1 = COIN_R * 2 + 0.8;
   for (let i = 0; i < 6; i++) {
     const ang = (i * Math.PI) / 3;
     coins.push({
       id: id++,
       type: i % 2 === 0 ? 'W' : 'B',
-      x: cx + Math.cos(ang) * r1,
-      y: cy + Math.sin(ang) * r1,
+      x: CENTER + Math.cos(ang) * r1,
+      y: CENTER + Math.sin(ang) * r1,
       vx: 0,
       vy: 0,
       pocketed: false,
     });
   }
 
-  // Outer ring of 12 coins (6 on corners, 6 on midpoints -> total 9W, 9B, 1Q)
   const r2Corner = r1 * 2;
   const r2Mid = Math.sqrt(3) * r1;
   for (let i = 0; i < 12; i++) {
     const ang = (i * Math.PI) / 6;
     const dist = i % 2 === 0 ? r2Corner : r2Mid;
-    const type: 'W' | 'B' = i % 2 === 0 ? 'W' : 'B';
     coins.push({
       id: id++,
-      type,
-      x: cx + Math.cos(ang) * dist,
-      y: cy + Math.sin(ang) * dist,
+      type: i % 2 === 0 ? 'W' : 'B',
+      x: CENTER + Math.cos(ang) * dist,
+      y: CENTER + Math.sin(ang) * dist,
       vx: 0,
       vy: 0,
       pocketed: false,
     });
   }
 
-  // Adjust counts strictly to 9 White, 9 Black
-  // Currently ring1 has 3W/3B, ring2 has 6W/6B => exact 9W + 9B + 1Q = 19!
   return {
+    playerCount: count,
     coins,
     turnSeat: 0,
     queenOwnerSeat: null,
     queenPendingSeat: null,
     scores: [0, 0],
+    seatScores: Array.from({ length: count }, () => 0),
     winnerSeat: null,
     lastShot: null,
-    lastEvent: 'सेतो (तल्लो) पक्षको पालो: स्ट्राइकर सार्नुहोस् र तानेर हान्नुहोस्!',
+    lastEvent: 'स्ट्राइकर सार्नुहोस् र तानेर हान्नुहोस्',
   };
 }
 
 function stepCarromPhysics(
-  bodies: { id: number; type: 'W' | 'B' | 'Q' | 'S'; x: number; y: number; vx: number; vy: number; r: number; mass: number; pocketed: boolean }[],
+  bodies: {
+    id: number;
+    type: 'W' | 'B' | 'Q' | 'S';
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    r: number;
+    mass: number;
+    pocketed: boolean;
+  }[],
   dt: number,
   onPocketed: (type: 'W' | 'B' | 'Q' | 'S', id: number) => void,
   onClack: (speed: number) => void
@@ -120,7 +151,6 @@ function stepCarromPhysics(
   const subDt = dt / subSteps;
 
   for (let s = 0; s < subSteps; s++) {
-    // Move & friction
     for (const b of bodies) {
       if (b.pocketed) continue;
       b.x += b.vx * subDt;
@@ -134,7 +164,6 @@ function stepCarromPhysics(
         b.vy = 0;
       }
 
-      // Cushion collisions
       if (b.x - b.r < INNER_MIN) {
         b.x = INNER_MIN + b.r;
         b.vx = Math.abs(b.vx) * 0.8;
@@ -150,7 +179,6 @@ function stepCarromPhysics(
         b.vy = -Math.abs(b.vy) * 0.8;
       }
 
-      // Pocket detection
       for (const [px, py] of POCKETS) {
         if (Math.hypot(b.x - px, b.y - py) < POCKET_R) {
           b.pocketed = true;
@@ -162,7 +190,6 @@ function stepCarromPhysics(
       }
     }
 
-    // Circle-circle elastic collisions
     for (let i = 0; i < bodies.length; i++) {
       const a = bodies[i];
       if (a.pocketed) continue;
@@ -211,14 +238,20 @@ function resolveShotOutcome(
   shot: CarromShot,
   playerNames: string[]
 ): CarromState {
+  const playerCount = prevState.playerCount ?? 2;
   const coins = settledCoins.map((c) => ({ ...c, vx: 0, vy: 0 }));
-  const myType: 'W' | 'B' = seat === 0 ? 'W' : 'B';
+  const myTeam = seat % 2; // 0 = White, 1 = Black
+  const myType: 'W' | 'B' = myTeam === 0 ? 'W' : 'B';
   const myPocketedCount = pocketedThisShot.filter((t) => t === myType).length;
   const strikerFoul = pocketedThisShot.includes('S');
   const queenPocketed = pocketedThisShot.includes('Q');
 
   let queenOwnerSeat = prevState.queenOwnerSeat;
   let queenPendingSeat = prevState.queenPendingSeat;
+  const seatScores = Array.from(
+    { length: playerCount },
+    (_, idx) => prevState.seatScores?.[idx] ?? (idx < 2 ? prevState.scores[idx] : 0)
+  );
   let keepTurn = false;
   let msg = '';
 
@@ -226,19 +259,20 @@ function resolveShotOutcome(
     const target = coins.find((c) => c.type === type && c.pocketed);
     if (target) {
       target.pocketed = false;
-      target.x = 320 + (Math.random() - 0.5) * 18;
-      target.y = 320 + (Math.random() - 0.5) * 18;
+      target.x = CENTER + (Math.random() - 0.5) * 18;
+      target.y = CENTER + (Math.random() - 0.5) * 18;
     }
   };
 
   if (strikerFoul) {
     soundFX.playFoul();
     returnCoinToCenter(myType);
+    if (seatScores[seat] > 0) seatScores[seat] -= 1;
     if (queenPendingSeat === seat) {
       returnCoinToCenter('Q');
       queenPendingSeat = null;
     }
-    msg = `${playerNames[seat]} ले स्ट्राइकर खसाल्नुभयो (Foul)! १ गोटी फिर्ता।`;
+    msg = `${playerNames[seat]}: Foul! १ गोटी फिर्ता`;
     keepTurn = false;
   } else {
     if (queenPocketed) {
@@ -249,48 +283,56 @@ function resolveShotOutcome(
       if (myPocketedCount > 0) {
         queenOwnerSeat = seat;
         queenPendingSeat = null;
+        seatScores[seat] += myPocketedCount + 3;
         keepTurn = true;
-        msg = `${playerNames[seat]} ले रानी (Queen) कभर गर्नुभयो! (+३ अंक)`;
+        msg = `${playerNames[seat]}: रानी कभर! (+३)`;
       } else if (queenPocketed) {
         keepTurn = true;
-        msg = `${playerNames[seat]} ले रानी खसाल्नुभयो — अब अर्को शटमा कभर गर्नुहोस्!`;
+        msg = `${playerNames[seat]}: रानी खस्यो, अब कभर!`;
       } else {
         returnCoinToCenter('Q');
         queenPendingSeat = null;
         keepTurn = false;
-        msg = `${playerNames[seat]} ले रानी कभर गर्न सक्नुभएन, रानी बीचमा फर्कियो।`;
+        msg = `रानी कभर भएन, बीचमा फर्कियो`;
       }
     } else if (myPocketedCount > 0) {
+      seatScores[seat] += myPocketedCount;
       keepTurn = true;
-      msg = `${playerNames[seat]} ले गोटी खसाल्नुभयो — फेरि पालो!`;
+      msg = `${playerNames[seat]}: +${myPocketedCount} गोटी`;
     } else {
       keepTurn = false;
-      msg = `${playerNames[seat === 0 ? 1 : 0]} को पालो।`;
+      msg = `${playerNames[(seat + 1) % playerCount]} को पालो`;
     }
   }
 
   const wPocketed = coins.filter((c) => c.type === 'W' && c.pocketed).length;
   const bPocketed = coins.filter((c) => c.type === 'B' && c.pocketed).length;
+  const queenTeam = queenOwnerSeat !== null ? queenOwnerSeat % 2 : null;
   const scores: [number, number] = [
-    wPocketed + (queenOwnerSeat === 0 ? 3 : 0),
-    bPocketed + (queenOwnerSeat === 1 ? 3 : 0),
+    wPocketed + (queenTeam === 0 ? 3 : 0),
+    bPocketed + (queenTeam === 1 ? 3 : 0),
   ];
 
   let winnerSeat: number | null = null;
-  if (wPocketed === 9 && queenPendingSeat === null) winnerSeat = 0;
-  else if (bPocketed === 9 && queenPendingSeat === null) winnerSeat = 1;
+  if (wPocketed === 9 && queenPendingSeat === null) {
+    winnerSeat = myTeam === 0 ? seat : 0;
+  } else if (bPocketed === 9 && queenPendingSeat === null) {
+    winnerSeat = myTeam === 1 ? seat : 1;
+  }
 
-  const nextSeat = winnerSeat !== null ? seat : keepTurn ? seat : seat === 0 ? 1 : 0;
+  const nextSeat = winnerSeat !== null ? seat : keepTurn ? seat : (seat + 1) % playerCount;
 
   return {
+    playerCount,
     coins,
     turnSeat: nextSeat,
     queenOwnerSeat,
     queenPendingSeat,
     scores,
+    seatScores,
     winnerSeat,
     lastShot: shot,
-    lastEvent: winnerSeat !== null ? `${playerNames[winnerSeat]} ले क्याराम बोर्ड जित्नुभयो!` : msg,
+    lastEvent: winnerSeat !== null ? `${playerNames[winnerSeat]} विजयी!` : msg,
   };
 }
 
@@ -315,13 +357,18 @@ export const CarromGame: React.FC<Props> = ({
     if (saved && Array.isArray(saved.coins) && saved.coins.length === 19) {
       return saved;
     }
-    return createInitialCarromState();
+    return createInitialCarromState(2);
   });
-  const [strikerX, setStrikerX] = useState(320);
+  const [localPlayerCount, setLocalPlayerCount] = useState<number>(
+    () => localState.playerCount ?? 2
+  );
+  const [strikerOffset, setStrikerOffset] = useState(0);
   const [isSimulating, setIsSimulating] = useState(false);
   const [dragAim, setDragAim] = useState<{ x: number; y: number } | null>(null);
   const [scoreSaved, setScoreSaved] = useState(false);
-  const lastPlayedMoveIdRef = useRef<number>(0);
+  const lastPlayedMoveIdRef = useRef<number>(
+    (room?.gameState as unknown as CarromState | undefined)?.lastShot?.moveId ?? 0
+  );
 
   useEffect(() => {
     if (mode === 'ai') {
@@ -348,51 +395,73 @@ export const CarromGame: React.FC<Props> = ({
     return localState;
   }, [mode, room, localState]);
 
+  const playerCount = state.playerCount ?? (mode === 'online' && room ? room.maxPlayers : 2);
+
   const playerNames = useMemo(() => {
     if (mode === 'online' && room) {
-      return [
-        room.players.find((p) => p.seatIndex === 0)?.displayName || 'सेतो पक्ष',
-        room.players.find((p) => p.seatIndex === 1)?.displayName || 'कालो पक्ष',
-      ];
+      return Array.from({ length: playerCount }, (_, idx) => {
+        const found = room.players.find((p) => p.seatIndex === idx);
+        return found ? found.displayName : `खेलाडी ${idx + 1}`;
+      });
     }
-    if (mode === 'ai') {
-      return [currentUser?.displayName || 'तपाईं (सेतो)', 'चौतारी AI (कालो)'];
+    if (playerCount === 4) {
+      return [currentUser?.displayName || 'तपाईं', 'AI पूर्व', 'AI जोडी', 'AI पश्चिम'];
     }
-    return ['खेलाडी १ (सेतो)', 'खेलाडी २ (कालो)'];
-  }, [mode, room, currentUser]);
+    return [currentUser?.displayName || 'तपाईं', 'चौतारी AI'];
+  }, [mode, room, currentUser, playerCount]);
 
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
-    return room.players.find((p) => p.uid === currentUser.uid)?.seatIndex ?? -1;
+    return room.players.find((p) => p.uid === currentUser.uid)?.seatIndex ?? 0;
   }, [mode, room, currentUser]);
+
+  // Rotation so my own baseline ALWAYS appears at the bottom!
+  const mySide = seatToSide(mySeat, playerCount);
+  const viewTurns = mySide;
+
+  const activeSide = seatToSide(state.turnSeat, playerCount);
+  const activeStrikerCanonical = useMemo(() => {
+    const offset = state.turnSeat === mySeat ? strikerOffset : 0;
+    return getCanonicalStrikerPos(activeSide, offset);
+  }, [activeSide, state.turnSeat, mySeat, strikerOffset]);
 
   const canShoot = useMemo(() => {
     if (isSimulating || state.winnerSeat !== null) return false;
     if (mode === 'online') return room?.status === 'playing' && mySeat === state.turnSeat;
-    if (mode === 'ai') return state.turnSeat === 0;
-    return true;
+    return state.turnSeat === 0;
   }, [isSimulating, state.winnerSeat, state.turnSeat, mode, room, mySeat]);
 
-  // Ref-based simulation state so 60fps animation never triggers React renders per frame
   const simBodiesRef = useRef<
-    { id: number; type: 'W' | 'B' | 'Q' | 'S'; x: number; y: number; vx: number; vy: number; r: number; mass: number; pocketed: boolean }[] | null
+    {
+      id: number;
+      type: 'W' | 'B' | 'Q' | 'S';
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      r: number;
+      mass: number;
+      pocketed: boolean;
+    }[] | null
   >(null);
 
-  // Check if striker position overlaps any coin on baseline
   const isStrikerBlocked = useMemo(() => {
-    const sy = BASELINE_Y[state.turnSeat];
     return state.coins.some(
-      (c) => !c.pocketed && Math.hypot(c.x - strikerX, c.y - sy) < COIN_R + STRIKER_R + 1
+      (c) =>
+        !c.pocketed &&
+        Math.hypot(c.x - activeStrikerCanonical.x, c.y - activeStrikerCanonical.y) <
+          COIN_R + STRIKER_R + 1
     );
-  }, [state.coins, state.turnSeat, strikerX]);
+  }, [state.coins, activeStrikerCanonical]);
 
+  // Victory recording (for 4P, winning team counts as win)
   useEffect(() => {
     if (state.winnerSeat !== null) {
       soundFX.playWin();
       confetti({ particleCount: 95, spread: 75, origin: { y: 0.6 } });
       if (currentUser && !scoreSaved) {
         setScoreSaved(true);
-        const didWin = mode === 'online' ? state.winnerSeat === mySeat : state.winnerSeat === 0;
+        const didWin = state.winnerSeat % 2 === mySeat % 2;
         recordMatchResult({
           uid: currentUser.uid,
           gameType: 'carrom',
@@ -403,7 +472,10 @@ export const CarromGame: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [state.winnerSeat, currentUser, scoreSaved, mode, mySeat, room?.id, onScoreSaved]);
+  }, [state.winnerSeat, currentUser, scoreSaved, mySeat, room?.id, onScoreSaved]);
+
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
 
   const commitState = useCallback(
     async (next: CarromState) => {
@@ -425,9 +497,27 @@ export const CarromGame: React.FC<Props> = ({
     [mode, room]
   );
 
-  // Run animated physics shot
+  const commitStateRef = useRef(commitState);
+  commitStateRef.current = commitState;
+  const playerNamesRef = useRef(playerNames);
+  playerNamesRef.current = playerNames;
+  const activeSimRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (activeSimRafRef.current) {
+        cancelAnimationFrame(activeSimRafRef.current);
+      }
+    };
+  }, []);
+
   const executeShot = useCallback(
     (shot: CarromShot, baseCoins: CarromCoin[], shouldCommit: boolean) => {
+      if (activeSimRafRef.current) {
+        cancelAnimationFrame(activeSimRafRef.current);
+        activeSimRafRef.current = 0;
+      }
+
       setIsSimulating(true);
       soundFX.playClack(1.1);
 
@@ -454,8 +544,6 @@ export const CarromGame: React.FC<Props> = ({
       simBodiesRef.current = bodies;
       const pocketedList: ('W' | 'B' | 'Q' | 'S')[] = [];
       let lastClackAt = 0;
-
-      let rafId = 0;
       let simElapsed = 0;
 
       const tick = (now: number) => {
@@ -478,8 +566,9 @@ export const CarromGame: React.FC<Props> = ({
 
         const maxSpd = bodies.reduce((m, b) => (b.pocketed ? m : Math.max(m, Math.hypot(b.vx, b.vy))), 0);
         if (maxSpd > 0.5 && simElapsed < 5.5) {
-          rafId = requestAnimationFrame(tick);
+          activeSimRafRef.current = requestAnimationFrame(tick);
         } else {
+          activeSimRafRef.current = 0;
           simBodiesRef.current = null;
           setIsSimulating(false);
           if (shouldCommit) {
@@ -494,36 +583,60 @@ export const CarromGame: React.FC<Props> = ({
                 vy: 0,
                 pocketed: b.pocketed,
               }));
-            const next = resolveShotOutcome(state, settledCoins, pocketedList, shot.seat, shot, playerNames);
-            commitState(next);
+            const compactPreCoins = baseCoins.map((c) => ({
+              id: c.id,
+              type: c.type,
+              x: c.x,
+              y: c.y,
+              vx: 0,
+              vy: 0,
+              pocketed: c.pocketed,
+            }));
+            const next = resolveShotOutcome(
+              latestStateRef.current,
+              settledCoins,
+              pocketedList,
+              shot.seat,
+              { ...shot, preShotCoins: compactPreCoins },
+              playerNamesRef.current
+            );
+            lastPlayedMoveIdRef.current = shot.moveId;
+            commitStateRef.current(next);
           }
         }
       };
 
-      rafId = requestAnimationFrame(tick);
-      return () => cancelAnimationFrame(rafId);
+      activeSimRafRef.current = requestAnimationFrame(tick);
     },
-    [commitState, playerNames, state]
+    []
   );
 
-  // Play sound on remote shot arrival
+  // Replay opponent's shot visually on arrival in Online mode
   useEffect(() => {
-    if (mode === 'online' && state.lastShot && state.lastShot.moveId !== lastPlayedMoveIdRef.current) {
-      lastPlayedMoveIdRef.current = state.lastShot.moveId;
+    if (mode !== 'online' || !state.lastShot) return;
+    if (state.lastShot.moveId === lastPlayedMoveIdRef.current) return;
+    lastPlayedMoveIdRef.current = state.lastShot.moveId;
+
+    if (state.lastShot.seat !== mySeat && Array.isArray(state.lastShot.preShotCoins)) {
+      executeShot(state.lastShot, state.lastShot.preShotCoins, false);
+    } else {
       soundFX.playClack(0.9);
     }
-  }, [mode, state.lastShot]);
+  }, [mode, state.lastShot, mySeat, executeShot]);
 
-  // AI Turn for seat 1 (Black)
+  // AI Turn for non-human seats in AI mode
   useEffect(() => {
-    if (mode !== 'ai' || isSimulating || state.winnerSeat !== null || state.turnSeat !== 1) return;
+    if (mode !== 'ai' || isSimulating || state.winnerSeat !== null || state.turnSeat === 0) return;
+    const aiSeat = state.turnSeat;
+    const aiSide = seatToSide(aiSeat, playerCount);
+    const aiType: 'W' | 'B' = aiSeat % 2 === 0 ? 'W' : 'B';
+
     const timer = setTimeout(() => {
-      const targets = state.coins.filter((c) => !c.pocketed && (c.type === 'B' || c.type === 'Q'));
+      const targets = state.coins.filter((c) => !c.pocketed && (c.type === aiType || c.type === 'Q'));
       const chosen = targets[Math.floor(Math.random() * targets.length)] || state.coins.find((c) => !c.pocketed);
       if (!chosen) return;
 
-      // Find nearest pocket to chosen coin and aim along pocket line
-      let bestPocket = POCKETS[2];
+      let bestPocket = POCKETS[0];
       let bestDist = Infinity;
       for (const p of POCKETS) {
         const d = Math.hypot(p[0] - chosen.x, p[1] - chosen.y);
@@ -533,44 +646,46 @@ export const CarromGame: React.FC<Props> = ({
         }
       }
 
-      // Compute ghost ball impact point
       const pDx = chosen.x - bestPocket[0];
       const pDy = chosen.y - bestPocket[1];
       const pLen = Math.hypot(pDx, pDy) || 1;
       const aimX = chosen.x + (pDx / pLen) * (COIN_R + STRIKER_R * 0.7);
       const aimY = chosen.y + (pDy / pLen) * (COIN_R + STRIKER_R * 0.7);
 
-      // Find non-overlapping striker X on top baseline
-      let sx = Math.max(BASELINE_X_MIN, Math.min(BASELINE_X_MAX, aimX + (Math.random() - 0.5) * 60));
-      const sy = BASELINE_Y[1];
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const blocked = state.coins.some((c) => !c.pocketed && Math.hypot(c.x - sx, c.y - sy) < COIN_R + STRIKER_R + 2);
-        if (!blocked) break;
-        sx = BASELINE_X_MIN + Math.random() * (BASELINE_X_MAX - BASELINE_X_MIN);
+      let strikerPos = getCanonicalStrikerPos(aiSide, (Math.random() - 0.5) * 260);
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const candidate = getCanonicalStrikerPos(aiSide, (Math.random() - 0.5) * 340);
+        const blocked = state.coins.some(
+          (c) => !c.pocketed && Math.hypot(c.x - candidate.x, c.y - candidate.y) < COIN_R + STRIKER_R + 2
+        );
+        if (!blocked) {
+          strikerPos = candidate;
+          break;
+        }
       }
 
-      const dx = aimX - sx;
-      const dy = aimY - sy;
+      const dx = aimX - strikerPos.x;
+      const dy = aimY - strikerPos.y;
       const len = Math.hypot(dx, dy) || 1;
       const power = 980 + Math.random() * 240;
 
       executeShot(
         {
           moveId: Date.now(),
-          seat: 1,
-          strikerX: sx,
-          strikerY: sy,
+          seat: aiSeat,
+          strikerX: strikerPos.x,
+          strikerY: strikerPos.y,
           vx: (dx / len) * power,
           vy: (dy / len) * power,
         },
         state.coins,
         true
       );
-    }, 750);
+    }, 700);
     return () => clearTimeout(timer);
-  }, [mode, isSimulating, state, executeShot]);
+  }, [mode, isSimulating, state, executeShot, playerCount]);
 
-  // Canvas Render Loop
+  // Canvas Render Loop with player-perspective rotation
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -580,6 +695,10 @@ export const CarromGame: React.FC<Props> = ({
     let animId = 0;
     const render = () => {
       ctx.clearRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+      ctx.save();
+      ctx.translate(CENTER, CENTER);
+      ctx.rotate((viewTurns * Math.PI) / 2);
+      ctx.translate(-CENTER, -CENTER);
 
       // Outer Rosewood Frame
       ctx.fillStyle = '#4A2616';
@@ -596,30 +715,52 @@ export const CarromGame: React.FC<Props> = ({
       ctx.strokeStyle = '#9E2A2B';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(320, 320, 74, 0, Math.PI * 2);
+      ctx.arc(CENTER, CENTER, 74, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = '#2B2118';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(320, 320, 18, 0, Math.PI * 2);
+      ctx.arc(CENTER, CENTER, 18, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Baselines (Top & Bottom)
-      for (const by of BASELINE_Y) {
+      // 4 Side Baselines (Horizontal Bottom/Top & Vertical Left/Right)
+      const hMin = CENTER - SLIDER_MAX_OFFSET;
+      const hMax = CENTER + SLIDER_MAX_OFFSET;
+      for (const by of [CENTER + BASELINE_DIST, CENTER - BASELINE_DIST]) {
         ctx.strokeStyle = '#2B2118';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.moveTo(BASELINE_X_MIN, by - 14);
-        ctx.lineTo(BASELINE_X_MAX, by - 14);
-        ctx.moveTo(BASELINE_X_MIN, by + 14);
-        ctx.lineTo(BASELINE_X_MAX, by + 14);
+        ctx.moveTo(hMin, by - 13);
+        ctx.lineTo(hMax, by - 13);
+        ctx.moveTo(hMin, by + 13);
+        ctx.lineTo(hMax, by + 13);
         ctx.stroke();
 
-        for (const endX of [BASELINE_X_MIN, BASELINE_X_MAX]) {
+        for (const endX of [hMin, hMax]) {
           ctx.fillStyle = '#B91C1C';
           ctx.beginPath();
-          ctx.arc(endX, by, 14, 0, Math.PI * 2);
+          ctx.arc(endX, by, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#2B2118';
+          ctx.stroke();
+        }
+      }
+
+      for (const bx of [CENTER + BASELINE_DIST, CENTER - BASELINE_DIST]) {
+        ctx.strokeStyle = '#2B2118';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(bx - 13, hMin);
+        ctx.lineTo(bx - 13, hMax);
+        ctx.moveTo(bx + 13, hMin);
+        ctx.lineTo(bx + 13, hMax);
+        ctx.stroke();
+
+        for (const endY of [hMin, hMax]) {
+          ctx.fillStyle = '#B91C1C';
+          ctx.beginPath();
+          ctx.arc(bx, endY, 13, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#2B2118';
           ctx.stroke();
@@ -653,7 +794,7 @@ export const CarromGame: React.FC<Props> = ({
         ctx.stroke();
       }
 
-      // Coins & Striker
+      // Coins
       const activeBodies = simBodiesRef.current;
       const coinsToDraw = activeBodies ? activeBodies.filter((b) => b.type !== 'S') : state.coins;
 
@@ -676,7 +817,6 @@ export const CarromGame: React.FC<Props> = ({
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Inner turned ring
         ctx.beginPath();
         ctx.arc(c.x, c.y, COIN_R * 0.56, 0, Math.PI * 2);
         ctx.strokeStyle = c.type === 'W' ? '#D6C3A5' : c.type === 'B' ? '#44403C' : '#FDE047';
@@ -685,7 +825,7 @@ export const CarromGame: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // Draw Striker
+      // Striker
       const strikerBody = activeBodies?.find((b) => b.type === 'S');
       if (strikerBody && !strikerBody.pocketed) {
         ctx.beginPath();
@@ -696,10 +836,9 @@ export const CarromGame: React.FC<Props> = ({
         ctx.strokeStyle = '#92400E';
         ctx.stroke();
       } else if (!isSimulating && state.winnerSeat === null) {
-        const sx = strikerX;
-        const sy = BASELINE_Y[state.turnSeat];
+        const sx = activeStrikerCanonical.x;
+        const sy = activeStrikerCanonical.y;
 
-        // Aim guide line when pulling back
         if (dragAim && canShoot) {
           const dx = sx - dragAim.x;
           const dy = sy - dragAim.y;
@@ -715,7 +854,6 @@ export const CarromGame: React.FC<Props> = ({
             ctx.lineTo(sx + Math.cos(ang) * (pullDist * 2.1), sy + Math.sin(ang) * (pullDist * 2.1));
             ctx.stroke();
 
-            // Pull ring
             ctx.setLineDash([]);
             ctx.strokeStyle = pullDist > 105 ? '#DC2626' : '#D97706';
             ctx.lineWidth = 2;
@@ -728,33 +866,32 @@ export const CarromGame: React.FC<Props> = ({
 
         ctx.beginPath();
         ctx.arc(sx, sy, STRIKER_R, 0, Math.PI * 2);
-        ctx.fillStyle = isStrikerBlocked ? '#EF4444' : '#FFFBEB';
+        ctx.fillStyle = canShoot && isStrikerBlocked ? '#EF4444' : '#FFFBEB';
         ctx.fill();
         ctx.lineWidth = 3;
-        ctx.strokeStyle = isStrikerBlocked ? '#991B1B' : '#B45309';
+        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#991B1B' : '#B45309';
         ctx.stroke();
       }
 
+      ctx.restore();
       animId = requestAnimationFrame(render);
     };
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [state, strikerX, isSimulating, dragAim, canShoot, isStrikerBlocked]);
+  }, [state, activeStrikerCanonical, isSimulating, dragAim, canShoot, isStrikerBlocked, viewTurns]);
 
-  const toBoardCoord = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const toCanonicalBoardCoord = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * BOARD_SIZE,
-      y: ((e.clientY - rect.top) / rect.height) * BOARD_SIZE,
-    };
+    const vx = ((e.clientX - rect.left) / rect.width) * BOARD_SIZE;
+    const vy = ((e.clientY - rect.top) / rect.height) * BOARD_SIZE;
+    return unrotatePoint(vx, vy, viewTurns);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!canShoot || isStrikerBlocked) return;
-    const pt = toBoardCoord(e);
-    const sy = BASELINE_Y[state.turnSeat];
-    if (Math.hypot(pt.x - strikerX, pt.y - sy) <= STRIKER_R + 28) {
+    const pt = toCanonicalBoardCoord(e);
+    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 30) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragAim(pt);
     }
@@ -762,7 +899,7 @@ export const CarromGame: React.FC<Props> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!dragAim) return;
-    setDragAim(toBoardCoord(e));
+    setDragAim(toCanonicalBoardCoord(e));
   };
 
   const handlePointerUp = () => {
@@ -770,8 +907,9 @@ export const CarromGame: React.FC<Props> = ({
       setDragAim(null);
       return;
     }
-    const sy = BASELINE_Y[state.turnSeat];
-    const dx = strikerX - dragAim.x;
+    const sx = activeStrikerCanonical.x;
+    const sy = activeStrikerCanonical.y;
+    const dx = sx - dragAim.x;
     const dy = sy - dragAim.y;
     const dist = Math.hypot(dx, dy);
     setDragAim(null);
@@ -785,7 +923,7 @@ export const CarromGame: React.FC<Props> = ({
       {
         moveId: Date.now(),
         seat: state.turnSeat,
-        strikerX,
+        strikerX: sx,
         strikerY: sy,
         vx: nx * power,
         vy: ny * power,
@@ -795,145 +933,279 @@ export const CarromGame: React.FC<Props> = ({
     );
   };
 
-  const handleRestart = () => {
-    setLocalState(createInitialCarromState());
-    setStrikerX(320);
+  const handleRestart = (count = localPlayerCount) => {
+    setLocalPlayerCount(count);
+    setLocalState(createInitialCarromState(count));
+    setStrikerOffset(0);
     setScoreSaved(false);
   };
 
-  return (
-    <div className="min-h-[calc(100vh-4.5rem)] w-full flex flex-col lg:flex-row items-center justify-center gap-8 px-4 py-4 max-w-6xl mx-auto">
-      {/* Canvas Board + Striker Slider */}
-      <div className="w-full max-w-[560px] flex flex-col items-center gap-3">
-        <div className="w-full aspect-square rounded-2xl overflow-hidden shadow-2xl border border-amber-500/30 bg-[#3B1E10]">
-          <canvas
-            ref={canvasRef}
-            width={BOARD_SIZE}
-            height={BOARD_SIZE}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            className="w-full h-full touch-none cursor-crosshair block"
-          />
-        </div>
+  // Map visual positions (0=Bottom, 1=Right, 2=Top, 3=Left) relative to mySide
+  const seatAtVisualPos = (visualSide: number): number | null => {
+    for (let s = 0; s < playerCount; s++) {
+      const canonical = seatToSide(s, playerCount);
+      const visual = (canonical - viewTurns + 4) % 4;
+      if (visual === visualSide) return s;
+    }
+    return null;
+  };
 
-        {/* Baseline Striker Slider */}
-        <div className="w-full bg-[#1E1712] border border-amber-500/20 rounded-xl px-4 py-3 flex items-center gap-4">
-          <span className="text-xs font-medium text-amber-200 whitespace-nowrap">
-            स्ट्राइकर स्थिति
-          </span>
-          <input
-            type="range"
-            min={BASELINE_X_MIN}
-            max={BASELINE_X_MAX}
-            value={strikerX}
-            disabled={!canShoot}
-            onChange={(e) => setStrikerX(Number(e.target.value))}
-            className="w-full accent-amber-500 cursor-pointer"
+  const seatScoreFor = (seat: number) => {
+    if (state.seatScores && typeof state.seatScores[seat] === 'number') {
+      return state.seatScores[seat];
+    }
+    return state.scores[seat % 2] ?? 0;
+  };
+
+  const renderHorizontalBezelSeat = (seat: number) => {
+    const isTurn = state.turnSeat === seat && state.winnerSeat === null;
+    const hasQueen = state.queenOwnerSeat === seat;
+    const isWhite = seat % 2 === 0;
+    return (
+      <div
+        className={`w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+          isTurn
+            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
+            : 'bg-[#26160D] border-amber-500/25'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
+            }`}
           />
-          <span className="text-xs text-[#A89682] whitespace-nowrap">
-            {isStrikerBlocked ? 'अवरोध!' : 'तानेर हान्नुहोस्'}
+          <span
+            className={`w-3 h-3 rounded-full border shrink-0 ${
+              isWhite ? 'bg-[#FAF5E8] border-[#A89070]' : 'bg-[#1E1B18] border-[#78716C]'
+            }`}
+          />
+          <span className="text-xs sm:text-sm font-semibold text-[#F5EFE6] truncate">
+            {playerNames[seat]}
+          </span>
+          {hasQueen && <Crown className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {isTurn && <Target className="w-3.5 h-3.5 text-emerald-300" />}
+          <span className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-300">
+            {seatScoreFor(seat)}
           </span>
         </div>
       </div>
+    );
+  };
 
-      {/* Right Score & Rules HUD */}
-      <div className="w-full max-w-[420px] flex flex-col gap-4">
-        <div className="bg-[#1E1712] border border-amber-500/20 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-amber-100">
-                क्याराम बोर्ड (Carrom)
-              </h2>
-              <p className="text-xs text-[#A89682]">
-                स्ट्राइकरलाई पछाडि तानेर निशाना लगाउनुहोस्
-              </p>
-            </div>
-            <button
-              onClick={onExit}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-white/15 hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              लबीमा फर्कनुहोस्
-            </button>
-          </div>
+  const renderVerticalBezelSeat = (seat: number, side: 'left' | 'right') => {
+    const isTurn = state.turnSeat === seat && state.winnerSeat === null;
+    const hasQueen = state.queenOwnerSeat === seat;
+    const isWhite = seat % 2 === 0;
+    return (
+      <div
+        className={`w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
+          isTurn
+            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
+            : 'bg-[#26160D] border-amber-500/25'
+        }`}
+      >
+        <span
+          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+            isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-white/20'
+          }`}
+        />
+        <div
+          className="flex items-center gap-1.5 min-h-0 overflow-hidden"
+          style={{
+            writingMode: 'vertical-rl',
+            transform: side === 'left' ? 'rotate(180deg)' : undefined,
+          }}
+        >
+          <span
+            className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+              isWhite ? 'bg-[#FAF5E8] border-[#A89070]' : 'bg-[#1E1B18] border-[#78716C]'
+            }`}
+          />
+          <span className="text-[11px] font-semibold text-[#F5EFE6] truncate max-h-28">
+            {playerNames[seat]}
+          </span>
+          {hasQueen && <Crown className="w-3 h-3 text-rose-400 shrink-0" />}
+        </div>
+        <span className="font-mono-tabular text-xs font-bold text-amber-300 shrink-0">
+          {seatScoreFor(seat)}
+        </span>
+      </div>
+    );
+  };
 
-          <div className="grid grid-cols-2 gap-3">
-            {[0, 1].map((seat) => {
-              const isTurn = state.turnSeat === seat && state.winnerSeat === null;
-              const hasQueen = state.queenOwnerSeat === seat;
-              return (
-                <div
-                  key={seat}
-                  className={`p-3.5 rounded-xl border ${
-                    isTurn ? 'bg-emerald-500/15 border-emerald-400/60' : 'bg-black/25 border-white/10'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-[#A89682]">
-                      {seat === 0 ? 'सेतो (तल्लो)' : 'कालो (माथिल्लो)'}
-                    </span>
-                    {hasQueen && <Crown className="w-4 h-4 text-rose-400" />}
-                  </div>
-                  <div className="mt-1 text-sm font-semibold text-[#F5EFE6] truncate">
-                    {playerNames[seat]}
-                  </div>
-                  <div className="mt-1 font-mono-tabular text-lg font-bold text-amber-300">
-                    {state.scores[seat]} अंक
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+  const topSeat = seatAtVisualPos(2);
+  const bottomSeat = seatAtVisualPos(0);
+  const leftSeat = seatAtVisualPos(3);
+  const rightSeat = seatAtVisualPos(1);
 
-          <div className="p-4 rounded-xl bg-black/30 border border-white/10 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
-              <Target className="w-4 h-4" />
-              <span>{state.winnerSeat !== null ? 'खेल समाप्त' : `${playerNames[state.turnSeat]} को पालो`}</span>
-            </div>
-            <p className="text-sm text-[#E6D9C7]">{state.lastEvent}</p>
-          </div>
+  return (
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+      {/* Slim Single-Row Action Bar */}
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+        <button
+          type="button"
+          onClick={onExit}
+          className="px-2.5 py-1 text-xs font-medium rounded-lg border border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          ← लबी
+        </button>
 
-          {mode !== 'online' && (
-            <div className="flex items-center justify-between pt-2 border-t border-white/10">
-              <span className="text-xs text-[#A89682]">
-                रानी (Queen) पकेट गरेपछि अर्को शटमा कभर गर्नुपर्छ (+३ अंक)
-              </span>
-              <button
-                type="button"
-                onClick={handleRestart}
-                className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer shrink-0"
-                title="नयाँ बोर्ड"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-            </div>
+        <div className="flex items-center gap-2 text-xs text-[#CBBBA6] font-mono-tabular truncate">
+          <span>सेतो {state.scores[0]}</span>
+          <span aria-hidden="true">·</span>
+          <span>कालो {state.scores[1]}</span>
+          {state.queenPendingSeat !== null && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-rose-300 font-sans">रानी कभर!</span>
+            </>
           )}
         </div>
 
-        {state.winnerSeat !== null && (
-          <div className="bg-gradient-to-br from-emerald-900/50 to-[#1E1712] border border-emerald-400/50 rounded-2xl p-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Trophy className="w-7 h-7 text-amber-300 shrink-0" />
-              <div>
-                <h3 className="font-display text-lg font-semibold text-amber-100">
-                  {playerNames[state.winnerSeat]} विजयी!
-                </h3>
-                <p className="text-xs text-emerald-200/80">
-                  {currentUser ? 'स्कोर प्रोफाइलमा सेभ भयो।' : 'शानदार शट!'}
-                </p>
-              </div>
-            </div>
-            {mode !== 'online' && (
+        {mode !== 'online' ? (
+          <div className="flex items-center gap-1 shrink-0">
+            <Users className="w-3.5 h-3.5 text-[#A89682] hidden sm:block" />
+            {[2, 4].map((cnt) => (
               <button
+                key={cnt}
                 type="button"
-                onClick={handleRestart}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                onClick={() => handleRestart(cnt)}
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  localPlayerCount === cnt
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+                }`}
               >
-                फेरि खेल्नुहोस्
+                {cnt}P
               </button>
-            )}
+            ))}
+            <button
+              type="button"
+              onClick={() => handleRestart(localPlayerCount)}
+              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
+              title="नयाँ बोर्ड"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
           </div>
+        ) : (
+          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
+            {room?.roomCode}
+          </span>
         )}
+      </div>
+
+      {/* Board + 4-Side Bezel Plates */}
+      <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {(() => {
+          const hasSides = leftSeat !== null || rightSeat !== null;
+          const boardSideExpr = hasSides
+            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13.5rem))'
+            : 'min(94vw, calc(100dvh - 13.5rem))';
+          return (
+            <>
+              {/* Top Bezel */}
+              {topSeat !== null && (
+                <div className="w-full" style={{ maxWidth: boardSideExpr }}>
+                  {renderHorizontalBezelSeat(topSeat)}
+                </div>
+              )}
+
+              {/* Middle Row: Optional Left Bezel + Square Canvas + Optional Right Bezel */}
+              <div className="flex items-stretch justify-center gap-1.5 w-full relative">
+                {leftSeat !== null && renderVerticalBezelSeat(leftSeat, 'left')}
+
+                <div
+                  className="aspect-square shrink-0 rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-500/35 bg-[#3B1E10] relative"
+                  style={{ width: boardSideExpr }}
+                >
+                  <canvas
+                    ref={canvasRef}
+                    width={BOARD_SIZE}
+                    height={BOARD_SIZE}
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    className="w-full h-full touch-none cursor-crosshair block"
+                  />
+
+                  {state.winnerSeat !== null && (
+                    <div className="absolute inset-0 bg-black/75 flex items-center justify-center p-4 z-20">
+                      <div className="bg-[#1E1712] border border-emerald-400/60 rounded-2xl p-5 max-w-xs w-full text-center space-y-3 shadow-2xl">
+                        <Trophy className="w-9 h-9 text-amber-300 mx-auto" />
+                        <h3 className="font-display text-xl font-bold text-amber-100">
+                          {playerNames[state.winnerSeat]} विजयी!
+                        </h3>
+                        <p className="text-xs text-[#CBBBA6]">
+                          {currentUser ? 'स्कोर प्रोफाइलमा सेभ भयो।' : 'शानदार खेल!'}
+                        </p>
+                        <div className="flex items-center justify-center gap-2 pt-1">
+                          {mode !== 'online' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRestart(localPlayerCount)}
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              फेरि खेल्नुहोस्
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={onExit}
+                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
+                          >
+                            लबी
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {rightSeat !== null && renderVerticalBezelSeat(rightSeat, 'right')}
+              </div>
+
+              {/* Bottom Bezel (Always Player's Own Side) */}
+              {bottomSeat !== null && (
+                <div className="w-full" style={{ maxWidth: boardSideExpr }}>
+                  {renderHorizontalBezelSeat(bottomSeat)}
+                </div>
+              )}
+            </>
+          );
+        })()}
+      </div>
+
+      {/* Slim Bottom Striker Slider */}
+      <div
+        className="w-full bg-[#1E1712] border border-amber-500/25 rounded-xl px-3.5 py-2 flex items-center gap-3 shrink-0"
+        style={{
+          maxWidth:
+            leftSeat !== null || rightSeat !== null
+              ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13.5rem))'
+              : 'min(94vw, calc(100dvh - 13.5rem))',
+        }}
+      >
+        <input
+          type="range"
+          min={-SLIDER_MAX_OFFSET}
+          max={SLIDER_MAX_OFFSET}
+          value={strikerOffset}
+          disabled={!canShoot}
+          aria-label="स्ट्राइकर सार्नुहोस्"
+          onChange={(e) => setStrikerOffset(Number(e.target.value))}
+          className="w-full accent-amber-500 cursor-pointer disabled:opacity-40"
+        />
+        <span className="text-[11px] font-medium text-amber-200 whitespace-nowrap shrink-0">
+          {!canShoot
+            ? 'प्रतीक्षा'
+            : isStrikerBlocked
+            ? 'अवरोध!'
+            : 'तानेर हान्नुहोस्'}
+        </span>
       </div>
     </div>
   );

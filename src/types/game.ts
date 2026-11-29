@@ -127,7 +127,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleNe: 'क्याराम बोर्ड',
     titleEn: 'Carrom Board',
     subtitle: 'रानी (Queen) र स्ट्राइकर भौतिकशास्त्र · सटीक निशाना',
-    playersLabel: '२ खेलाडी',
+    playersLabel: '२–४ खेलाडी',
     image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
     accentColor: '#10B981',
   },
