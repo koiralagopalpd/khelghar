@@ -12,7 +12,12 @@ export default {
  async fetch(req:Request,env:Env):Promise<Response>{
   const url=new URL(req.url), path=url.pathname;
   if(path.startsWith("/api/")&&!["GET","HEAD","OPTIONS"].includes(req.method)){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"Cross-origin request blocked"},403);}
-  if(path==="/api/health")return json({ok:true,service:"khelghar-cloudflare",time:Date.now()});
+  if(path==="/api/health"){
+    let d1=false,durableObjects=false,error="";
+    try{await env.DB.prepare("SELECT 1 AS ok").first();d1=true;}catch(e){error=e instanceof Error?e.message:"D1 binding unavailable";}
+    try{const id=env.GAME_ROOMS.idFromName("__khelghar_health__");await env.GAME_ROOMS.get(id).fetch("https://room.internal/state");durableObjects=true;}catch(e){error=error|| (e instanceof Error?e.message:"Durable Objects binding unavailable");}
+    const ok=d1&&durableObjects;return json({ok,service:"khelghar-cloudflare",d1,durableObjects,...(ok?{}:{error}),time:Date.now()},ok?200:503);
+  }
   if(path.startsWith("/api/")){
    try{
     if(path==="/api/auth/google/start"&&req.method==="GET"){
