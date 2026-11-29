@@ -21,7 +21,7 @@ Open its SQL Console and run these files in order:
 1. `migrations/0001_cloudflare_core.sql`
 2. `migrations/0002_query_indexes.sql`
 
-In the Pages project's production Functions bindings, add:
+In the Pages project's Dashboard, open **Settings → Bindings → Add → D1 database** (production environment), then add:
 
 - Binding name: `DB`
 - Resource: the `khelghar-db` database
@@ -37,7 +37,7 @@ Create a separate Worker Build connected to this same GitHub repository.
 
 This Worker exports the `GameRoomHub` SQLite-backed Durable Object class. Its public fetch endpoint intentionally returns 404; the class is used through the Pages binding.
 
-After the Worker has deployed, add this binding to the Pages project's production Functions bindings:
+After the Worker has deployed, open the Pages project's **Settings → Bindings → Add → Durable Object** (production environment), then add this binding:
 
 - Binding name: `GAME_ROOMS`
 - Durable Object class: `GameRoomHub`
@@ -45,7 +45,7 @@ After the Worker has deployed, add this binding to the Pages project's productio
 
 ## 4. Variables and secrets for Pages Functions
 
-Add these to the Pages production environment:
+Under the Pages project's **Settings → Variables and Secrets**, add these to the production environment:
 
 | Name | Type | Required |
 | --- | --- | --- |
