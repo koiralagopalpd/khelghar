@@ -779,7 +779,7 @@ export async function updateRoomControl(params: {
     await attemptWrite(params.room);
   } catch (firstErr) {
     try {
-      const snap = await getDoc(roomRef);
+      const snap = await getDocFromServer(roomRef);
       if (snap.exists()) {
         const latest = decodeGameRoom(snap.id, snap.data() as Record<string, unknown>);
         if (latest.status === 'playing') {
@@ -834,7 +834,9 @@ export function subscribeRoom(
 export async function getRoomById(roomId: string): Promise<GameRoom | null> {
   const path = `rooms/${roomId}`;
   try {
-    const snap = await getDoc(doc(db, 'rooms', roomId));
+    // Room-control decisions must use the authoritative server state rather
+    // than a potentially stale offline cache.
+    const snap = await getDocFromServer(doc(db, 'rooms', roomId));
     if (!snap.exists()) return null;
     return decodeGameRoom(snap.id, snap.data() as Record<string, unknown>);
   } catch (error) {
