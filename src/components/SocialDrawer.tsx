@@ -1,0 +1,642 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Gamepad2,
+  MessageSquare,
+  Search,
+  Send,
+  Trophy,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  ChatMessage,
+  FriendRequest,
+  GAMES_CATALOG,
+  GameRoom,
+  GameType,
+  UserProfile,
+} from '../types/game';
+import {
+  createGameRoom,
+  findUserByUsername,
+  getFriendsProfiles,
+  joinGameRoomByCode,
+  removeFriendRequest,
+  respondFriendRequest,
+  sendChatMessage,
+  sendFriendRequest,
+  subscribeChatMessages,
+} from '../lib/firestoreService';
+import { createInitialPasaLudoState } from './games/PasaLudoGame';
+import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
+import { createInitialBaghChalState } from './games/BaghChalGame';
+import { createInitialCarromState } from './games/CarromGame';
+
+function buildInitialGameState(gameType: GameType): Record<string, unknown> {
+  if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
+  if (gameType === 'kaudi_ludo') return createInitialKaudiLudoState(2) as unknown as Record<string, unknown>;
+  if (gameType === 'bagh_chal') return createInitialBaghChalState() as unknown as Record<string, unknown>;
+  return createInitialCarromState() as unknown as Record<string, unknown>;
+}
+
+interface Props {
+  isOpen: boolean;
+  onClose: () => void;
+  currentUser: UserProfile | null;
+  friendRequests: FriendRequest[];
+  leaderboard: UserProfile[];
+  onRequireLogin: () => void;
+  onEnterRoom: (room: GameRoom) => void;
+}
+
+export const SocialDrawer: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  currentUser,
+  friendRequests,
+  leaderboard,
+  onRequireLogin,
+  onEnterRoom,
+}) => {
+  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>('friends');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResult, setSearchResult] = useState<UserProfile | null>(null);
+  const [searchError, setSearchError] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const [friends, setFriends] = useState<UserProfile[]>([]);
+  const [activeFriend, setActiveFriend] = useState<UserProfile | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatText, setChatText] = useState('');
+  const [showInvitePicker, setShowInvitePicker] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const incomingRequests = useMemo(
+    () =>
+      friendRequests.filter(
+        (r) => currentUser && r.toUid === currentUser.uid && r.status === 'pending'
+      ),
+    [friendRequests, currentUser]
+  );
+
+  const outgoingRequests = useMemo(
+    () =>
+      friendRequests.filter(
+        (r) => currentUser && r.fromUid === currentUser.uid && r.status === 'pending'
+      ),
+    [friendRequests, currentUser]
+  );
+
+  // Load accepted friends profiles
+  useEffect(() => {
+    if (!currentUser) {
+      setFriends([]);
+      return;
+    }
+    getFriendsProfiles(friendRequests, currentUser.uid)
+      .then((list) => {
+        setFriends(list);
+        if (!activeFriend && list.length > 0) {
+          setActiveFriend(list[0]);
+        }
+      })
+      .catch(() => {});
+  }, [friendRequests, currentUser, activeFriend]);
+
+  // Subscribe to 1-on-1 chat messages
+  useEffect(() => {
+    if (!currentUser || !activeFriend || tab !== 'chat') return;
+    const [a, b] =
+      currentUser.uid < activeFriend.uid
+        ? [currentUser.uid, activeFriend.uid]
+        : [activeFriend.uid, currentUser.uid];
+    const chatId = `${a}_${b}`;
+    const unsub = subscribeChatMessages(chatId, currentUser.uid, (msgs) => {
+      setMessages(msgs);
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+    });
+    return () => unsub();
+  }, [currentUser, activeFriend, tab]);
+
+  if (!isOpen) return null;
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    setSearching(true);
+    setSearchError('');
+    setSearchResult(null);
+    setStatusMsg('');
+    try {
+      const found = await findUserByUsername(searchQuery);
+      if (!found) {
+        setSearchError('यो username भएको खेलाडी फेला परेन।');
+      } else {
+        setSearchResult(found);
+      }
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'खोज्न सकिएन।');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleSendFriendRequest = async (target: UserProfile) => {
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    setStatusMsg('');
+    setSearchError('');
+    try {
+      await sendFriendRequest(currentUser, target);
+      setStatusMsg(`@${target.username} लाई फ्रेन्ड रिक्वेस्ट पठाइयो!`);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'रिक्वेस्ट पठाउन सकिएन।');
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !activeFriend || !chatText.trim()) return;
+    const text = chatText;
+    setChatText('');
+    await sendChatMessage({
+      sender: currentUser,
+      recipientUid: activeFriend.uid,
+      text,
+    });
+  };
+
+  const handleInviteFriendToGame = async (gameType: GameType) => {
+    if (!currentUser || !activeFriend) return;
+    setShowInvitePicker(false);
+    const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
+    const room = await createGameRoom({
+      host: currentUser,
+      gameType,
+      maxPlayers: 2,
+      isPublic: false,
+      initialGameState: buildInitialGameState(gameType),
+    });
+
+    await sendChatMessage({
+      sender: currentUser,
+      recipientUid: activeFriend.uid,
+      text: `${gameMeta.titleNe} खेल्न आउनुहोस्! Room: ${room.roomCode}`,
+      inviteRoomId: room.id,
+      inviteGameType: gameType,
+    });
+
+    onEnterRoom(room);
+    onClose();
+  };
+
+  const handleJoinInviteFromChat = async (roomId: string) => {
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    try {
+      const room = await joinGameRoomByCode(roomId, currentUser);
+      onEnterRoom(room);
+      onClose();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'रुममा जोडिन सकिएन।');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex justify-end">
+      <div className="w-full max-w-md h-full bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
+        {/* Drawer Header */}
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+          <h2 className="font-display text-lg font-semibold text-amber-100">
+            साथीहरू, च्याट र स्कोर बोर्ड
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-white/10 text-[#A89682] cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Segmented Tabs */}
+        <div className="px-4 pt-3 pb-2 border-b border-white/10 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTab('friends')}
+            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              tab === 'friends' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>साथी ({friends.length})</span>
+            {incomingRequests.length > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px]">
+                {incomingRequests.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('chat')}
+            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              tab === 'chat' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>च्याट</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('leaderboard')}
+            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              tab === 'leaderboard' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+            }`}
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>लिडरबोर्ड</span>
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {!currentUser && tab !== 'leaderboard' ? (
+            <div className="p-5 rounded-2xl bg-black/30 border border-white/10 text-center space-y-3">
+              <p className="text-sm text-[#CBBBA6]">
+                साथी थप्न, फ्रेन्ड रिक्वेस्ट पठाउन र च्याट गर्न पहिले साइन-इन गर्नुहोस्।
+              </p>
+              <button
+                type="button"
+                onClick={onRequireLogin}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                साइन-इन / प्रोफाइल बनाउनुहोस्
+              </button>
+            </div>
+          ) : tab === 'friends' ? (
+            <>
+              {/* Search by exact @username */}
+              <form onSubmit={handleSearch} className="space-y-2">
+                <label className="block text-xs font-medium text-[#CBBBA6]">
+                  साथी खोज्नुहोस् (@username)
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-[#A89682] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="username लेख्नुहोस्..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={searching}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {searching ? '...' : 'खोज्नुहोस्'}
+                  </button>
+                </div>
+              </form>
+
+              {searchError && <p className="text-xs text-rose-300">{searchError}</p>}
+              {statusMsg && <p className="text-xs text-emerald-300">{statusMsg}</p>}
+
+              {searchResult && (
+                <div className="p-3.5 rounded-xl bg-black/35 border border-amber-500/30 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold shrink-0"
+                      style={{ backgroundColor: searchResult.avatarColor }}
+                    >
+                      {searchResult.displayName.slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[#F5EFE6] truncate">
+                        {searchResult.displayName}
+                      </div>
+                      <div className="text-xs font-mono text-amber-300">
+                        @{searchResult.username} · {searchResult.totalScore} अंक
+                      </div>
+                    </div>
+                  </div>
+                  {searchResult.uid !== currentUser?.uid && (
+                    <button
+                      type="button"
+                      onClick={() => handleSendFriendRequest(searchResult)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>अनुरोध</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Incoming Friend Requests */}
+              {incomingRequests.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-amber-200">
+                    आएका फ्रेन्ड रिक्वेस्ट ({incomingRequests.length})
+                  </h3>
+                  {incomingRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      className="p-3 rounded-xl bg-black/30 border border-amber-500/30 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#F5EFE6] truncate">
+                          {req.fromDisplayName}
+                        </div>
+                        <div className="text-xs font-mono text-[#A89682]">@{req.fromUsername}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => respondFriendRequest(req.id, 'accepted')}
+                          className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                          title="स्वीकार गर्नुहोस्"
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => respondFriendRequest(req.id, 'declined')}
+                          className="p-2 rounded-lg bg-white/10 hover:bg-rose-500/30 text-rose-200 cursor-pointer"
+                          title="अस्वीकार गर्नुहोस्"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Outgoing Pending */}
+              {outgoingRequests.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-[#A89682]">
+                    पठाइएका रिक्वेस्ट ({outgoingRequests.length})
+                  </h3>
+                  {outgoingRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      className="p-2.5 rounded-xl bg-black/20 border border-white/10 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="text-[#CBBBA6] truncate">
+                        {req.toDisplayName} (@{req.toUsername})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeFriendRequest(req.id)}
+                        className="text-rose-300 hover:underline cursor-pointer shrink-0"
+                      >
+                        रद्द
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Accepted Friends List */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[#CBBBA6]">
+                  मेरा साथीहरू ({friends.length})
+                </h3>
+                {friends.length === 0 ? (
+                  <p className="text-xs text-[#8C7A68] py-3">
+                    माथि username खोजेर वा लिडरबोर्डबाट साथी थप्नुहोस्।
+                  </p>
+                ) : (
+                  friends.map((fr) => (
+                    <div
+                      key={fr.uid}
+                      className="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold shrink-0"
+                          style={{ backgroundColor: fr.avatarColor }}
+                        >
+                          {fr.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#F5EFE6] truncate">
+                            {fr.displayName}
+                          </div>
+                          <div className="text-xs font-mono text-[#A89682]">
+                            @{fr.username} · {fr.totalScore} अंक
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveFriend(fr);
+                          setTab('chat');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-200 text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>च्याट / खेल</span>
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : tab === 'chat' ? (
+            <div className="flex flex-col h-full min-h-[420px]">
+              {friends.length === 0 ? (
+                <div className="p-4 rounded-xl bg-black/25 border border-white/10 text-xs text-[#A89682]">
+                  च्याट र खेल चुनौतीका लागि पहिले कम्तिमा एकजना साथी बनाउनुहोस्।
+                </div>
+              ) : (
+                <>
+                  {/* Friend Selector */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-2 border-b border-white/10">
+                    {friends.map((fr) => (
+                      <button
+                        key={fr.uid}
+                        type="button"
+                        onClick={() => setActiveFriend(fr)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeFriend?.uid === fr.uid
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+                        }`}
+                      >
+                        {fr.displayName}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Direct Game Challenge Launcher */}
+                  {activeFriend && (
+                    <div className="mb-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowInvitePicker(!showInvitePicker)}
+                        className="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Gamepad2 className="w-4 h-4" />
+                        <span>{activeFriend.displayName} लाई खेलमा चुनौती दिनुहोस्</span>
+                      </button>
+
+                      {showInvitePicker && (
+                        <div className="mt-2 grid grid-cols-2 gap-2 p-2 rounded-xl bg-black/40 border border-white/10">
+                          {GAMES_CATALOG.map((g) => (
+                            <button
+                              key={g.id}
+                              type="button"
+                              onClick={() => handleInviteFriendToGame(g.id)}
+                              className="p-2 rounded-lg bg-white/5 hover:bg-amber-600/30 text-left text-xs text-[#F5EFE6] cursor-pointer transition-colors"
+                            >
+                              <div className="font-semibold">{g.titleNe}</div>
+                              <div className="text-[10px] text-[#A89682]">{g.titleEn}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Messages Feed */}
+                  <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 max-h-[420px]">
+                    {messages.length === 0 ? (
+                      <div className="text-center text-xs text-[#8C7A68] py-8">
+                        नमस्ते भन्नुहोस् वा सिधै खेल चुनौती पठाउनुहोस्!
+                      </div>
+                    ) : (
+                      messages.map((m) => {
+                        const isMe = m.senderUid === currentUser?.uid;
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                          >
+                            <div
+                              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-sm space-y-2 ${
+                                isMe
+                                  ? 'bg-amber-600 text-white rounded-br-sm'
+                                  : 'bg-[#2A2018] border border-white/10 text-[#F5EFE6] rounded-bl-sm'
+                              }`}
+                            >
+                              <p className="break-words">{m.text}</p>
+                              {m.inviteRoomId && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleJoinInviteFromChat(m.inviteRoomId)}
+                                  className="w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  रुम {m.inviteRoomId} मा जोडिनुहोस् →
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+
+                  {/* Message Input */}
+                  <form onSubmit={handleSendChat} className="mt-3 pt-3 border-t border-white/10 flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={chatText}
+                      onChange={(e) => setChatText(e.target.value)}
+                      placeholder="सन्देश लेख्नुहोस्..."
+                      className="flex-1 px-3.5 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="submit"
+                      className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
+          ) : (
+            /* Leaderboard Tab */
+            <div className="space-y-2.5">
+              {statusMsg && <p className="text-xs text-emerald-300">{statusMsg}</p>}
+              {searchError && <p className="text-xs text-rose-300">{searchError}</p>}
+              {leaderboard.length === 0 ? (
+                <p className="text-xs text-[#A89682] py-6 text-center">
+                  अहिलेसम्म कुनै खेलाडी स्कोर दर्ता भएको छैन।
+                </p>
+              ) : (
+                leaderboard.map((pl, idx) => {
+                  const isMe = currentUser?.uid === pl.uid;
+                  const alreadyConnected = friendRequests.some(
+                    (r) => r.participants.includes(pl.uid) && r.status !== 'declined'
+                  );
+                  return (
+                    <div
+                      key={pl.uid}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                        isMe ? 'bg-amber-500/15 border-amber-400/50' : 'bg-black/25 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="font-mono-tabular text-xs font-bold text-amber-300 w-5">
+                          #{idx + 1}
+                        </span>
+                        <div
+                          className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
+                          style={{ backgroundColor: pl.avatarColor }}
+                        >
+                          {pl.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#F5EFE6] truncate">
+                            {pl.displayName}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#A89682]">
+                            @{pl.username} · {pl.wins} जीत
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono-tabular text-sm font-bold text-amber-300">
+                          {pl.totalScore}
+                        </span>
+                        {currentUser && !isMe && !alreadyConnected && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendFriendRequest(pl)}
+                            className="p-1.5 rounded-lg bg-white/10 hover:bg-amber-600 text-white cursor-pointer"
+                            title="फ्रेन्ड रिक्वेस्ट पठाउनुहोस्"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
