@@ -26,6 +26,50 @@ import {
   UserProfile,
 } from '../types/game';
 
+// Firestore rejects an array directly inside another array. Keep the game
+// state shape unchanged in React, and encode only those nested arrays at the
+// Firestore boundary. The tagged map is reversible and does not affect the UI.
+const FIRESTORE_ARRAY_TAG = '__khelgharArray';
+
+function encodeFirestoreValue(value: unknown, insideArray = false): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => encodeFirestoreValue(item, true));
+    return insideArray ? { [FIRESTORE_ARRAY_TAG]: items } : items;
+  }
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      result[key] = encodeFirestoreValue(item, false);
+    }
+    return result;
+  }
+  return value;
+}
+
+function decodeFirestoreValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(decodeFirestoreValue);
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record[FIRESTORE_ARRAY_TAG])) {
+      return (record[FIRESTORE_ARRAY_TAG] as unknown[]).map(decodeFirestoreValue);
+    }
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(record)) {
+      result[key] = decodeFirestoreValue(item);
+    }
+    return result;
+  }
+  return value;
+}
+
+function decodeGameRoom(id: string, data: Record<string, unknown>): GameRoom {
+  return {
+    id,
+    ...data,
+    gameState: decodeFirestoreValue(data.gameState) as Record<string, unknown>,
+  } as GameRoom;
+}
+
 export const AVATAR_COLORS = [
   '#D97706', // Amber Brass
   '#E11D48', // Crimson Sindoor
@@ -557,14 +601,14 @@ export async function createGameRoom(params: {
     winnerName: '',
     isPublic: params.isPublic,
     moveCount: 0,
-    gameState: params.initialGameState,
+    gameState: encodeFirestoreValue(params.initialGameState),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   try {
     await setDoc(roomRef, payload);
-    return { id: roomCode, ...payload };
+    return { id: roomCode, ...payload, gameState: params.initialGameState };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `rooms/${roomCode}`);
   }
@@ -587,7 +631,7 @@ export async function joinGameRoomByCode(
     if (!snap.exists()) {
       throw new Error('यो Room Code फेला परेन।');
     }
-    const room = { id: snap.id, ...(snap.data() as Omit<GameRoom, 'id'>) };
+    const room = decodeGameRoom(snap.id, snap.data() as Record<string, unknown>);
 
     if (room.playerUids.includes(player.uid)) {
       return room;
@@ -647,7 +691,7 @@ export async function startGameRoom(
     await updateDoc(doc(db, 'rooms', roomId), {
       status: 'playing',
       currentTurnSeat: 0,
-      gameState: initialGameState,
+      gameState: encodeFirestoreValue(initialGameState),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -672,11 +716,21 @@ export async function submitRoomMove(params: {
       winnerUid: params.winnerUid || '',
       winnerName: (params.winnerName || '').slice(0, 40),
       moveCount: params.moveCount,
-      gameState: params.gameState,
+      gameState: encodeFirestoreValue(params.gameState),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// Permanently remove a game room. Used by the dashboard Dismiss action.
+export async function deleteGameRoom(roomId: string): Promise<void> {
+  const path = `rooms/${roomId}`;
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -707,7 +761,7 @@ export async function updateRoomControl(params: {
       winnerUid: targetRoom.winnerUid || '',
       winnerName: targetRoom.winnerName || '',
       moveCount: targetRoom.moveCount + 1,
-      gameState: nextGameState,
+      gameState: encodeFirestoreValue(nextGameState),
       updatedAt: serverTimestamp(),
     });
   };
@@ -718,7 +772,7 @@ export async function updateRoomControl(params: {
     try {
       const snap = await getDoc(roomRef);
       if (snap.exists()) {
-        const latest = { id: snap.id, ...(snap.data() as Omit<GameRoom, 'id'>) };
+        const latest = decodeGameRoom(snap.id, snap.data() as Record<string, unknown>);
         if (latest.status === 'playing') {
           await attemptWrite(latest);
           return;
@@ -762,7 +816,7 @@ export function subscribeRoom(
   return onSnapshot(
     doc(db, 'rooms', roomId),
     (snap) => {
-      onData(snap.exists() ? { id: snap.id, ...(snap.data() as Omit<GameRoom, 'id'>) } : null);
+      onData(snap.exists() ? decodeGameRoom(snap.id, snap.data() as Record<string, unknown>) : null);
     },
     (error) => handleFirestoreError(error, OperationType.GET, path)
   );
@@ -773,7 +827,7 @@ export async function getRoomById(roomId: string): Promise<GameRoom | null> {
   try {
     const snap = await getDoc(doc(db, 'rooms', roomId));
     if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<GameRoom, 'id'>) };
+    return decodeGameRoom(snap.id, snap.data() as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -794,8 +848,7 @@ export function subscribeMyActiveRooms(
     (snap) => {
       const list = snap.docs
         .map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<GameRoom, 'id'>),
+          ...decodeGameRoom(d.id, d.data() as Record<string, unknown>),
         }))
         .filter((r) => {
           if (r.status !== 'playing' && r.status !== 'waiting') return false;
@@ -825,8 +878,7 @@ export function subscribePublicWaitingRooms(
     (snap) => {
       const list = snap.docs
         .map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<GameRoom, 'id'>),
+          ...decodeGameRoom(d.id, d.data() as Record<string, unknown>),
         }))
         .filter((r) => r.status === 'waiting')
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
