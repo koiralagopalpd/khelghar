@@ -1,9 +1,18 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "chautari-khel-ghar",
-  "compatibility_date": "2026-11-01",
+  "name": "khelghar",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-29",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application"
-  }
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "khelghar-db", "database_id": "CREATE_D1_DATABASE_AND_PASTE_ID_HERE", "migrations_dir": "migrations" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "GAME_ROOMS", "class_name": "GameRoomHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoomHub"] }]
 }
