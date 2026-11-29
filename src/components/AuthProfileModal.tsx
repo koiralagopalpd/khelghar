@@ -306,10 +306,10 @@ export const AuthProfileModal: React.FC<Props> = ({
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Password (कम्तिमा ६ अक्षर)"
+                  placeholder="Password (कम्तिमा ८ अक्षर)"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
                 />
                 <button
