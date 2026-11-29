@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; ASSETS:Fetcher; SESSION_SECRET:string; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
@@ -11,6 +11,7 @@ async function session(uid:string,env:Env){const raw=b64(crypto.getRandomValues(
 export default {
  async fetch(req:Request,env:Env):Promise<Response>{
   const url=new URL(req.url), path=url.pathname;
+  if(path.startsWith("/api/")&&!["GET","HEAD","OPTIONS"].includes(req.method)){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"Cross-origin request blocked"},403);}
   if(path==="/api/health")return json({ok:true,service:"khelghar-cloudflare",time:Date.now()});
   if(path.startsWith("/api/")){
    try{
@@ -110,7 +111,7 @@ export default {
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
-  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const id=env.GAME_ROOMS.idFromName(path.slice(4));return env.GAME_ROOMS.get(id).fetch(new Request(new URL("/ws", req.url), req));}
+  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});return stub.fetch(new Request(new URL("/ws", req.url), req));}
   return env.ASSETS.fetch(req);
  }
 };
