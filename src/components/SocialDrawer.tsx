@@ -617,6 +617,7 @@ export const SocialDrawer: React.FC<Props> = ({
                           'PAUSE',
                           'DISMISS',
                           'REOPEN',
+                          'EXIT_REQ',
                         ].includes(m.inviteGameType);
                         const showJoinBtn =
                           Boolean(m.inviteRoomId) &&
