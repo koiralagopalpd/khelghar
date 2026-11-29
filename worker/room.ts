@@ -3,6 +3,20 @@ export class GameRoomHub {
   constructor(state: DurableObjectState) { this.state = state; }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/join" && request.method === "POST") {
+      const room = await this.state.storage.get<any>("room");
+      if (!room) return Response.json({error:"Room not found"},{status:404});
+      const player = await request.json() as any;
+      if (!player?.uid || !player?.username) return Response.json({error:"Invalid player"},{status:400});
+      if (room.playerUids.includes(player.uid)) return Response.json({room});
+      if (room.status !== "waiting") return Response.json({error:"यो खेल पहिले नै सुरु भइसकेको छ।"},{status:409});
+      if (room.playerUids.length >= room.maxPlayers) return Response.json({error:"यो रुम भरिइसकेको छ।"},{status:409});
+      const next = {...room,playerUids:[...room.playerUids,player.uid],players:[...room.players,{...player,seatIndex:room.players.length}],updatedAt:Date.now()};
+      await this.state.storage.put("room",next);
+      const packet=JSON.stringify({type:"room:state",room:next,serverAt:Date.now()});
+      for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
+      return Response.json({room:next});
+    }
     if (url.pathname === "/state") {
       if (request.method === "GET") return Response.json({room: await this.state.storage.get("room") ?? null});
       if (request.method === "PUT") {
