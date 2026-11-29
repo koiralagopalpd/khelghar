@@ -2,13 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { CloudflareUser, createAccountWithEmail, signInWithEmail, signOutCloudflare, startGoogleSignIn } from '../lib/cloudflareAuth';
 import { Award, Check, Copy, Edit3, LogOut, Mail, RefreshCw, ShieldCheck, Trophy, UserCheck, X } from 'lucide-react';
 
-import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/firestoreService';
+import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/cloudflareService';
 import { UserProfile } from '../types/game';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  firebaseUser: CloudflareUser | null;
+  authUser: CloudflareUser | null;
   profile: UserProfile | null;
   onProfileCreated: (profile: UserProfile) => void;
   onAuthRefreshed?: () => void;
@@ -17,7 +17,7 @@ interface Props {
 export const AuthProfileModal: React.FC<Props> = ({
   isOpen,
   onClose,
-  firebaseUser,
+  authUser,
   profile,
   onProfileCreated,
   onAuthRefreshed,
@@ -28,7 +28,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [passwordInput, setPasswordInput] = useState('');
 
   const [username, setUsername] = useState('');
-  const [displayName, setDisplayName] = useState(firebaseUser?.displayName || '');
+  const [displayName, setDisplayName] = useState(authUser?.displayName || '');
   const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0]);
   const [editingProfile, setEditingProfile] = useState(false);
 
@@ -43,10 +43,10 @@ export const AuthProfileModal: React.FC<Props> = ({
     if (profile) {
       setDisplayName(profile.displayName);
       setAvatarColor(profile.avatarColor);
-    } else if (firebaseUser?.displayName && !displayName) {
-      setDisplayName(firebaseUser.displayName);
+    } else if (authUser?.displayName && !displayName) {
+      setDisplayName(authUser.displayName);
     }
-  }, [profile, firebaseUser, displayName]);
+  }, [profile, authUser, displayName]);
 
   if (!isOpen) return null;
 
@@ -107,7 +107,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   };
 
   const handleCheckVerification = async () => {
-    if (!firebaseUser) return;
+    if (!authUser) return;
     setLoading(true);
     setError('');
     try {
@@ -121,7 +121,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   };
 
   const handleResendVerification = async () => {
-    if (!firebaseUser) return;
+    if (!authUser) return;
     setLoading(true);
     setError('');
     try {
@@ -135,13 +135,13 @@ export const AuthProfileModal: React.FC<Props> = ({
 
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!authUser) return;
     setLoading(true);
     setError('');
     try {
       const created = await createUserProfile({
-        uid: firebaseUser.uid,
-        email: firebaseUser.email || `${firebaseUser.uid}@chautari.app`,
+        uid: authUser.uid,
+        email: authUser.email || `${authUser.uid}@chautari.app`,
         username,
         displayName: displayName || username,
         avatarColor,
@@ -184,7 +184,7 @@ export const AuthProfileModal: React.FC<Props> = ({
       <div className="w-full max-w-md bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-xl font-semibold text-amber-100">
-            {!firebaseUser
+            {!authUser
               ? 'खाता लगइन गर्नुहोस्'
               : needsEmailVerification
               ? 'Email प्रमाणिकरण गर्नुहोस्'
@@ -192,7 +192,7 @@ export const AuthProfileModal: React.FC<Props> = ({
               ? 'Display Name र प्रोफाइल बनाउनुहोस्'
               : 'खेलाडी प्रोफाइल र स्कोर'}
           </h2>
-          {(!firebaseUser || profile) && (
+          {(!authUser || profile) && (
             <button
               type="button"
               onClick={onClose}
@@ -228,7 +228,7 @@ export const AuthProfileModal: React.FC<Props> = ({
           </div>
         )}
 
-        {!firebaseUser ? (
+        {!authUser ? (
           <div className="space-y-4">
             <div className="p-3 rounded-xl bg-black/30 border border-white/10 flex items-start gap-2.5 text-xs text-[#CBBBA6]">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -340,7 +340,7 @@ export const AuthProfileModal: React.FC<Props> = ({
         ) : needsEmailVerification ? (
           <div className="space-y-4">
             <p className="text-sm text-[#CBBBA6] leading-relaxed">
-              तपाईंको लगइन Email (<span className="text-amber-200">{firebaseUser.email}</span>) मा verification link पठाइएको छ। लिंक क्लिक गरेपछि तलको बटन थिचेर Display Name राख्नुहोस्।
+              तपाईंको लगइन Email (<span className="text-amber-200">{authUser.email}</span>) मा verification link पठाइएको छ। लिंक क्लिक गरेपछि तलको बटन थिचेर Display Name राख्नुहोस्।
             </p>
             <button
               type="button"
@@ -470,7 +470,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                   </button>
                 </div>
                 <div className="text-[11px] text-[#8C7A68] truncate">
-                  लगइन Email (गोप्य): {firebaseUser.email}
+                  लगइन Email (गोप्य): {authUser.email}
                 </div>
               </div>
               <div className="text-right shrink-0">
