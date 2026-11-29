@@ -27,7 +27,7 @@ export class GameRoomHub {
         for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
         return Response.json({ok:true,room});
       }
-      if (request.method === "DELETE") { await this.state.storage.delete("room"); return Response.json({ok:true}); }
+      if (request.method === "DELETE") { await this.state.storage.delete("room"); const packet=JSON.stringify({type:"room:state",room:null,serverAt:Date.now()}); for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} } return Response.json({ok:true}); }
       return new Response("Method not allowed",{status:405});
     }
     if (url.pathname !== "/ws" || request.headers.get("Upgrade") !== "websocket") return new Response("Not found", {status:404});
