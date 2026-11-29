@@ -28,7 +28,7 @@ export class GameRoomHub {
       if (request.method === "GET") return Response.json({room: await this.state.storage.get("room") ?? null});
       if (request.method === "PUT") {
         const room = await request.json() as any;
-        if (!room || typeof room !== "object" || typeof room.id !== "string") return new Response("Invalid room state", {status:400});
+        if (!room || typeof room !== "object" || typeof room.id !== "string" || !["waiting","playing","finished"].includes(room.status) || !Number.isInteger(room.moveCount) || !Number.isInteger(room.currentTurnSeat) || !room.gameState || typeof room.gameState!=="object" || JSON.stringify(room.gameState).length>100000) return new Response("Invalid room state", {status:400});
         const existing = await this.state.storage.get<any>("room");
         const actor = request.headers.get("x-user-id") || "";
         if (existing) {
