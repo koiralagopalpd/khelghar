@@ -29,16 +29,16 @@ export default {
       const code=url.searchParams.get("code");if(!code||!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)return new Response("Google OAuth configuration missing",{status:503});
       const redirect=new URL("/api/auth/google/callback",url.origin).toString();
       const tokenRes=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirect,grant_type:"authorization_code"})});
-      const tokens=await tokenRes.json<any>();if(!tokenRes.ok||!tokens.access_token)return new Response("Google sign-in failed",{status:401});
-      const infoRes=await fetch("https://openidconnect.googleapis.com/v1/userinfo",{headers:{authorization:`Bearer ${tokens.access_token}`}});const info=await infoRes.json<any>();
+      const tokens=await tokenRes.json() as any;if(!tokenRes.ok||!tokens.access_token)return new Response("Google sign-in failed",{status:401});
+      const infoRes=await fetch("https://openidconnect.googleapis.com/v1/userinfo",{headers:{authorization:`Bearer ${tokens.access_token}`}});const info=await infoRes.json() as any;
       if(!infoRes.ok||!info.email||info.email_verified!==true)return new Response("Google email is not verified",{status:401});
       let account=await env.DB.prepare("SELECT uid FROM users WHERE email=?").bind(String(info.email).toLowerCase()).first<any>();
       if(!account){const uid=crypto.randomUUID();await env.DB.prepare("INSERT INTO users(uid,email,display_name,email_verified,created_at,updated_at) VALUES(?,?,?,1,?,?)").bind(uid,String(info.email).toLowerCase(),String(info.name||"").slice(0,40),Date.now(),Date.now()).run();account={uid};}
       else await env.DB.prepare("UPDATE users SET email_verified=1,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,updated_at=? WHERE uid=?").bind(String(info.name||"").slice(0,40),Date.now(),account.uid).run();
       const token=await session(account.uid,env);return new Response(null,{status:302,headers:{location:env.APP_ORIGIN||url.origin,"set-cookie":cookie(token,2592000)+"; Path=/","cache-control":"no-store"}});
     }
-    if(path==="/api/auth/register"&&req.method==="POST"){const b=await req.json<any>(),email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");if(!/^\S+@\S+\.\S+$/.test(email)||password.length<8)return json({error:"सही Email र कम्तीमा ८ अक्षरको Password राख्नुहोस्।"},400);const uid=crypto.randomUUID(),salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(password,salt);await env.DB.prepare("INSERT INTO users(uid,email,password_hash,password_salt,email_verified,created_at,updated_at) VALUES(?,?,?,?,1,?,?)").bind(uid,email,hash,b64(salt),Date.now(),Date.now()).run();const token=await session(uid,env);return new Response(JSON.stringify({user:{uid,email,emailVerified:true}}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
-    if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json<any>(),email=String(b.email||"").trim().toLowerCase(),u=await env.DB.prepare("SELECT uid,password_hash,password_salt FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash)return json({error:"Email वा Password मिलेन।"},401);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(await derive(String(b.password||""),salt)!==u.password_hash)return json({error:"Email वा Password मिलेन।"},401);const token=await session(u.uid,env);return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env)}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/register"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");if(!/^\S+@\S+\.\S+$/.test(email)||password.length<8)return json({error:"सही Email र कम्तीमा ८ अक्षरको Password राख्नुहोस्।"},400);const uid=crypto.randomUUID(),salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(password,salt);await env.DB.prepare("INSERT INTO users(uid,email,password_hash,password_salt,email_verified,created_at,updated_at) VALUES(?,?,?,?,1,?,?)").bind(uid,email,hash,b64(salt),Date.now(),Date.now()).run();const token=await session(uid,env);return new Response(JSON.stringify({user:{uid,email,emailVerified:true}}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase(),u=await env.DB.prepare("SELECT uid,password_hash,password_salt FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash)return json({error:"Email वा Password मिलेन।"},401);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(await derive(String(b.password||""),salt)!==u.password_hash)return json({error:"Email वा Password मिलेन।"},401);const token=await session(u.uid,env);return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env)}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/session"){const u=await currentUser(req,env);return json({user:u||null});}
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
@@ -48,7 +48,7 @@ export default {
       const table=parts[0], id=parts[1] ? decodeURIComponent(parts[1]) : "";
       const allowed=["users","friendRequests","chats","rooms","scoreClaims"];
       if(!allowed.includes(table))return json({error:"Unknown resource"},404);
-      const body=req.method==="POST"||req.method==="PATCH" ? await req.json<any>() : {};
+      const body=req.method==="POST"||req.method==="PATCH" ? await req.json() as any : {};
       const now=Date.now();
       if(table==="users"){
         if(req.method==="GET"){
@@ -95,23 +95,23 @@ export default {
       if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
       const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
       if(req.method==="GET"){
-        let state=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());
+        let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
         if(state.room&&!state.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
         return json({room:state.room||null});
       }
       if(req.method==="PUT"){
-        const room=await req.json<any>();if(!room?.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
+        const room=await req.json() as any;if(!room?.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
         const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
       }
-      if(req.method==="DELETE"){const roomState=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());if(roomState.room&&!roomState.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
+      if(req.method==="DELETE"){const roomState=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(roomState.room&&!roomState.room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
       return json({error:"Method not allowed"},405);
     }
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
-  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json<any>());if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});return stub.fetch(new Request(new URL("/ws", req.url), req));}
+  if(path.startsWith("/ws/")){const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});return stub.fetch(new Request(new URL("/ws", req.url), req));}
   return env.ASSETS.fetch(req);
  }
 };
