@@ -293,7 +293,7 @@ function GameShell() {
       if (document.visibilityState === 'visible') {
         touchUserPresence(profile);
       }
-    }, 25_000);
+    }, 60_000);
     const onVis = () => {
       if (document.visibilityState === 'visible') {
         touchUserPresence(profile);
