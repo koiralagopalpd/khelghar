@@ -3,7 +3,7 @@ import confetti from 'canvas-confetti';
 import { RotateCcw, Shield, Swords, Trophy } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
-import { recordMatchResult, submitRoomMove } from '../../lib/firestoreService';
+import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
 
