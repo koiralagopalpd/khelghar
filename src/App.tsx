@@ -16,7 +16,6 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { auth } from './lib/firebase';
 import {
   deleteGameRoom,
   deleteWaitingRoom,
