@@ -68,7 +68,7 @@ Use the same public origin for `APP_ORIGIN`. Do not add a trailing path to the o
 3. Add the `DB` and `GAME_ROOMS` Pages bindings.
 4. Add the optional Google OAuth values and `APP_ORIGIN`.
 5. Trigger/retry the Pages production deployment from `main`.
-6. Open `/api/health`; it should return `ok: true`.
+6. Open `/api/health`; it should return `ok: true`, `d1: true`, and `durableObjects: true`. If either binding is missing, the endpoint reports which one is unavailable.
 
 No Firebase project, Firebase SDK, Firestore rules, KV namespace, or R2 bucket is required by the current application backend.
 
