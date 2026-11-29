@@ -33,14 +33,18 @@ export class GameRoomHub {
         const actor = request.headers.get("x-user-id") || "";
         if (existing) {
           if (existing.status === "finished") return Response.json({error:"खेल सकिएको छ। अब परिवर्तन गर्न मिल्दैन।"},{status:409});
-          if (room.id !== existing.id || room.hostUid !== existing.hostUid || room.gameType !== existing.gameType || room.maxPlayers !== existing.maxPlayers || room.isPublic !== existing.isPublic) return new Response("Immutable room fields cannot change",{status:403});
+          if (room.id !== existing.id || room.roomCode !== existing.roomCode || room.hostUid !== existing.hostUid || room.hostName !== existing.hostName || room.gameType !== existing.gameType || room.maxPlayers !== existing.maxPlayers || room.isPublic !== existing.isPublic || room.createdAt !== existing.createdAt) return new Response("Immutable room fields cannot change",{status:403});
           const oldIds:string[] = existing.playerUids || [], newIds:string[] = room.playerUids || [];
-          if (JSON.stringify(oldIds) !== JSON.stringify(newIds)) {
+          const idsChanged=JSON.stringify(oldIds)!==JSON.stringify(newIds);
+          if (idsChanged) {
             const removed=oldIds.filter(x=>!newIds.includes(x)), added=newIds.filter(x=>!oldIds.includes(x));
-            if (existing.status !== "waiting" || added.length || removed.length !== 1 || removed[0] !== actor) return new Response("Only a waiting-room player may leave",{status:403});
-          }
+            const expected=existing.players.filter((p:any)=>p.uid!==actor).map((p:any,i:number)=>({...p,seatIndex:i}));
+            if (existing.status !== "waiting" || added.length || removed.length !== 1 || removed[0] !== actor || JSON.stringify(expected)!==JSON.stringify(room.players)) return new Response("Only a waiting-room player may leave",{status:403});
+          } else if (JSON.stringify(existing.players)!==JSON.stringify(room.players)) return new Response("Player identities cannot be changed",{status:403});
+          if (newIds.length !== (room.players||[]).length || newIds.length > room.maxPlayers) return new Response("Invalid room player list",{status:400});
           if (existing.status === "waiting" && room.status === "playing" && existing.hostUid !== actor) return new Response("Only the host may start the game",{status:403});
-          if (room.moveCount < existing.moveCount) return new Response("Room move count cannot go backwards",{status:409});
+          if (existing.status === "waiting" && room.status === "finished") return new Response("A room must start before it can finish",{status:409});
+          if (room.moveCount < existing.moveCount || room.moveCount > existing.moveCount+1) return new Response("Invalid room move count",{status:409});
           if (existing.status === "playing" && room.status === "waiting") return new Response("A started room cannot return to waiting",{status:409});
           const oldControl=JSON.stringify(existing.gameState?._roomControl||null), newControl=JSON.stringify(room.gameState?._roomControl||null);
           const isControlChange=oldControl!==newControl;
@@ -48,6 +52,7 @@ export class GameRoomHub {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
             if (!active || active.uid!==actor) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
           }
+          if (room.winnerUid && !newIds.includes(room.winnerUid)) return new Response("Winner must be a room player",{status:400});
         }
         await this.state.storage.put("room", room);
         const packet = JSON.stringify({type:"room:state",room,serverAt:Date.now()});
