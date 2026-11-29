@@ -52,7 +52,7 @@ export class GameRoomHub {
           delete oldBoard._roomControl; delete newBoard._roomControl;
           const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
           if (existing.status === "playing" && boardChanged && room.moveCount===existing.moveCount) return new Response("A game-state change must increment the move counter",{status:409});
-          if (existing.status === "playing" && boardChanged && !isControlChange) {
+          if (existing.status === "playing" && boardChanged) {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
             if (!active || active.uid!==actor) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
           }
