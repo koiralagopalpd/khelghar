@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -727,8 +728,16 @@ export async function submitRoomMove(params: {
 // Permanently remove a game room. Used by the dashboard Dismiss action.
 export async function deleteGameRoom(roomId: string): Promise<void> {
   const path = `rooms/${roomId}`;
+  const roomRef = doc(db, 'rooms', roomId);
   try {
-    await deleteDoc(doc(db, 'rooms', roomId));
+    await deleteDoc(roomRef);
+    // Confirm against the server, not the optimistic local snapshot. This
+    // prevents the dashboard from claiming success while a delete is pending
+    // offline or was rejected by the deployed Firestore rules.
+    const confirmed = await getDocFromServer(roomRef);
+    if (confirmed.exists()) {
+      throw new Error('Firestore ले Room Delete पुष्टि गरेन। कृपया पुनः प्रयास गर्नुहोस्।');
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
