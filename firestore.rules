@@ -380,10 +380,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isJoinRoomAction() || isLeaveRoomAction() || isStartRoomAction() || isPlayMoveAction());
+      // A verified participant may permanently dismiss a room from their
+      // dashboard, whether it is waiting, active, paused, or finished.
+      // This is a document delete, not a local-only dashboard hide.
       allow delete: if isVerifiedUser()
         && isValidId(roomId)
-        && existing().hostUid == request.auth.uid
-        && existing().status == 'waiting';
+        && request.auth.uid in existing().playerUids;
     }
 
     match /scoreClaims/{claimId} {
