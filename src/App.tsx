@@ -449,7 +449,7 @@ function GameShell() {
         // an unseen incoming game challenge is still present in the thread.
         if (isInitialSnapshot) {
           if (!lastAt || serverNow - lastAt > 90_000) continue;
-        } else if (lastAt && lastAt <= prevSeenAt) {
+        } else if (lastAt && lastAt < prevSeenAt) {
           continue;
         }
 
@@ -2262,7 +2262,7 @@ function GameShell() {
             roomId: room.id,
             gameType: room.gameType,
             targetUser,
-            expiresAtMs: Date.now() + 45_000,
+            expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
           });
         }}
       />
