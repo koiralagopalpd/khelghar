@@ -116,6 +116,7 @@ export const GameLobbyModal: React.FC<Props> = ({
             fromUid: currentUser.uid,
             fromName: currentUser.displayName,
             expiresAtMs,
+            preserveRoom: true,
           },
         },
       });
