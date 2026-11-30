@@ -600,7 +600,7 @@ function GameShell() {
       }
       if (
         rm.status === 'waiting' &&
-        rm.players.length >= 2 &&
+        rm.playerUids.includes(targetUser.uid) &&
         rm.hostUid === profile.uid &&
         outgoingHandledRef.current !== challengeRoomId
       ) {
