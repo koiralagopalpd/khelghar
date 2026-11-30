@@ -5,7 +5,6 @@ import {
   Check,
   Clock,
   Gamepad2,
-  Globe,
   MessageSquare,
   PauseCircle,
   Play,
@@ -1030,18 +1029,6 @@ function GameShell() {
     setActiveRoom(null);
     setPlayMode('ai');
     setActiveGame(gameType);
-  };
-
-  const handleOpenOnlineForGame = (fromGameCard = false) => {
-    if (!profile) {
-      setShowAuthModal(true);
-      return;
-    }
-    if (fromGameCard && hasUnresolvedRoom) {
-      showToast('पहिले चालु वा रोकिएको खेल पूरा वा खारेज (Dismiss) गर्नुहोस्!', 'warn');
-      return;
-    }
-    setShowLobbyModal(true);
   };
 
   const handleEnterRoom = async (room: GameRoom) => {
