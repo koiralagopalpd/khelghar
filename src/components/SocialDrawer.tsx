@@ -67,7 +67,12 @@ export const SocialDrawer: React.FC<Props> = ({
   onEnterRoom,
   onStartOutgoingChallenge,
 }) => {
-  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>('friends');
+  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
+    try {
+      const saved = localStorage.getItem('khelghar.social.tab');
+      return saved === 'chat' || saved === 'leaderboard' ? saved : 'friends';
+    } catch { return 'friends'; }
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResult, setSearchResult] = useState<UserProfile | null>(null);
   const [searchError, setSearchError] = useState('');
@@ -78,11 +83,27 @@ export const SocialDrawer: React.FC<Props> = ({
   const [nowTick, setNowTick] = useState(() => getServerNowMs());
 
   const [friends, setFriends] = useState<UserProfile[]>([]);
-  const [activeFriend, setActiveFriend] = useState<UserProfile | null>(null);
+  const [activeFriend, setActiveFriend] = useState<UserProfile | null>(() => {
+    try {
+      const saved = localStorage.getItem('khelghar.social.friend');
+      return saved ? JSON.parse(saved) as UserProfile : null;
+    } catch { return null; }
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try { localStorage.setItem('khelghar.social.tab', tab); } catch {}
+  }, [tab]);
+
+  useEffect(() => {
+    try {
+      if (activeFriend) localStorage.setItem('khelghar.social.friend', JSON.stringify(activeFriend));
+      else localStorage.removeItem('khelghar.social.friend');
+    } catch {}
+  }, [activeFriend]);
 
   const incomingRequests = useMemo(
     () =>
@@ -111,8 +132,13 @@ export const SocialDrawer: React.FC<Props> = ({
         .then((list) => {
           setFriends(list);
           setActiveFriend((prev) => {
-            if (!prev) return list[0] ?? null;
-            return list.find((f) => f.uid === prev.uid) ?? list[0] ?? null;
+            let savedUid = '';
+            try {
+              const raw = localStorage.getItem('khelghar.social.friend');
+              savedUid = raw ? (JSON.parse(raw) as UserProfile).uid : '';
+            } catch {}
+            const wantedUid = prev?.uid || savedUid;
+            return list.find((f) => f.uid === wantedUid) ?? list[0] ?? null;
           });
           setNowTick(getServerNowMs());
         })
