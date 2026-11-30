@@ -174,7 +174,16 @@ function GameShell() {
   useEffect(() => {
     if (!showSocialDrawer) return;
     window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
-    const handleBack = () => setShowSocialDrawer(false);
+    const handleBack = () => {
+      let currentTab = 'friends';
+      try { currentTab = localStorage.getItem('khelghar.social.tab') || 'friends'; } catch {}
+      if (currentTab === 'chat') {
+        window.dispatchEvent(new Event('khelghar-social-back'));
+        window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
+        return;
+      }
+      setShowSocialDrawer(false);
+    };
     window.addEventListener('popstate', handleBack);
     return () => {
       window.removeEventListener('popstate', handleBack);
