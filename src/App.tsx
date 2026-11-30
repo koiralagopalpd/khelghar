@@ -647,20 +647,22 @@ function GameShell() {
     outgoingHandledRef.current = outgoingChallenge.roomId;
     const { roomId, targetUser } = outgoingChallenge;
     setOutgoingChallenge(null);
-    if (outgoingChallenge.keepRoomOnTimeout) {
-      const room = await getRoomById(roomId);
-      if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
-    } else {
-      deleteWaitingRoom(roomId);
-    }
-    sendChatMessage({
-      sender: profile,
-      recipientUid: targetUser.uid,
-      text: `⌛ ${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`,
-      inviteRoomId: roomId,
-      inviteGameType: 'TIMEOUT',
-    }).catch(() => {});
-    showToast(`${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`, 'warn');
+    void (async () => {
+      if (outgoingChallenge.keepRoomOnTimeout) {
+        const room = await getRoomById(roomId);
+        if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+      } else {
+        deleteWaitingRoom(roomId);
+      }
+      sendChatMessage({
+        sender: profile,
+        recipientUid: targetUser.uid,
+        text: `⌛ ${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`,
+        inviteRoomId: roomId,
+        inviteGameType: 'TIMEOUT',
+      }).catch(() => {});
+      showToast(`${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`, 'warn');
+    })();
   }, [nowTick, outgoingChallenge, profile, showToast]);
 
   // Incoming Challenge 45s auto-expire + auto-dismiss if host cancels or room disappears
