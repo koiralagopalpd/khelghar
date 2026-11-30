@@ -169,6 +169,18 @@ function GameShell() {
     } catch {}
   }, [showSocialDrawer]);
 
+  // Android/browser Back closes the open drawer first instead of leaving the site.
+  useEffect(() => {
+    if (!showSocialDrawer) return;
+    window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
+    const handleBack = () => setShowSocialDrawer(false);
+    window.addEventListener('popstate', handleBack);
+    return () => {
+      window.removeEventListener('popstate', handleBack);
+      if (window.history.state?.khelgharSocialDrawer) window.history.back();
+    };
+  }, [showSocialDrawer]);
+
   useEffect(() => {
     try {
       if (outgoingChallenge) localStorage.setItem('khelghar.outgoingChallenge', JSON.stringify(outgoingChallenge));
@@ -2247,6 +2259,7 @@ function GameShell() {
       <SocialDrawer
         isOpen={showSocialDrawer}
         onClose={() => setShowSocialDrawer(false)}
+        onOpenMultiplayer={() => setShowLobbyModal(true)}
         currentUser={profile}
         friendRequests={friendRequests}
         leaderboard={leaderboard}
