@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  Gamepad2,
   MessageSquare,
   Search,
   Send,
