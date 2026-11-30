@@ -605,6 +605,15 @@ function GameShell() {
         outgoingHandledRef.current !== challengeRoomId
       ) {
         outgoingHandledRef.current = challengeRoomId;
+        if (outgoingChallenge.keepRoomOnTimeout) {
+          const cleanState = { ...(rm.gameState || {}), _invite: null };
+          await updateGameRoom(rm, { gameState: cleanState }).catch(() => {});
+          setOutgoingChallenge(null);
+          setActiveRoom({ ...rm, gameState: cleanState });
+          setShowLobbyModal(true);
+          outgoingHandledRef.current = null;
+          return;
+        }
         const cleanState = { ...(rm.gameState || {}) };
         delete cleanState._invite;
         cleanState._roomControl = { phase: 'active' };
