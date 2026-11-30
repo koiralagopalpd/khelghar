@@ -41,6 +41,7 @@ import {
   toMillis,
   touchUserPresence,
   updateRoomControl,
+  updateGameRoom,
 } from './lib/cloudflareService';
 import {
   clearActiveSession,
@@ -86,6 +87,7 @@ interface OutgoingChallenge {
   gameType: GameType;
   targetUser: UserProfile;
   expiresAtMs: number;
+  keepRoomOnTimeout?: boolean;
 }
 
 interface IncomingChallenge {
@@ -487,7 +489,12 @@ function GameShell() {
               const curOut = outgoingRef.current;
               if (curOut && curOut.roomId === m.inviteRoomId && outgoingHandledRef.current !== curOut.roomId) {
                 outgoingHandledRef.current = curOut.roomId;
-                deleteWaitingRoom(curOut.roomId);
+                if (curOut.keepRoomOnTimeout) {
+                  const room = await getRoomById(curOut.roomId);
+                  if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+                } else {
+                  deleteWaitingRoom(curOut.roomId);
+                }
                 setOutgoingChallenge(null);
                 showToast(`${curOut.targetUser.displayName} अहिले व्यस्त हुनुहुन्छ (Busy)!`, 'warn');
               }
@@ -640,7 +647,12 @@ function GameShell() {
     outgoingHandledRef.current = outgoingChallenge.roomId;
     const { roomId, targetUser } = outgoingChallenge;
     setOutgoingChallenge(null);
-    deleteWaitingRoom(roomId);
+    if (outgoingChallenge.keepRoomOnTimeout) {
+      const room = await getRoomById(roomId);
+      if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+    } else {
+      deleteWaitingRoom(roomId);
+    }
     sendChatMessage({
       sender: profile,
       recipientUid: targetUser.uid,
@@ -1519,12 +1531,16 @@ function GameShell() {
     await sendChatMessage({
       sender: profile,
       recipientUid: fromUid,
-      text: `⛔ ${profile.displayName} ले खेल अनुरोध अस्वीकार गर्नुभयो। Pending Request हटाइयो।`,
+      text: `⛔ ${profile.displayName} ले खेल अनुरोध अस्वीकार गर्नुभयो।`,
       inviteRoomId: room.id,
       inviteGameType: 'REJECT',
     }).catch(() => {});
-    await deleteWaitingRoom(room.id).catch(() => {});
-    setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
+    if ((getRoomInvite(room) as any)?.preserveRoom) {
+      await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+    } else {
+      await deleteWaitingRoom(room.id).catch(() => {});
+      setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
+    }
   };
 
   const handleSendInGameChat = useCallback(
