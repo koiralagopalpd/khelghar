@@ -351,16 +351,6 @@ export const SocialDrawer: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('chat')}
-            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              tab === 'chat' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>च्याट</span>
-          </button>
-          <button
-            type="button"
             onClick={onOpenMultiplayer}
             className="flex-1 min-w-0 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-600/30"
           >
@@ -547,10 +537,20 @@ export const SocialDrawer: React.FC<Props> = ({
                             />
                           </div>
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-[#F5EFE6] truncate flex items-center gap-1.5">
-                              <span className="truncate">{fr.displayName}</span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveFriend(fr);
+                                  setInviteError('');
+                                  setTab('chat');
+                                }}
+                                className="text-sm font-medium text-[#F5EFE6] truncate text-left hover:text-amber-200 cursor-pointer"
+                              >
+                                {fr.displayName}
+                              </button>
                               <span
-                                className={`text-[10px] font-medium ${
+                                className={`text-[10px] font-medium shrink-0 ${
                                   online ? 'text-emerald-300' : 'text-[#8C7A68]'
                                 }`}
                               >
@@ -562,18 +562,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveFriend(fr);
-                            setInviteError('');
-                            setTab('chat');
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-200 text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                          <span>च्याट / खेल</span>
-                        </button>
+
                       </div>
                     );
                   })
