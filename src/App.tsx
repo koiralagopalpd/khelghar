@@ -184,7 +184,7 @@ function GameShell() {
       try {
         const room = await getRoomById(outgoingChallenge.roomId);
         const invite = getRoomInvite(room);
-        if (!room || room.hostUid !== profile.uid || room.status !== 'waiting' || !invite || invite.toUid !== outgoingChallenge.targetUser.uid || (invite.expiresAtMs && invite.expiresAtMs <= getServerNowMs())) {
+        if (!room || room.hostUid !== profile.uid || room.status !== 'waiting' || !invite || invite.toUid !== outgoingChallenge.targetUser.uid) {
           if (!cancelled) setOutgoingChallenge(null);
           return;
         }
