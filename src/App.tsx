@@ -601,7 +601,7 @@ function GameShell() {
       if (
         rm.status === 'waiting' &&
         rm.playerUids.includes(targetUser.uid) &&
-        rm.hostUid === profile.uid &&
+        rm.playerUids.includes(profile.uid) &&
         outgoingHandledRef.current !== challengeRoomId
       ) {
         outgoingHandledRef.current = challengeRoomId;
