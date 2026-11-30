@@ -666,47 +666,63 @@ export const SocialDrawer: React.FC<Props> = ({
                     ) : (
                       messages.map((m) => {
                         const isMe = m.senderUid === currentUser?.uid;
+                        const isGameSignal = Boolean(m.inviteGameType);
                         const isSystemLog = [
-                          'REJECT',
-                          'TIMEOUT',
-                          'PLAYED',
-                          'PAUSE',
-                          'DISMISS',
-                          'REOPEN',
-                          'EXIT_REQ',
-                          'REOPEN_REQ',
-                          'REOPEN_REJECT',
-                          'REOPEN_TIMEOUT',
-                          'CANCEL_EXIT',
+                          'REJECT', 'TIMEOUT', 'PLAYED', 'PAUSE', 'DISMISS',
+                          'REOPEN', 'EXIT_REQ', 'REOPEN_REQ', 'REOPEN_REJECT',
+                          'REOPEN_TIMEOUT', 'CANCEL_EXIT', 'INGAME',
                         ].includes(m.inviteGameType);
                         const showJoinBtn =
                           Boolean(m.inviteRoomId) &&
                           !isSystemLog &&
-                          m.inviteGameType !== 'INGAME';
-
-                        if (isSystemLog) {
-                          return (
-                            <div key={m.id} className="flex justify-center">
-                              <span className="px-3 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] text-[#CBBBA6] text-center">
-                                {m.text}
-                              </span>
-                            </div>
-                          );
-                        }
+                          m.inviteGameType !== 'CHALLENGE';
+                        const shortSignal = (() => {
+                          const raw = String(m.text || '');
+                          const game = raw.match(/🎮\\s*(.*?)\\s*(?:खेल्न अनुरोध पठाइयो|खेल्न अनुरोध|ले खेल)/)?.[1]
+                            || raw.match(/(?:क्यारम|Carrom|लुडो|Ludo|कौडी|बाघचाल)/i)?.[0]
+                            || 'खेल';
+                          const labels: Record<string, string> = {
+                            CHALLENGE: isMe ? 'निमन्त्रणा पठाइयो' : 'खेल निमन्त्रणा',
+                            REJECT: isMe ? 'अनुरोध अस्वीकार' : 'तपाईंको अनुरोध अस्वीकार',
+                            TIMEOUT: 'समय सकियो',
+                            PLAYED: 'खेल सुरु',
+                            PAUSE: 'खेल रोकियो',
+                            DISMISS: 'खेल बन्द',
+                            REOPEN: 'खेल फेरि सुरु',
+                            REOPEN_REQ: isMe ? 'फेरि खोल्ने अनुरोध' : 'फेरि खोल्ने निमन्त्रणा',
+                            REOPEN_REJECT: 'फेरि खोल्ने अनुरोध अस्वीकार',
+                            REOPEN_TIMEOUT: 'फेरि खोल्ने समय सकियो',
+                            EXIT_REQ: 'बाहिरिने अनुरोध',
+                            CANCEL_EXIT: 'बाहिरिने अनुरोध रद्द',
+                            INGAME: 'खेलभित्रको सूचना',
+                          };
+                          return { game, label: labels[m.inviteGameType] || raw };
+                        })();
 
                         return (
                           <div
                             key={m.id}
                             className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                           >
+                            <span className={`px-1 mb-0.5 text-[10px] ${isMe ? 'text-amber-300' : 'text-sky-300'}`}>
+                              {isMe ? 'तपाईं · पठाएको' : `${m.senderName || 'साथी'} · आएको`}
+                            </span>
                             <div
-                              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-sm space-y-2 ${
+                              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-sm space-y-1 ${
                                 isMe
                                   ? 'bg-amber-600 text-white rounded-br-sm'
-                                  : 'bg-[#2A2018] border border-white/10 text-[#F5EFE6] rounded-bl-sm'
+                                  : 'bg-[#2A2018] border border-sky-400/25 text-[#F5EFE6] rounded-bl-sm'
                               }`}
                             >
-                              <p className="break-words">{m.text}</p>
+                              {isGameSignal ? (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-base">🎮</span>
+                                  <span className="font-semibold">{shortSignal.game}</span>
+                                  <span className="text-xs opacity-90">· {shortSignal.label}</span>
+                                </div>
+                              ) : (
+                                <p className="break-words">{m.text}</p>
+                              )}
                               {showJoinBtn && (
                                 <button
                                   type="button"
