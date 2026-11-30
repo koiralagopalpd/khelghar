@@ -1,11 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Copy, Globe, Lock, Play, Users, X } from 'lucide-react';
-import { GAMES_CATALOG, GameRoom, GameType, RoomControlMeta, UserProfile } from '../types/game';
+import { FriendRequest, GAMES_CATALOG, GameRoom, GameType, RoomControlMeta, UserProfile } from '../types/game';
 import {
   createGameRoom,
   joinGameRoomByCode,
   leaveGameRoom,
   startGameRoom,
+  getFriendsProfiles,
+  getUserProfile,
+  getServerNowMs,
+  isUserOnline,
+  sendChatMessage,
+  updateGameRoom,
 } from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
@@ -29,6 +35,8 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   currentUser: UserProfile | null;
+  friendRequests: FriendRequest[];
+  onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
   activeRoom: GameRoom | null;
   publicRooms: GameRoom[];
   pausedRooms?: GameRoom[];
@@ -43,6 +51,8 @@ export const GameLobbyModal: React.FC<Props> = ({
   isOpen,
   onClose,
   currentUser,
+  friendRequests,
+  onStartOutgoingChallenge,
   activeRoom,
   publicRooms,
   pausedRooms = [],
@@ -59,6 +69,71 @@ export const GameLobbyModal: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [friends, setFriends] = useState<UserProfile[]>([]);
+  const [inviteBusyUid, setInviteBusyUid] = useState('');
+  const [inviteStatus, setInviteStatus] = useState('');
+
+  useEffect(() => {
+    if (!isOpen || !currentUser) {
+      setFriends([]);
+      return;
+    }
+    let live = true;
+    const refresh = async () => {
+      try {
+        const base = await getFriendsProfiles(friendRequests, currentUser.uid);
+        const fresh = await Promise.all(base.map((f) => getUserProfile(f.uid)));
+        if (live) setFriends(fresh.filter((f): f is UserProfile => !!f));
+      } catch {}
+    };
+    void refresh();
+    const timer = setInterval(refresh, 12_000);
+    return () => { live = false; clearInterval(timer); };
+  }, [isOpen, currentUser, friendRequests]);
+
+  const handleInviteOnlineFriend = async (friend: UserProfile) => {
+    if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || activeRoom.hostUid !== currentUser.uid) return;
+    if (activeRoom.players.length >= activeRoom.maxPlayers) {
+      setInviteStatus('रुममा सबै खेलाडी भरिइसकेका छन्।');
+      return;
+    }
+    setInviteBusyUid(friend.uid);
+    setInviteStatus('');
+    try {
+      const freshFriend = await getUserProfile(friend.uid);
+      if (!freshFriend || !isUserOnline(freshFriend)) {
+        setInviteStatus(`${friend.displayName} अहिले अफलाइन हुनुहुन्छ।`);
+        return;
+      }
+      const expiresAtMs = getServerNowMs() + 45_000;
+      const gameMeta = GAMES_CATALOG.find((g) => g.id === activeRoom.gameType);
+      const nextRoom = await updateGameRoom(activeRoom, {
+        gameState: {
+          ...activeRoom.gameState,
+          _invite: {
+            toUid: freshFriend.uid,
+            toName: freshFriend.displayName,
+            fromUid: currentUser.uid,
+            fromName: currentUser.displayName,
+            expiresAtMs,
+          },
+        },
+      });
+      await sendChatMessage({
+        sender: currentUser,
+        recipientUid: freshFriend.uid,
+        text: `🎮 ${gameMeta?.titleNe || 'गेम'} खेल्न अनुरोध पठाइयो (Room: ${activeRoom.roomCode})`,
+        inviteRoomId: activeRoom.id,
+        inviteGameType: 'CHALLENGE',
+      });
+      onStartOutgoingChallenge(nextRoom, freshFriend);
+      setInviteStatus(`${freshFriend.displayName} लाई निमन्त्रणा पठाइयो।`);
+    } catch (err) {
+      setInviteStatus(err instanceof Error ? err.message : 'अनुरोध पठाउन सकिएन।');
+    } finally {
+      setInviteBusyUid('');
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -212,6 +287,28 @@ export const GameLobbyModal: React.FC<Props> = ({
                 ))}
               </div>
             </div>
+
+            {activeRoom.hostUid === currentUser?.uid && activeRoom.players.length < activeRoom.maxPlayers && (
+              <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/25 space-y-2">
+                <div className="text-xs font-semibold text-emerald-200">अनलाइन साथीलाई खेलमा बोलाउनुहोस्</div>
+                {inviteStatus && <p className="text-[11px] text-amber-200">{inviteStatus}</p>}
+                {friends.filter((f) => isUserOnline(f) && !activeRoom.playerUids.includes(f.uid)).length === 0 ? (
+                  <p className="text-[11px] text-[#A89682]">अहिले कुनै साथी अनलाइन छैन।</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {friends.filter((f) => isUserOnline(f) && !activeRoom.playerUids.includes(f.uid)).map((friend) => (
+                      <div key={friend.uid} className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-2.5 py-2">
+                        <span className="text-xs text-[#F5EFE6] truncate">🟢 {friend.displayName}</span>
+                        <button type="button" disabled={!!inviteBusyUid} onClick={() => handleInviteOnlineFriend(friend)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold shrink-0">
+                          {inviteBusyUid === friend.uid ? 'पठाउँदै...' : 'बोलाउनुहोस्'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-3 pt-2">
               <button
