@@ -601,7 +601,9 @@ function GameShell() {
   useEffect(() => {
     if (!incomingChallenge) return;
     if (nowTick >= incomingChallenge.expiresAtMs) {
+      const expiredRoomId = incomingChallenge.room.id;
       setIncomingChallenge(null);
+      deleteWaitingRoom(expiredRoomId).catch(() => {});
       return;
     }
     const unsub = subscribeRoom(incomingChallenge.room.id, (rm) => {
@@ -804,7 +806,8 @@ function GameShell() {
       if (rm.moveCount >= minMoveCount && phase === 'paused' && reopenHandledRef.current !== waitRoomId) {
         reopenHandledRef.current = waitRoomId;
         setReopenWaitingRoom(null);
-        showToast(`${targetName} ले Replay अनुरोध अस्वीकार गर्नुभयो।`, 'warn');
+        setMyActiveRooms((prev) => prev.map((r) => r.id === rm.id ? rm : r));
+        showToast(`${targetName} ले Replay अनुरोध अस्वीकार गर्नुभयो। खेल Paused सूचीमा सुरक्षित छ।`, 'warn');
       }
     });
     return () => unsub();
@@ -825,22 +828,29 @@ function GameShell() {
         const fresh = (await getRoomById(room.id)) ?? room;
         const ctrl = getRoomControl(fresh);
         if (fresh.status === 'playing' && ctrl?.phase === 'reopen_pending') {
+          const pausedCtrl: RoomControlMeta = {
+            phase: 'paused',
+            pausedByUid: ctrl.pausedByUid || profile.uid,
+            pausedAtMs: ctrl.pausedAtMs || getServerNowMs(),
+          };
           await updateRoomControl({
             room: fresh,
-            control: {
-              phase: 'paused',
-              pausedByUid: ctrl.pausedByUid || profile.uid,
-              pausedAtMs: ctrl.pausedAtMs || getServerNowMs(),
-            },
+            control: pausedCtrl,
             statusOverride: 'playing',
           });
+          const pausedRoom: GameRoom = {
+            ...fresh,
+            moveCount: fresh.moveCount + 1,
+            gameState: { ...(fresh.gameState || {}), _roomControl: pausedCtrl },
+          };
+          setMyActiveRooms((prev) => [pausedRoom, ...prev.filter((r) => r.id !== pausedRoom.id)]);
           fresh.players
             .filter((p) => p.uid !== profile.uid)
             .forEach((o) => {
               sendChatMessage({
                 sender: profile,
                 recipientUid: o.uid,
-                text: `⌛ ${profile.displayName} को Replay अनुरोधमा ४५ सेकेन्डमा जवाफ आएन।`,
+                text: `⌛ Replay अनुरोधमा ४५ सेकेन्डसम्म जवाफ नआएकाले अनुरोध समाप्त भयो। खेल Paused सूचीमा सुरक्षित छ।`,
                 inviteRoomId: fresh.id,
                 inviteGameType: 'REOPEN_TIMEOUT',
               }).catch(() => {});
@@ -869,15 +879,33 @@ function GameShell() {
         const fresh = (await getRoomById(incomingReopenRoom.id)) ?? incomingReopenRoom;
         const freshCtrl = getRoomControl(fresh);
         if (fresh.status === 'playing' && freshCtrl?.phase === 'reopen_pending') {
+          const pausedCtrl: RoomControlMeta = {
+            phase: 'paused',
+            pausedByUid: freshCtrl.pausedByUid || profile.uid,
+            pausedAtMs: freshCtrl.pausedAtMs || getServerNowMs(),
+          };
           await updateRoomControl({
             room: fresh,
-            control: {
-              phase: 'paused',
-              pausedByUid: freshCtrl.pausedByUid || profile.uid,
-              pausedAtMs: freshCtrl.pausedAtMs || getServerNowMs(),
-            },
+            control: pausedCtrl,
             statusOverride: 'playing',
           });
+          const pausedRoom: GameRoom = {
+            ...fresh,
+            moveCount: fresh.moveCount + 1,
+            gameState: { ...(fresh.gameState || {}), _roomControl: pausedCtrl },
+          };
+          setMyActiveRooms((prev) => [pausedRoom, ...prev.filter((r) => r.id !== pausedRoom.id)]);
+          fresh.players
+            .filter((p) => p.uid !== profile.uid)
+            .forEach((o) => {
+              sendChatMessage({
+                sender: profile,
+                recipientUid: o.uid,
+                text: `⌛ Replay अनुरोधमा जवाफ नआएकाले अनुरोध समाप्त भयो। खेल Paused सूचीमा सुरक्षित छ।`,
+                inviteRoomId: fresh.id,
+                inviteGameType: 'REOPEN_TIMEOUT',
+              }).catch(() => {});
+            });
         }
       } catch {
         // Ignore
