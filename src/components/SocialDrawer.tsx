@@ -5,7 +5,6 @@ import {
   MessageSquare,
   Search,
   Send,
-  Trophy,
   UserPlus,
   Users,
   X,
