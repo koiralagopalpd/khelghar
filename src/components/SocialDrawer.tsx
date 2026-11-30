@@ -54,6 +54,7 @@ interface Props {
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
+  onOpenMultiplayer: () => void;
 }
 
 export const SocialDrawer: React.FC<Props> = ({
@@ -66,6 +67,7 @@ export const SocialDrawer: React.FC<Props> = ({
   onRequireLogin,
   onEnterRoom,
   onStartOutgoingChallenge,
+  onOpenMultiplayer,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
     try {
@@ -312,20 +314,20 @@ export const SocialDrawer: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex justify-end">
-      <div className="w-full max-w-md h-[100dvh] min-h-0 overflow-hidden bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
+    <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-black/60 flex justify-end">
+      <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+        <div className="w-full min-w-0 shrink-0 px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-semibold text-amber-100 leading-tight">खेलघर</h2>
-            <p className="text-[11px] text-[#A89682] truncate">
-              {tab === 'chat' && activeFriend ? `${activeFriend.displayName} सँग च्याट` : 'साथीहरू · च्याट · स्कोर बोर्ड'}
+            <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">च्याट रुम</h2>
+            <p className="text-[10px] text-[#A89682] truncate">
+              {activeFriend ? activeFriend.displayName : 'साथीहरूसँग कुराकानी'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-[#A89682] cursor-pointer"
+            className="p-2.5 -mr-1 rounded-lg hover:bg-white/10 text-[#F5EFE6] cursor-pointer shrink-0 z-10"
           >
             <X className="w-5 h-5" />
           </button>
@@ -360,20 +362,18 @@ export const SocialDrawer: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('leaderboard')}
-            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              tab === 'leaderboard' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-            }`}
+            onClick={() => { onClose(); onOpenMultiplayer(); }}
+            className="flex-1 min-w-0 py-2 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30"
           >
-            <Trophy className="w-3.5 h-3.5" />
-            <span>लिडरबोर्ड</span>
+            <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+            <span>मल्टिप्लेयर रुम</span>
           </button>
         </div>
 
         {/* Body */}
         <div className={tab === 'chat'
-          ? 'flex-1 min-h-0 overflow-hidden p-3 flex flex-col'
-          : 'flex-1 min-h-0 overflow-y-auto p-4 space-y-4'}>
+          ? 'flex-1 min-w-0 min-h-0 w-full overflow-hidden p-2.5 flex flex-col'
+          : 'flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto p-3 space-y-4'}>
           {!currentUser && tab !== 'leaderboard' ? (
             <div className="p-5 rounded-2xl bg-black/30 border border-white/10 text-center space-y-3">
               <p className="text-sm text-[#CBBBA6]">
@@ -582,7 +582,7 @@ export const SocialDrawer: React.FC<Props> = ({
               </div>
             </>
           ) : tab === 'chat' ? (
-            <div className="flex flex-col flex-1 min-h-0 h-full">
+            <div className="flex flex-col flex-1 min-w-0 min-h-0 w-full h-full overflow-hidden">
               {friends.length === 0 ? (
                 <div className="p-4 rounded-xl bg-black/25 border border-white/10 text-xs text-[#A89682]">
                   च्याट र खेल चुनौतीका लागि पहिले कम्तिमा एकजना साथी बनाउनुहोस्।
@@ -590,7 +590,7 @@ export const SocialDrawer: React.FC<Props> = ({
               ) : (
                 <>
                   {/* Friend Selector */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-2 border-b border-white/10">
+                  <div className="flex w-full min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-2 mb-2 border-b border-white/10">
                     {friends.map((fr) => {
                       const online = isUserOnline(fr, nowTick);
                       return (
@@ -666,7 +666,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   )}
 
                   {/* Messages Feed */}
-                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-2.5 pr-1">
+                  <div className="flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain space-y-2.5 pr-1">
                     {messages.length === 0 ? (
                       <div className="text-center text-xs text-[#8C7A68] py-8">
                         नमस्ते भन्नुहोस् वा सिधै खेल चुनौती पठाउनुहोस्!
@@ -750,14 +750,14 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
 
                   {/* Message Input */}
-                  <form onSubmit={handleSendChat} className="mt-3 pt-3 border-t border-white/10 flex gap-2">
+                  <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2">
                     <input
                       type="text"
                       maxLength={500}
                       value={chatText}
                       onChange={(e) => setChatText(e.target.value)}
                       placeholder="सन्देश लेख्नुहोस्..."
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                      className="flex-1 min-w-0 w-0 px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
                     />
                     <button
                       type="submit"
