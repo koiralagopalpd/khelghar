@@ -71,7 +71,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.tab');
-      return saved === 'chat' || saved === 'leaderboard' ? saved : 'friends';
+      return saved === 'chat' ? 'chat' : 'friends';
     } catch { return 'friends'; }
   });
   const [searchQuery, setSearchQuery] = useState('');
