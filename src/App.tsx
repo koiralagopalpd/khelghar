@@ -2307,6 +2307,7 @@ function GameShell() {
             gameType: room.gameType,
             targetUser,
             expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
+            keepRoomOnTimeout: true,
           });
         }}
         activeRoom={activeRoom}
