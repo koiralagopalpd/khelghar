@@ -37,6 +37,7 @@ interface Props {
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
+  hasPendingInvite?: boolean;
   activeRoom: GameRoom | null;
   publicRooms: GameRoom[];
   pausedRooms?: GameRoom[];
@@ -53,6 +54,7 @@ export const GameLobbyModal: React.FC<Props> = ({
   currentUser,
   friendRequests,
   onStartOutgoingChallenge,
+  hasPendingInvite = false,
   activeRoom,
   publicRooms,
   pausedRooms = [],
@@ -292,6 +294,7 @@ export const GameLobbyModal: React.FC<Props> = ({
             {activeRoom.hostUid === currentUser?.uid && activeRoom.players.length < activeRoom.maxPlayers && (
               <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/25 space-y-2">
                 <div className="text-xs font-semibold text-emerald-200">अनलाइन साथीलाई खेलमा बोलाउनुहोस्</div>
+                {hasPendingInvite && <p className="text-[11px] text-amber-200">एउटा निमन्त्रणा जवाफको प्रतीक्षामा छ…</p>}
                 {inviteStatus && <p className="text-[11px] text-amber-200">{inviteStatus}</p>}
                 {friends.filter((f) => isUserOnline(f) && !activeRoom.playerUids.includes(f.uid)).length === 0 ? (
                   <p className="text-[11px] text-[#A89682]">अहिले कुनै साथी अनलाइन छैन।</p>
@@ -300,7 +303,7 @@ export const GameLobbyModal: React.FC<Props> = ({
                     {friends.filter((f) => isUserOnline(f) && !activeRoom.playerUids.includes(f.uid)).map((friend) => (
                       <div key={friend.uid} className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-2.5 py-2">
                         <span className="text-xs text-[#F5EFE6] truncate">🟢 {friend.displayName}</span>
-                        <button type="button" disabled={!!inviteBusyUid} onClick={() => handleInviteOnlineFriend(friend)}
+                        <button type="button" disabled={!!inviteBusyUid || hasPendingInvite} onClick={() => handleInviteOnlineFriend(friend)}
                           className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold shrink-0">
                           {inviteBusyUid === friend.uid ? 'पठाउँदै...' : 'बोलाउनुहोस्'}
                         </button>
