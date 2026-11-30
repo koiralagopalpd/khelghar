@@ -678,8 +678,12 @@ export const SocialDrawer: React.FC<Props> = ({
                           m.inviteGameType !== 'CHALLENGE';
                         const shortSignal = (() => {
                           const raw = String(m.text || '');
-                          const game = raw.match(/🎮\\s*(.*?)\\s*(?:खेल्न अनुरोध पठाइयो|खेल्न अनुरोध|ले खेल)/)?.[1]
-                            || raw.match(/(?:क्यारम|Carrom|लुडो|Ludo|कौडी|बाघचाल)/i)?.[0]
+                          const relatedChallenge = m.inviteRoomId
+                            ? messages.find((x) => x.inviteRoomId === m.inviteRoomId && x.inviteGameType === 'CHALLENGE')
+                            : undefined;
+                          const sourceText = relatedChallenge?.text || raw;
+                          const game = sourceText.match(/🎮\\s*(.*?)\\s*(?:खेल्न अनुरोध पठाइयो|खेल्न अनुरोध|ले खेल)/)?.[1]
+                            || sourceText.match(/(?:क्यारम|Carrom|लुडो|Ludo|कौडी|बाघचाल)/i)?.[0]
                             || 'खेल';
                           const labels: Record<string, string> = {
                             CHALLENGE: isMe ? 'निमन्त्रणा पठाइयो' : 'खेल निमन्त्रणा',
