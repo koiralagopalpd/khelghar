@@ -54,7 +54,6 @@ interface Props {
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
-  onOpenMultiplayer: () => void;
 }
 
 export const SocialDrawer: React.FC<Props> = ({
@@ -67,7 +66,6 @@ export const SocialDrawer: React.FC<Props> = ({
   onRequireLogin,
   onEnterRoom,
   onStartOutgoingChallenge,
-  onOpenMultiplayer,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
     try {
@@ -360,14 +358,7 @@ export const SocialDrawer: React.FC<Props> = ({
             <MessageSquare className="w-3.5 h-3.5" />
             <span>च्याट</span>
           </button>
-          <button
-            type="button"
-            onClick={() => { onClose(); onOpenMultiplayer(); }}
-            className="flex-1 min-w-0 py-2 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30"
-          >
-            <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
-            <span>मल्टिप्लेयर रुम</span>
-          </button>
+
         </div>
 
         {/* Body */}
