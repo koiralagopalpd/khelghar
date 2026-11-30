@@ -125,11 +125,18 @@ function GameShell() {
   const [authRefreshTick, setAuthRefreshTick] = useState(0);
 
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showSocialDrawer, setShowSocialDrawer] = useState(false);
+  const [showSocialDrawer, setShowSocialDrawer] = useState(() => {
+    try { return localStorage.getItem('khelghar.social.open') === '1'; } catch { return false; }
+  });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
   const [muted, setMuted] = useState(() => soundFX.isMuted());
 
-  const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(null);
+  const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(() => {
+    try {
+      const raw = localStorage.getItem('khelghar.outgoingChallenge');
+      return raw ? JSON.parse(raw) as OutgoingChallenge : null;
+    } catch { return null; }
+  });
   const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallenge | null>(null);
   const [showExitChoiceModal, setShowExitChoiceModal] = useState(false);
   const [reopenWaitingRoom, setReopenWaitingRoom] = useState<ReopenWaiting | null>(null);
@@ -154,6 +161,40 @@ function GameShell() {
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'success' = 'info') => {
     setToastBanner({ text, tone });
   }, []);
+
+  useEffect(() => {
+    try {
+      if (showSocialDrawer) localStorage.setItem('khelghar.social.open', '1');
+      else localStorage.removeItem('khelghar.social.open');
+    } catch {}
+  }, [showSocialDrawer]);
+
+  useEffect(() => {
+    try {
+      if (outgoingChallenge) localStorage.setItem('khelghar.outgoingChallenge', JSON.stringify(outgoingChallenge));
+      else localStorage.removeItem('khelghar.outgoingChallenge');
+    } catch {}
+  }, [outgoingChallenge]);
+
+  // Reconcile a challenge restored after refresh with the authoritative room.
+  useEffect(() => {
+    if (!profile || !outgoingChallenge) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const room = await getRoomById(outgoingChallenge.roomId);
+        const invite = getRoomInvite(room);
+        if (!room || room.hostUid !== profile.uid || room.status !== 'waiting' || !invite || invite.toUid !== outgoingChallenge.targetUser.uid || (invite.expiresAtMs && invite.expiresAtMs <= getServerNowMs())) {
+          if (!cancelled) setOutgoingChallenge(null);
+          return;
+        }
+        if (!cancelled) setOutgoingChallenge((current) => current?.roomId === room.id ? { ...current, expiresAtMs: invite.expiresAtMs || current.expiresAtMs } : current);
+      } catch {
+        // Keep the persisted challenge during a temporary network failure.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [profile?.uid, outgoingChallenge?.roomId]);
 
   useEffect(() => {
     if (!toastBanner) return;
@@ -404,7 +445,8 @@ function GameShell() {
         const prevSeenAt = lastSeenThreadAtRef.current[th.id] || 0;
         lastSeenThreadAtRef.current[th.id] = Math.max(prevSeenAt, lastAt);
 
-        if (th.lastSenderUid === myUid) continue;
+        // Inspect every updated thread: its latest message may be mine while
+        // an unseen incoming game challenge is still present in the thread.
         if (isInitialSnapshot) {
           if (!lastAt || serverNow - lastAt > 90_000) continue;
         } else if (lastAt && lastAt <= prevSeenAt) {
@@ -603,7 +645,8 @@ function GameShell() {
     if (nowTick >= incomingChallenge.expiresAtMs) {
       const expiredRoomId = incomingChallenge.room.id;
       setIncomingChallenge(null);
-      deleteWaitingRoom(expiredRoomId).catch(() => {});
+      // Player B only dismisses the local popup. Player A owns expiry and
+      // deletes the shared waiting room, preventing B from deleting A's room.
       return;
     }
     const unsub = subscribeRoom(incomingChallenge.room.id, (rm) => {
