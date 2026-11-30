@@ -1459,13 +1459,17 @@ function GameShell() {
     if (!incomingChallenge || !profile) return;
     const { room, fromUid } = incomingChallenge;
     setIncomingChallenge(null);
+    // Reject is terminal: remove the shared waiting room so neither player
+    // can see it in Pending Games or receive the same challenge again.
     await sendChatMessage({
       sender: profile,
       recipientUid: fromUid,
-      text: `⛔ ${profile.displayName} अहिले व्यस्त हुनुहुन्छ (खेल अस्वीकार)।`,
+      text: `⛔ ${profile.displayName} ले खेल अनुरोध अस्वीकार गर्नुभयो। Pending Request हटाइयो।`,
       inviteRoomId: room.id,
       inviteGameType: 'REJECT',
     }).catch(() => {});
+    await deleteWaitingRoom(room.id).catch(() => {});
+    setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
   };
 
   const handleSendInGameChat = useCallback(
