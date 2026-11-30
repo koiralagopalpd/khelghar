@@ -94,7 +94,7 @@ export const GameLobbyModal: React.FC<Props> = ({
   }, [isOpen, currentUser, friendRequests]);
 
   const handleInviteOnlineFriend = async (friend: UserProfile) => {
-    if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || activeRoom.hostUid !== currentUser.uid) return;
+    if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || !activeRoom.playerUids.includes(currentUser.uid)) return;
     if (activeRoom.players.length >= activeRoom.maxPlayers) {
       setInviteStatus('रुममा सबै खेलाडी भरिइसकेका छन्।');
       return;
@@ -291,7 +291,7 @@ export const GameLobbyModal: React.FC<Props> = ({
               </div>
             </div>
 
-            {activeRoom.hostUid === currentUser?.uid && activeRoom.players.length < activeRoom.maxPlayers && (
+            {activeRoom.playerUids.includes(currentUser?.uid || '') && activeRoom.players.length < activeRoom.maxPlayers && (
               <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/25 space-y-2">
                 <div className="text-xs font-semibold text-emerald-200">अनलाइन साथीलाई खेलमा बोलाउनुहोस्</div>
                 {hasPendingInvite && <p className="text-[11px] text-amber-200">एउटा निमन्त्रणा जवाफको प्रतीक्षामा छ…</p>}
