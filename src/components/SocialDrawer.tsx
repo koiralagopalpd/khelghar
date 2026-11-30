@@ -151,6 +151,19 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => clearInterval(poll);
   }, [friendRequests, currentUser, isOpen]);
 
+  // Android/browser Back from an individual chat returns to the friends list.
+  useEffect(() => {
+    const handleSocialBack = () => {
+      if (tab === 'chat') {
+        setTab('friends');
+        setShowInvitePicker(false);
+        setInviteError('');
+      }
+    };
+    window.addEventListener('khelghar-social-back', handleSocialBack);
+    return () => window.removeEventListener('khelghar-social-back', handleSocialBack);
+  }, [tab]);
+
   // Subscribe to 1-on-1 chat messages
   useEffect(() => {
     if (!currentUser || !activeFriend || tab !== 'chat') return;
@@ -519,7 +532,22 @@ export const SocialDrawer: React.FC<Props> = ({
                     return (
                       <div
                         key={fr.uid}
-                        className="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          setActiveFriend(fr);
+                          setInviteError('');
+                          setTab('chat');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setActiveFriend(fr);
+                            setInviteError('');
+                            setTab('chat');
+                          }
+                        }}
+                        className="w-full text-left p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3 cursor-pointer hover:bg-white/10 active:bg-white/15 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500/60"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="relative shrink-0">
@@ -538,17 +566,9 @@ export const SocialDrawer: React.FC<Props> = ({
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActiveFriend(fr);
-                                  setInviteError('');
-                                  setTab('chat');
-                                }}
-                                className="text-sm font-medium text-[#F5EFE6] truncate text-left hover:text-amber-200 cursor-pointer"
-                              >
+                              <span className="text-sm font-medium text-[#F5EFE6] truncate">
                                 {fr.displayName}
-                              </button>
+                              </span>
                               <span
                                 className={`text-[10px] font-medium shrink-0 ${
                                   online ? 'text-emerald-300' : 'text-[#8C7A68]'
