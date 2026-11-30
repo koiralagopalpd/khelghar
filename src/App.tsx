@@ -1644,15 +1644,6 @@ function GameShell() {
 
           <button
             type="button"
-            onClick={() => handleOpenOnlineForGame(false)}
-            className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-medium text-emerald-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Globe className="w-4 h-4" />
-            <span className="hidden sm:inline">मल्टिप्लेयर रुम</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setShowAuthModal(true)}
             className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -1751,15 +1742,6 @@ function GameShell() {
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => handleOpenOnlineForGame(false)}
-                    className="px-5 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold flex items-center gap-2 shadow-lg cursor-pointer whitespace-nowrap"
-                  >
-                    <Gamepad2 className="w-4 h-4" />
-                    <span>मल्टिप्लेयर रुम खोल्नुहोस्</span>
-                  </button>
-
                   {!profile && (
                     <button
                       type="button"
@@ -1908,109 +1890,12 @@ function GameShell() {
                         <Bot className="w-3.5 h-3.5 shrink-0" />
                         <span>AI सँग खेल्नुहोस्</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenOnlineForGame(true)}
-                        className={`py-2.5 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                          hasUnresolvedRoom ? 'opacity-55' : ''
-                        }`}
-                      >
-                        <Globe className="w-3.5 h-3.5 shrink-0" />
-                        <span>अनलाइन मल्टिप्लेयर</span>
-                      </button>
                     </div>
                   </div>
                 </article>
               ))}
             </div>
 
-            {/* Compact Public Waiting Rooms & Leaderboard Strip */}
-            {profile && (publicRooms.length > 0 || leaderboard.length > 0) && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-                <div className="bg-[#1C1510] border border-white/10 rounded-2xl p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-lg font-semibold text-amber-100">
-                      खुला मल्टिप्लेयर रुमहरू
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setShowLobbyModal(true)}
-                      className="text-xs text-amber-300 hover:underline cursor-pointer"
-                    >
-                      सबै हेर्नुहोस्
-                    </button>
-                  </div>
-                  {publicRooms.length === 0 ? (
-                    <p className="text-xs text-[#8C7A68]">
-                      अहिले कुनै खुला रुम छैन — आफै रुम बनाएर साथी बोलाउनुहोस्!
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {publicRooms.slice(0, 4).map((rm) => {
-                        const meta = GAMES_CATALOG.find((g) => g.id === rm.gameType);
-                        return (
-                          <div
-                            key={rm.id}
-                            className="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium text-[#F5EFE6] truncate">
-                                {meta?.titleNe} · {rm.hostName}
-                              </div>
-                              <div className="text-xs font-mono text-[#A89682]">
-                                {rm.roomCode} · {rm.players.length}/{rm.maxPlayers} खेलाडी
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setShowLobbyModal(true)}
-                              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              जोडिनुहोस्
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-[#1C1510] border border-white/10 rounded-2xl p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-lg font-semibold text-amber-100 flex items-center gap-2">
-                      <Trophy className="w-4 h-4 text-amber-400" />
-                      <span>शीर्ष खेलाडीहरू</span>
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setShowSocialDrawer(true)}
-                      className="text-xs text-amber-300 hover:underline cursor-pointer"
-                    >
-                      पूरा सूची
-                    </button>
-                  </div>
-                  <div className="space-y-2">
-                    {leaderboard.slice(0, 4).map((pl, idx) => (
-                      <div
-                        key={pl.uid}
-                        className="p-2.5 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between text-sm"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-mono-tabular text-xs text-amber-300 w-5">
-                            #{idx + 1}
-                          </span>
-                          <span className="truncate text-[#F5EFE6]">{pl.displayName}</span>
-                          <span className="text-xs font-mono text-[#8C7A68]">@{pl.username}</span>
-                        </div>
-                        <span className="font-mono-tabular font-semibold text-amber-300">
-                          {pl.totalScore}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
           </section>
         </main>
       )}
@@ -2299,6 +2184,7 @@ function GameShell() {
           setShowAuthModal(true);
         }}
         onEnterRoom={handleEnterRoom}
+        onOpenMultiplayer={() => setShowLobbyModal(true)}
         onStartOutgoingChallenge={(room, targetUser) => {
           outgoingHandledRef.current = null;
           setOutgoingChallenge({
