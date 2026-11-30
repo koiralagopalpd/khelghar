@@ -2259,7 +2259,6 @@ function GameShell() {
       <SocialDrawer
         isOpen={showSocialDrawer}
         onClose={() => setShowSocialDrawer(false)}
-        onOpenMultiplayer={() => setShowLobbyModal(true)}
         currentUser={profile}
         friendRequests={friendRequests}
         leaderboard={leaderboard}
@@ -2284,6 +2283,16 @@ function GameShell() {
         isOpen={showLobbyModal}
         onClose={() => setShowLobbyModal(false)}
         currentUser={profile}
+        friendRequests={friendRequests}
+        onStartOutgoingChallenge={(room, targetUser) => {
+          outgoingHandledRef.current = null;
+          setOutgoingChallenge({
+            roomId: room.id,
+            gameType: room.gameType,
+            targetUser,
+            expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
+          });
+        }}
         activeRoom={activeRoom}
         publicRooms={publicRooms}
         pausedRooms={unresolvedOnlineRooms}
