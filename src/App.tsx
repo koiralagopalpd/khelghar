@@ -198,7 +198,7 @@ function GameShell() {
       try {
         const room = await getRoomById(outgoingChallenge.roomId);
         const invite = getRoomInvite(room);
-        if (!room || room.hostUid !== profile.uid || room.status !== 'waiting' || !invite || invite.toUid !== outgoingChallenge.targetUser.uid) {
+        if (!room || room.hostUid !== profile.uid || room.status !== 'waiting' || !invite || (invite as any).cancelled || invite.toUid !== outgoingChallenge.targetUser.uid) {
           if (!cancelled) setOutgoingChallenge(null);
           return;
         }
@@ -491,7 +491,8 @@ function GameShell() {
                 outgoingHandledRef.current = curOut.roomId;
                 if (curOut.keepRoomOnTimeout) {
                   const room = await getRoomById(curOut.roomId);
-                  if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+                  const invite = getRoomInvite(room);
+                  if (room && invite) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...invite, cancelled: true, response: 'rejected' } } }).catch(() => {});
                 } else {
                   deleteWaitingRoom(curOut.roomId);
                 }
@@ -507,7 +508,8 @@ function GameShell() {
             const rm = await getRoomById(m.inviteRoomId);
             if (!rm || rm.status !== 'waiting' || rm.playerUids.includes(myUid)) continue;
             const inv = getRoomInvite(rm);
-            const serverRemaining = inv?.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
+            if (!inv || (inv as any).cancelled || inv.toUid !== myUid) continue;
+            const serverRemaining = inv.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
             const localRemaining =
               serverRemaining > 0 && serverRemaining <= 50_000 ? serverRemaining : 45_000;
             soundFX.playPlace();
@@ -650,7 +652,8 @@ function GameShell() {
     void (async () => {
       if (outgoingChallenge.keepRoomOnTimeout) {
         const room = await getRoomById(roomId);
-        if (room) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+        const invite = getRoomInvite(room);
+        if (room && invite) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...invite, cancelled: true, response: 'timeout' } } }).catch(() => {});
       } else {
         deleteWaitingRoom(roomId);
       }
@@ -1537,8 +1540,9 @@ function GameShell() {
       inviteRoomId: room.id,
       inviteGameType: 'REJECT',
     }).catch(() => {});
-    if ((getRoomInvite(room) as any)?.preserveRoom) {
-      await updateGameRoom(room, { gameState: { ...room.gameState, _invite: null } }).catch(() => {});
+    const inviteMeta = getRoomInvite(room);
+    if ((inviteMeta as any)?.preserveRoom) {
+      await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...inviteMeta, cancelled: true, response: 'rejected' } } }).catch(() => {});
     } else {
       await deleteWaitingRoom(room.id).catch(() => {});
       setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
