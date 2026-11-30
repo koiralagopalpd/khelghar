@@ -2325,6 +2325,7 @@ function GameShell() {
             keepRoomOnTimeout: true,
           });
         }}
+        hasPendingInvite={Boolean(outgoingChallenge && outgoingChallenge.roomId === activeRoom?.id)}
         activeRoom={activeRoom}
         publicRooms={publicRooms}
         pausedRooms={unresolvedOnlineRooms}
