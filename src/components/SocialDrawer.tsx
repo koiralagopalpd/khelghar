@@ -245,6 +245,7 @@ export const SocialDrawer: React.FC<Props> = ({
       setShowInvitePicker(false);
       const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
       const baseState = buildInitialGameState(gameType);
+      const inviteExpiresAtMs = Date.now() + 45_000;
       const room = await createGameRoom({
         host: currentUser,
         gameType,
@@ -257,10 +258,19 @@ export const SocialDrawer: React.FC<Props> = ({
             toName: activeFriend.displayName,
             fromUid: currentUser.uid,
             fromName: currentUser.displayName,
-            expiresAtMs: Date.now() + 45_000,
+            expiresAtMs: inviteExpiresAtMs,
           },
         },
       });
+
+      try {
+        localStorage.setItem('khelghar.outgoingChallenge', JSON.stringify({
+          roomId: room.id,
+          gameType,
+          targetUser: freshFriend,
+          expiresAtMs: inviteExpiresAtMs,
+        }));
+      } catch {}
 
       await sendChatMessage({
         sender: currentUser,
@@ -273,6 +283,7 @@ export const SocialDrawer: React.FC<Props> = ({
       onStartOutgoingChallenge(room, freshFriend);
       onClose();
     } catch (err) {
+      try { localStorage.removeItem('khelghar.outgoingChallenge'); } catch {}
       setInviteError(err instanceof Error ? err.message : 'अनुरोध पठाउन सकिएन।');
     } finally {
       setInviting(false);
