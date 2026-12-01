@@ -20,6 +20,8 @@ import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
 
 
+const GROUP_GAMES_CATALOG = GAMES_CATALOG.filter((game) => game.playerCounts.some((count) => count > 2));
+
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
     return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
@@ -71,10 +73,20 @@ export const GameLobbyModal: React.FC<Props> = ({
   onReopenRoom,
   onDismissRoom,
 }) => {
-  const [selectedGame, setSelectedGame] = useState<GameType>(initialGameType || 'pasa_ludo');
+  const [selectedGame, setSelectedGame] = useState<GameType>(() => {
+    const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
+    return requested?.playerCounts.some((count) => count > 2)
+      ? (initialGameType as GameType)
+      : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo');
+  });
 
   useEffect(() => {
-    if (isOpen && initialGameType) setSelectedGame(initialGameType);
+    if (isOpen && initialGameType) {
+      const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
+      setSelectedGame(requested?.playerCounts.some((count) => count > 2)
+        ? initialGameType
+        : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo'));
+    }
   }, [isOpen, initialGameType]);
   const [maxPlayers, setMaxPlayers] = useState(2);
   const [isPublic, setIsPublic] = useState(true);
@@ -152,7 +164,7 @@ export const GameLobbyModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   const selectedGameMeta = GAMES_CATALOG.find((game) => game.id === selectedGame);
-  const supportedPlayerCounts = selectedGameMeta?.playerCounts ?? [2];
+  const supportedPlayerCounts = (selectedGameMeta?.playerCounts ?? []).filter((count) => count > 2);
 
   const handleCreate = async () => {
     if (!currentUser) {
@@ -337,14 +349,14 @@ export const GameLobbyModal: React.FC<Props> = ({
               {activeRoom.hostUid === currentUser?.uid ? (
                 <button
                   type="button"
-                  disabled={activeRoom.players.length < 2 || loading}
+                  disabled={activeRoom.players.length < activeRoom.maxPlayers || loading}
                   onClick={handleStartMatch}
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
                   <span>
-                    {activeRoom.players.length < 2
-                      ? 'साथी जोडिने प्रतीक्षामा...'
+                    {activeRoom.players.length < activeRoom.maxPlayers
+                      ? `खाली सिट बाँकी: ${activeRoom.maxPlayers - activeRoom.players.length}`
                       : 'खेल सुरु गर्नुहोस्'}
                   </span>
                 </button>
@@ -439,13 +451,13 @@ export const GameLobbyModal: React.FC<Props> = ({
               <h3 className="text-sm font-semibold text-amber-200">नयाँ रुम बनाउनुहोस्</h3>
 
               <div className="grid grid-cols-2 gap-2">
-                {GAMES_CATALOG.map((g) => (
+                {GROUP_GAMES_CATALOG.map((g) => (
                   <button
                     key={g.id}
                     type="button"
                     onClick={() => {
                       setSelectedGame(g.id);
-                      setMaxPlayers(g.playerCounts[0] ?? 2);
+                      setMaxPlayers(g.playerCounts.find((count) => count > 2) ?? 3);
                     }}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                       selectedGame === g.id
