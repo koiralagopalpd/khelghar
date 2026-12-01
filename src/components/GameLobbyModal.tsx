@@ -37,6 +37,7 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number): R
 }
 
 interface Props {
+  initialGameType?: GameType | null;
   isOpen: boolean;
   onClose: () => void;
   currentUser: UserProfile | null;
@@ -54,6 +55,7 @@ interface Props {
 }
 
 export const GameLobbyModal: React.FC<Props> = ({
+  initialGameType = null,
   isOpen,
   onClose,
   currentUser,
@@ -69,7 +71,11 @@ export const GameLobbyModal: React.FC<Props> = ({
   onReopenRoom,
   onDismissRoom,
 }) => {
-  const [selectedGame, setSelectedGame] = useState<GameType>('pasa_ludo');
+  const [selectedGame, setSelectedGame] = useState<GameType>(initialGameType || 'pasa_ludo');
+
+  useEffect(() => {
+    if (isOpen && initialGameType) setSelectedGame(initialGameType);
+  }, [isOpen, initialGameType]);
   const [maxPlayers, setMaxPlayers] = useState(2);
   const [isPublic, setIsPublic] = useState(true);
   const [joinCode, setJoinCode] = useState('');
