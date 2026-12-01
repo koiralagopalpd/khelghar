@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRightLeft, Lightbulb, RotateCcw, Shuffle, Trophy, Undo2, Users } from 'lucide-react';
+import { ArrowLeft, Lightbulb, RotateCcw, Shuffle, Trophy, Undo2 } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { getServerNowMs, recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
-import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
+import { InGameChatTrigger } from '../InGameChatCorner';
 
 type Tile = { id: string; x: number; y: number; z: number; face: string; label: string; removed: boolean };
 type HistoryItem = { removedIds: string[]; seat: number; delta: number; byUid: string };
@@ -176,7 +176,7 @@ export const TayalChalGame: React.FC<Props> = ({
     const now = mode === 'online' ? getServerNowMs() : Date.now();
     const finalState: TayalChalState = {
       ...next, lastAction: action,
-      lastActionByUid: currentUser?.uid || (next.turnSeat === 0 ? 'human' : 'ai'),
+      lastActionByUid: mode === 'ai' && next.turnSeat === 1 ? 'ai' : (currentUser?.uid || 'human'),
       lastActionAtMs: now,
       finished: winnerSeat !== null,
       winnerSeat,
@@ -221,7 +221,8 @@ export const TayalChalGame: React.FC<Props> = ({
           gameState: { ...next, lastAction: 'turn_pass', lastActionByUid: currentUser.uid, lastActionAtMs: now } as unknown as Record<string, unknown>,
         });
       } catch {
-        // Another device may already have advanced the expired turn.
+        // Retry on the next timer tick if the server did not advance this turn.
+        passLock.current = 0;
       }
     }
   };
@@ -440,8 +441,7 @@ export const TayalChalGame: React.FC<Props> = ({
           </div>
         </div>
       )}
-      {chatBubbles && <InGameSpeechBubble bubbles={chatBubbles} />}
-      {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+      {onSendInGameChat && <div className="fixed bottom-4 right-4 z-40"><InGameChatTrigger onSend={onSendInGameChat} /></div>}
     </div>
   );
 };
