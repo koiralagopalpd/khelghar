@@ -83,9 +83,12 @@ export const GameLobbyModal: React.FC<Props> = ({
   useEffect(() => {
     if (isOpen && initialGameType) {
       const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
-      setSelectedGame(requested?.playerCounts.some((count) => count > 2)
+      const nextGame = requested?.playerCounts.some((count) => count > 2)
         ? initialGameType
-        : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo'));
+        : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo');
+      setSelectedGame(nextGame);
+      const nextMeta = GAMES_CATALOG.find((game) => game.id === nextGame);
+      setMaxPlayers(nextMeta?.playerCounts.find((count) => count > 2) ?? 3);
     }
   }, [isOpen, initialGameType]);
   const [maxPlayers, setMaxPlayers] = useState(() => GROUP_GAMES_CATALOG[0]?.playerCounts.find((count) => count > 2) ?? 3);
@@ -471,7 +474,7 @@ export const GameLobbyModal: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {supportedPlayerCounts.length > 1 && (
+                {supportedPlayerCounts.length > 0 && (
                   <div className="flex items-center gap-2 text-xs">
                     <Users className="w-4 h-4 text-[#A89682]" />
                     <span className="text-[#CBBBA6]">खेलाडी:</span>
