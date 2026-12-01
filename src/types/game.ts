@@ -1,4 +1,4 @@
-export type GameType = 'pasa_ludo' | 'kaudi_ludo' | 'bagh_chal' | 'carrom';
+export type GameType = 'pasa_ludo' | 'kaudi_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -151,5 +151,14 @@ export const GAMES_CATALOG: GameMeta[] = [
     playersLabel: '२–४ खेलाडी',
     image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
     accentColor: '#10B981',
+  },
+  {
+    id: 'tayal_chal',
+    titleNe: 'तायलचाल',
+    titleEn: 'तायलचाल',
+    subtitle: 'नेपाली कला र संस्कृतिका टायल मिलाउनुहोस् · १५ सेकेन्डको पालो',
+    playersLabel: '२ खेलाडी',
+    image: '/assets/tayalchal-card.svg',
+    accentColor: '#D4A64A',
   },
 ];
