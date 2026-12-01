@@ -105,6 +105,9 @@ export const SocialDrawer: React.FC<Props> = ({
   useEffect(() => {
     try { localStorage.setItem('khelghar.social.tab', tab); } catch {}
   }, [tab]);
+  useEffect(() => {
+    if (selectedGame) setTab('friends');
+  }, [selectedGame]);
 
   useEffect(() => {
     try {
