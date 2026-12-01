@@ -384,8 +384,8 @@ export const SocialDrawer: React.FC<Props> = ({
                 setTab('ai');
               }
             }}
-            aria-label="AI सँग खेल्नुहोस्"
-            title="AI सँग खेल्नुहोस्"
+            aria-label="Khelghar सँग खेल्नुहोस्"
+            title="Khelghar सँग खेल्नुहोस्"
             className={`flex-1 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center cursor-pointer whitespace-nowrap ${
               tab === 'ai' ? 'bg-violet-600 text-white' : 'bg-violet-600/15 text-violet-200 border border-violet-500/30 hover:bg-violet-600/25'
             }`}
@@ -395,8 +395,8 @@ export const SocialDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenMultiplayer}
-            aria-label="Multiplayer Room"
-            title="Multiplayer Room"
+            aria-label="Group Chat Room"
+            title="Group Chat Room"
             className="flex-1 min-w-0 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-600/30"
           >
             <Gamepad2 className="w-5 h-5 shrink-0" />
@@ -623,8 +623,8 @@ export const SocialDrawer: React.FC<Props> = ({
           ) : tab === 'ai' ? (
             <div className="space-y-3">
               <div className="text-center">
-                <h3 className="text-sm font-semibold text-violet-200">AI सँग खेल्नुहोस्</h3>
-                <p className="text-xs text-[#A89682] mt-1">खेल छान्नुहोस् र AI विरुद्ध सुरु गर्नुहोस्।</p>
+                <h3 className="text-sm font-semibold text-violet-200">Khelghar सँग खेल्नुहोस्</h3>
+                <p className="text-xs text-[#A89682] mt-1">खेल छान्नुहोस् र Khelghar विरुद्ध सुरु गर्नुहोस्।</p>
               </div>
               {selectedGame ? (
                 <button type="button" disabled={hasUnresolvedRoom} onClick={() => { onStartAiGame(selectedGame); onClose(); }} className="w-full p-4 rounded-xl bg-violet-600/20 border border-violet-500/30 text-sm text-violet-100">
