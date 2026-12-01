@@ -183,6 +183,7 @@ export const GameLobbyModal: React.FC<Props> = ({
         gameType: selectedGame,
         maxPlayers: playersCount,
         isPublic: false,
+        initialGameState: buildRoomInitialState(selectedGame, playersCount),
       });
       onRoomJoined(room);
     } catch (err) {
