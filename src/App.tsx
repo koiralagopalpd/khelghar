@@ -2239,18 +2239,20 @@ function GameShell() {
         onEnterRoom={handleEnterRoom}
         onOpenMultiplayer={() => setShowLobbyModal(true)}
         selectedGame={selectedGameForSocial}
+        activeRoom={activeRoom}
         onStartAiGame={(gameType) => {
           handleStartAiGame(gameType);
           setShowSocialDrawer(false);
           setSelectedGameForSocial(null);
         }}
-        onStartOutgoingChallenge={(room, targetUser) => {
+        onStartOutgoingChallenge={(room, targetUser, keepRoom = false) => {
           outgoingHandledRef.current = null;
           setOutgoingChallenge({
             roomId: room.id,
             gameType: room.gameType,
             targetUser,
             expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
+            keepRoomOnTimeout: keepRoom,
           });
         }}
       />
