@@ -352,6 +352,52 @@ export const SocialDrawer: React.FC<Props> = ({
     }
   };
 
+  const handleInviteFriendToCurrentGroup = async (friend: UserProfile) => {
+    if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || inviting) return;
+    if (!isUserOnline(friend, nowTick)) {
+      setInviteError(`${friend.displayName} अहिले अफलाइन हुनुहुन्छ।`);
+      return;
+    }
+    if (activeRoom.players.length >= activeRoom.maxPlayers) {
+      setInviteError('Group Room का सबै सिट भरिएका छन्।');
+      return;
+    }
+    setInviting(true);
+    setInviteError('');
+    try {
+      const fresh = await getUserProfile(friend.uid);
+      if (!fresh || !isUserOnline(fresh)) throw new Error('यो साथी अहिले अफलाइन हुनुहुन्छ।');
+      const expiresAtMs = getServerNowMs() + 45_000;
+      const updated = await updateGameRoom(activeRoom, {
+        gameState: {
+          ...activeRoom.gameState,
+          _invite: {
+            toUid: fresh.uid,
+            toName: fresh.displayName,
+            fromUid: currentUser.uid,
+            fromName: currentUser.displayName,
+            expiresAtMs,
+            preserveRoom: true,
+          },
+        },
+      });
+      const game = GAMES_CATALOG.find((g) => g.id === activeRoom.gameType);
+      await sendChatMessage({
+        sender: currentUser,
+        recipientUid: fresh.uid,
+        text: `👥 ${game?.titleNe || 'गेम'} Group Room मा आउन निमन्त्रणा (Room: ${activeRoom.roomCode})`,
+        inviteRoomId: activeRoom.id,
+        inviteGameType: 'CHALLENGE',
+      });
+      onStartOutgoingChallenge(updated, fresh, true);
+      setStatusMsg(`${fresh.displayName} लाई निमन्त्रणा पठाइयो।`);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'निमन्त्रणा पठाउन सकिएन।');
+    } finally {
+      setInviting(false);
+    }
+  };
+
   const handleJoinInviteFromChat = async (roomId: string) => {
     if (!currentUser) {
       onRequireLogin();
@@ -648,7 +694,13 @@ export const SocialDrawer: React.FC<Props> = ({
                             </div>
                           </div>
                         </div>
-
+                        {activeRoom?.status === 'waiting' && online && !activeRoom.playerUids.includes(fr.uid) && (
+                          <button type="button" disabled={inviting || activeRoom.players.length >= activeRoom.maxPlayers}
+                            onClick={(event) => { event.stopPropagation(); void handleInviteFriendToCurrentGroup(fr); }}
+                            className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-2 text-[10px] font-bold text-white disabled:opacity-40">
+                            {inviting ? '…' : 'बोलाउनुहोस्'}
+                          </button>
+                        )}
                       </div>
                     );
                   })
