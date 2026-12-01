@@ -79,12 +79,11 @@ export const GameLobbyModal: React.FC<Props> = ({
   });
 
   useEffect(() => {
-    if (isOpen && initialGameType) {
-      const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
-      const nextGame = requested?.playerCounts.some((count) => count > 2)
-        ? initialGameType
-        : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo');
-      setSelectedGame(nextGame);
+    if (!isOpen) return;
+    const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
+    const nextGame = requested?.playerCounts.some((count) => count > 2) ? initialGameType : null;
+    setSelectedGame(nextGame);
+    if (nextGame) {
       const nextMeta = GAMES_CATALOG.find((game) => game.id === nextGame);
       setMaxPlayers(nextMeta?.playerCounts.find((count) => count > 2) ?? 3);
     }
