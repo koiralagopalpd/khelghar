@@ -47,7 +47,15 @@ export class GameRoomHub {
           if (room.moveCount < existing.moveCount || room.moveCount > existing.moveCount+1) return new Response("Invalid room move count",{status:409});
           if (existing.status === "playing" && room.status === "waiting") return new Response("A started room cannot return to waiting",{status:409});
           const oldBoard={...(existing.gameState||{})}, newBoard={...(room.gameState||{})};
+          const oldInvite=oldBoard._invite ?? null, newInvite=newBoard._invite ?? null;
           delete oldBoard._roomControl; delete newBoard._roomControl;
+          delete oldBoard._invite; delete newBoard._invite;
+          const inviteChanged=JSON.stringify(oldInvite)!==JSON.stringify(newInvite);
+          if (inviteChanged) {
+            if (existing.status !== "waiting" || !oldIds.includes(actor)) return new Response("Only a room member may invite friends while waiting",{status:403});
+            if (newInvite && (newInvite.fromUid!==actor || !newInvite.toUid || !Number.isFinite(Number(newInvite.expiresAtMs)) || Number(newInvite.expiresAtMs)<=Date.now() || Number(newInvite.expiresAtMs)>Date.now()+60_000)) return new Response("Invalid group invitation",{status:400});
+            if (!newInvite && oldInvite?.fromUid!==actor && existing.hostUid!==actor) return new Response("Only the inviter may clear this invitation",{status:403});
+          }
           const boardChanged=JSON.stringify(oldBoard)!==JSON.stringify(newBoard);
           if (existing.status === "waiting" && boardChanged && existing.hostUid!==actor) return new Response("Only the host may change a waiting room state",{status:403});
           if (existing.status === "playing" && boardChanged && room.moveCount===existing.moveCount) return new Response("A game-state change must increment the move counter",{status:409});
