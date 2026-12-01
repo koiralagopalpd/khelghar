@@ -111,6 +111,8 @@ export interface GameMeta {
   titleEn: string;
   subtitle: string;
   playersLabel: string;
+  /** Exact player counts supported by this game's current engine. */
+  playerCounts: number[];
   image: string;
   accentColor: string;
 }
@@ -122,6 +124,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'Pasa Ludo',
     subtitle: 'परम्परागत ४-रङको डाइस लुडो · छक्का र पिट्ने नियम',
     playersLabel: '२–४ खेलाडी',
+    playerCounts: [2, 3, 4],
     image: '/src/assets/images/card_pasa_ludo_1795956146066.jpg',
     accentColor: '#E11D48',
   },
@@ -131,6 +134,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'Kaudi Changa-Po',
     subtitle: '४ कौडी र ५×५ मण्डल · चौका र अठ्ठाको मौलिक खेल',
     playersLabel: '२–४ खेलाडी',
+    playerCounts: [2, 3, 4],
     image: '/src/assets/images/card_kaudi_ludo_1795956147527.jpg',
     accentColor: '#D97706',
   },
@@ -140,6 +144,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'Bagh-Chal',
     subtitle: '४ बाघ विरुद्ध २० बाख्रा · नेपालको मौलिक रणनीतिक खेल',
     playersLabel: '२ खेलाडी',
+    playerCounts: [2],
     image: '/src/assets/images/card_bagh_chal_1795956147272.jpg',
     accentColor: '#EA580C',
   },
@@ -149,6 +154,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'Carrom Board',
     subtitle: 'रानी (Queen) र स्ट्राइकर भौतिकशास्त्र · सटीक निशाना',
     playersLabel: '२–४ खेलाडी',
+    playerCounts: [2, 4],
     image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
     accentColor: '#10B981',
   },
@@ -158,6 +164,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'तायलचाल',
     subtitle: 'नेपाली कला र संस्कृतिका टायल मिलाउनुहोस् · १५ सेकेन्डको पालो',
     playersLabel: '२ खेलाडी',
+    playerCounts: [2],
     image: '/assets/tayalchal-card.svg',
     accentColor: '#D4A64A',
   },
