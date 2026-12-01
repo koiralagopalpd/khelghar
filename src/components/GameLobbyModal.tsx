@@ -235,7 +235,7 @@ export const GameLobbyModal: React.FC<Props> = ({
       <div className="w-full max-w-xl bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-xl font-semibold text-amber-100">
-            मल्टिप्लेयर गेम रुम (Multiplayer Lobby)
+            Group Chat Room
           </h2>
           <button
             type="button"
