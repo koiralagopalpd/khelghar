@@ -531,7 +531,7 @@ export const PasaLudoGame: React.FC<Props> = ({
             {homeCount}/4
           </span>
           {isMe && onSendInGameChat && (
-            <InGameChatTrigger onSend={onSendInGameChat} align={horizSide} />
+            <InGameChatTrigger onSend={onSendInGameChat} align={horizSide} allowTyping={mode === 'online' && room?.status === 'waiting'} />
           )}
         </div>
       </div>
