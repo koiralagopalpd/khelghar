@@ -1027,7 +1027,7 @@ export const CarromGame: React.FC<Props> = ({
           <span className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-300">
             {seatScoreFor(seat)}
           </span>
-          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} allowTyping={mode === 'online' && room?.status === 'waiting'} />}
         </div>
       </div>
     );
