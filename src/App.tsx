@@ -1543,7 +1543,7 @@ function GameShell() {
       setActiveRoom(joined);
       setPlayMode('online');
       setActiveGame(joined.gameType);
-      setShowLobbyModal(true);
+      setShowLobbyModal(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'खेलमा जोडिन सकिएन।', 'warn');
     }
