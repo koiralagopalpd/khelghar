@@ -151,8 +151,8 @@ export const GameLobbyModal: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const supportsFourPlayers =
-    selectedGame === 'pasa_ludo' || selectedGame === 'kaudi_ludo' || selectedGame === 'carrom';
+  const selectedGameMeta = GAMES_CATALOG.find((game) => game.id === selectedGame);
+  const supportedPlayerCounts = selectedGameMeta?.playerCounts ?? [2];
 
   const handleCreate = async () => {
     if (!currentUser) {
@@ -166,7 +166,7 @@ export const GameLobbyModal: React.FC<Props> = ({
     setLoading(true);
     setError('');
     try {
-      const playersCount = supportsFourPlayers ? maxPlayers : 2;
+      const playersCount = supportedPlayerCounts.includes(maxPlayers) ? maxPlayers : supportedPlayerCounts[0];
       const room = await createGameRoom({
         host: currentUser,
         gameType: selectedGame,
@@ -445,7 +445,7 @@ export const GameLobbyModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setSelectedGame(g.id);
-                      if (g.id === 'bagh_chal') setMaxPlayers(2);
+                      setMaxPlayers(g.playerCounts[0] ?? 2);
                     }}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                       selectedGame === g.id
@@ -460,11 +460,11 @@ export const GameLobbyModal: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {supportsFourPlayers && (
+                {supportedPlayerCounts.length > 1 && (
                   <div className="flex items-center gap-2 text-xs">
                     <Users className="w-4 h-4 text-[#A89682]" />
                     <span className="text-[#CBBBA6]">खेलाडी:</span>
-                    {[2, 4].map((cnt) => (
+                    {supportedPlayerCounts.map((cnt) => (
                       <button
                         key={cnt}
                         type="button"
