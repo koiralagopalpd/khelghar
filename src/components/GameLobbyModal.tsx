@@ -18,7 +18,7 @@ import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
-import { createInitialTayalChalState } from './games/TayalChalGame';
+
 
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
