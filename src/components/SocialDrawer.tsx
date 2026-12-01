@@ -728,7 +728,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <div className="mb-3 space-y-2">
                       <button
                         type="button"
-                        disabled={inviting || hasUnresolvedRoom}
+                        disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
                         onClick={() => {
                           setInviteError('');
                           if (selectedGame) {
