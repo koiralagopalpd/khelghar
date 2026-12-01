@@ -182,7 +182,6 @@ export const GameLobbyModal: React.FC<Props> = ({
         host: currentUser,
         gameType: selectedGame,
         maxPlayers: playersCount,
-        isPublic,
         isPublic: false,
       });
       onRoomJoined(room);
