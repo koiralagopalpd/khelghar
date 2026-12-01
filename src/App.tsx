@@ -1886,18 +1886,7 @@ function GameShell() {
                       <p className="hidden sm:block text-sm text-[#CBBBA6] leading-snug">{game.subtitle}</p>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-1.5 pt-1.5 sm:pt-2 border-t border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => handleStartAiGame(game.id)}
-                        className={`py-2 px-1 sm:py-2.5 sm:px-3 rounded-lg sm:rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[9px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap ${
-                          hasUnresolvedRoom ? 'opacity-55' : ''
-                        }`}
-                      >
-                        <Bot className="w-3.5 h-3.5 shrink-0" />
-                        <span>AI सँग खेल्नुहोस्</span>
-                      </button>
-                    </div>
+                    {/* Game action will be selected from the Chat Room tabs. */}
                   </div>
                 </article>
               ))}
