@@ -57,11 +57,15 @@ function layoutForLevel(level: number): Array<{ w: number; h: number; z: number;
 export function createInitialTayalChalState(level = 1, now = Date.now()): TayalChalState {
   const tiles: Tile[] = [];
   let pairNo = 0;
+  let seed = (Math.max(1, level) * 2654435761) >>> 0;
+  const seededRandom = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const faceOrder = Array.from({ length: FACES.length }, (_, i) => i);
+  for (let i = faceOrder.length - 1; i > 0; i--) { const j = Math.floor(seededRandom() * (i + 1)); [faceOrder[i], faceOrder[j]] = [faceOrder[j], faceOrder[i]]; }
   const layouts = layoutForLevel(Math.max(1, level));
   for (const layer of layouts) {
     for (let row = 0; row < layer.h; row++) {
       for (let pair = 0; pair < layer.w / 2; pair++) {
-        const face = FACES[pairNo % FACES.length];
+        const face = FACES[faceOrder[pairNo % FACES.length]];
         const left = pair;
         const right = layer.w - 1 - pair;
         for (const col of [left, right]) {
@@ -314,6 +318,7 @@ export const TayalChalGame: React.FC<Props> = ({
         }
       } finally {
         aiLock.current = false;
+        setClock(Date.now());
       }
     }, 950);
     return () => clearTimeout(timer);
