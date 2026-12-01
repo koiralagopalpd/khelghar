@@ -475,7 +475,7 @@ export const BaghChalGame: React.FC<Props> = ({
           <span className="font-mono-tabular text-xs font-bold text-amber-300">
             {isGoat ? `बाँकी: ${state.goatsToPlace}` : `सिकार: ${state.goatsCaptured}/5`}
           </span>
-          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} allowTyping={mode === 'online' && room?.status === 'waiting'} />}
         </div>
       </div>
     );
