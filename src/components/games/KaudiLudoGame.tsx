@@ -474,7 +474,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <span className="font-mono-tabular text-xs font-bold text-amber-300">{homeCount}/4</span>
-          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} allowTyping={mode === 'online' && room?.status === 'waiting'} />}
         </div>
       </div>
     );
