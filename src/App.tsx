@@ -617,10 +617,16 @@ function GameShell() {
       ) {
         outgoingHandledRef.current = challengeRoomId;
         if (outgoingChallenge.keepRoomOnTimeout) {
-          const cleanState = { ...(rm.gameState || {}), _invite: null };
+          const cleanState = { ...(rm.gameState || {}) };
+          delete cleanState._invite;
+          cleanState._roomControl = { phase: 'active' };
           await updateGameRoom(rm, { gameState: cleanState }).catch(() => {});
           setOutgoingChallenge(null);
+          lastRoomControlPhaseRef.current = 'active';
           setActiveRoom({ ...rm, gameState: cleanState });
+          setPlayMode('online');
+          setActiveGame(rm.gameType);
+          setShowSocialDrawer(false);
           setShowLobbyModal(true);
           outgoingHandledRef.current = null;
           return;
@@ -1064,7 +1070,11 @@ function GameShell() {
         setShowLobbyModal(false);
         setShowSocialDrawer(false);
       } else {
+        // Group host waits on the selected game's actual board, not in a separate lobby.
+        setPlayMode('online');
+        setActiveGame(fresh.gameType);
         setShowLobbyModal(true);
+        setShowSocialDrawer(false);
       }
     } catch {
       lastRoomControlPhaseRef.current = getRoomControl(room)?.phase ?? 'active';
@@ -1074,6 +1084,8 @@ function GameShell() {
         setActiveGame(room.gameType);
         setShowLobbyModal(false);
       } else {
+        setPlayMode('online');
+        setActiveGame(room.gameType);
         setShowLobbyModal(true);
       }
     }
@@ -1529,6 +1541,8 @@ function GameShell() {
       const joined = await joinGameRoomByCode(room.id, profile);
       lastRoomControlPhaseRef.current = 'active';
       setActiveRoom(joined);
+      setPlayMode('online');
+      setActiveGame(joined.gameType);
       setShowLobbyModal(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'खेलमा जोडिन सकिएन।', 'warn');
