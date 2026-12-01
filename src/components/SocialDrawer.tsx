@@ -530,7 +530,13 @@ export const SocialDrawer: React.FC<Props> = ({
               </form>
 
               {searchError && <p className="text-xs text-rose-300">{searchError}</p>}
+              {inviteError && <p className="text-xs text-rose-300">{inviteError}</p>}
               {statusMsg && <p className="text-xs text-emerald-300">{statusMsg}</p>}
+              {activeRoom?.status === 'waiting' && (
+                <p className="rounded-lg border border-emerald-500/25 bg-emerald-950/25 p-2 text-[11px] text-emerald-200">
+                  🎮 Group Room · {activeRoom.players.length}/{activeRoom.maxPlayers} सिट भरिएका छन्। अनलाइन साथीलाई बोलाउनुहोस्।
+                </p>
+              )}
 
               {searchResult && (
                 <div className="p-3.5 rounded-xl bg-black/35 border border-amber-500/30 flex items-center justify-between gap-3">
