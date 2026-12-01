@@ -249,7 +249,7 @@ export const TayalChalGame: React.FC<Props> = ({
       lastEvent: combo >= 3 ? '🔥 लगातार जोडी! +' + delta : 'मिल्यो! +' + delta,
     };
     const empty = tiles.every((t) => t.removed);
-    const winnerSeat = empty ? (scores[0] >= scores[1] ? 0 : 1) : null;
+    const winnerSeat = empty ? (scores[0] === scores[1] ? state.lastScoringSeat : (scores[0] > scores[1] ? 0 : 1)) : null;
     await commit(next, 'match', winnerSeat);
   };
 
@@ -437,7 +437,7 @@ export const TayalChalGame: React.FC<Props> = ({
           <div className="w-full max-w-sm rounded-2xl border border-amber-400/50 bg-[#21170F] p-6 text-center space-y-4 shadow-2xl">
             <Trophy className="w-12 h-12 mx-auto text-amber-300" />
             <h3 className="text-2xl font-bold text-amber-100">चरण पूरा भयो!</h3>
-            <p className="text-sm text-[#D8C8B2]">{state.scores[0] === state.scores[1] ? 'बराबरी भयो।' : state.winnerSeat === mySeat ? 'बधाई छ, तपाईं विजयी हुनुभयो!' : opponentName + ' विजयी हुनुभयो।'}</p>
+            <p className="text-sm text-[#D8C8B2]">{state.scores[0] === state.scores[1] ? (state.winnerSeat === mySeat ? 'अङ्क बराबर — अन्तिम जोडी तपाईंले मिलाउनुभयो, तपाईं विजयी!' : 'अङ्क बराबर — अन्तिम जोडी ' + opponentName + ' ले मिलाउनुभयो।') : state.winnerSeat === mySeat ? 'बधाई छ, तपाईं विजयी हुनुभयो!' : opponentName + ' विजयी हुनुभयो।'}</p>
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-white/5 p-3"><div className="text-xs text-[#B9A58E]">तपाईं</div><b className="text-2xl text-amber-200">{state.scores[mySeat]}</b></div>
               <div className="rounded-xl bg-white/5 p-3"><div className="text-xs text-[#B9A58E]">{opponentName}</div><b className="text-2xl text-amber-200">{state.scores[1 - mySeat]}</b></div>
