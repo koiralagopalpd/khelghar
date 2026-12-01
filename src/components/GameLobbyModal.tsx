@@ -243,8 +243,8 @@ export const GameLobbyModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-xl bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+    <div className={activeRoom?.status === 'waiting' ? 'fixed inset-0 z-40 pointer-events-none flex items-start justify-end p-2 pt-20' : 'fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4'}>
+      <div className={activeRoom?.status === 'waiting' ? 'pointer-events-auto w-full max-w-[min(22rem,88vw)] bg-[#1E1712]/95 border border-amber-500/40 rounded-2xl p-3 space-y-3 shadow-2xl max-h-[72vh] overflow-y-auto backdrop-blur-md' : 'pointer-events-auto w-full max-w-xl bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto'}>
         <div className="flex items-center justify-between">
           <h2 className="font-display text-xl font-semibold text-amber-100">
             Group Chat Room
