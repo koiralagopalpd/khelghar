@@ -66,6 +66,7 @@ import { PasaLudoGame } from './components/games/PasaLudoGame';
 import { KaudiLudoGame } from './components/games/KaudiLudoGame';
 import { BaghChalGame } from './components/games/BaghChalGame';
 import { CarromGame } from './components/games/CarromGame';
+import { TayalChalGame } from './components/games/TayalChalGame';
 
 function getRoomControl(room: GameRoom | null | undefined): RoomControlMeta | null {
   if (!room?.gameState || typeof room.gameState !== 'object') return null;
@@ -1708,6 +1709,16 @@ function GameShell() {
               onSendInGameChat={handleSendInGameChat}
             />
           )}
+          {activeGame === 'tayal_chal' && (
+            <TayalChalGame
+              mode={playMode}
+              room={activeRoom}
+              currentUser={profile}
+              onExit={handleExitGame}
+              chatBubbles={chatBubbles}
+              onSendInGameChat={handleSendInGameChat}
+            />
+          )}
         </main>
       ) : (
         <main className="flex-1 overflow-y-auto">
@@ -1726,7 +1737,7 @@ function GameShell() {
                 <div className="flex items-center gap-3 text-amber-300/90 text-xs font-medium tracking-wide">
                   <span>नेपाली मल्टिप्लेयर खेल चौतारी</span>
                   <span aria-hidden="true">·</span>
-                  <span>४ मौलिक खेल</span>
+                  <span>५ मौलिक खेल</span>
                 </div>
 
                 <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#FAF5EB] leading-tight text-balance">
@@ -1734,7 +1745,7 @@ function GameShell() {
                 </h1>
 
                 <p className="text-sm sm:text-base text-[#D6C7B2] leading-relaxed">
-                  पासा लुडो, कौडी चाँगा-पो, बाघचाल र क्याराम बोर्ड — साथीहरूलाई फ्रेन्ड रिक्वेस्ट पठाउनुहोस्, लाइभ च्याट गर्नुहोस् र आमनेसामने प्रतिस्पर्धा गर्नुहोस्।
+                  पासा लुडो, कौडी चाँगा-पो, बाघचाल, क्याराम बोर्ड र तायलचाल — साथीहरूलाई फ्रेन्ड रिक्वेस्ट पठाउनुहोस्, लाइभ च्याट गर्नुहोस् र आमनेसामने प्रतिस्पर्धा गर्नुहोस्।
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -1756,7 +1767,7 @@ function GameShell() {
             </div>
           </section>
 
-          {/* 4-Game Gallery */}
+          {/* 5-Game Gallery */}
           <section className="max-w-6xl mx-auto px-5 sm:px-8 py-8 space-y-6">
             {/* Ongoing / Paused / Waiting Games Strip (must resolve before starting a new game) */}
             {profile && unresolvedOnlineRooms.length > 0 && (
@@ -1833,7 +1844,7 @@ function GameShell() {
                   खेल छान्नुहोस्
                 </h2>
                 <p className="text-xs text-[#A89682] mt-1">
-                  दुबै खाले नेपाली लुडो (पासा र कौडी), बाघचाल र क्याराम बोर्ड
+                  नेपाली लुडो, बाघचाल, क्याराम बोर्ड र तायलचाल
                 </p>
               </div>
               {profile && (
