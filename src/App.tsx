@@ -61,7 +61,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProfileModal } from './components/AuthProfileModal';
 import { SocialDrawer } from './components/SocialDrawer';
-import { GameLobbyModal } from './components/GameLobbyModal';
+import { GameLobbyModal, buildRoomInitialState } from './components/GameLobbyModal';
 import { PasaLudoGame } from './components/games/PasaLudoGame';
 import { KaudiLudoGame } from './components/games/KaudiLudoGame';
 import { BaghChalGame } from './components/games/BaghChalGame';
@@ -1091,6 +1091,19 @@ function GameShell() {
     }
   };
 
+  const handleStartGroupWaitingGame = async () => {
+    if (!activeRoom || !profile || activeRoom.status !== 'waiting') return;
+    if (activeRoom.hostUid !== profile.uid || activeRoom.players.length < activeRoom.maxPlayers) return;
+    try {
+      await startGameRoom(activeRoom.id, buildRoomInitialState(activeRoom.gameType, activeRoom.maxPlayers));
+      const fresh = await getRoomById(activeRoom.id);
+      if (fresh) setActiveRoom(fresh);
+      showToast('🎮 Group Game सुरु भयो!', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'गेम सुरु गर्न सकिएन।', 'warn');
+    }
+  };
+
   const handleRequestOnlineExit = useCallback(
     async (exitAction: 'pause' | 'dismiss') => {
       setShowExitChoiceModal(false);
@@ -1734,6 +1747,19 @@ function GameShell() {
               chatBubbles={chatBubbles}
               onSendInGameChat={handleSendInGameChat}
             />
+          )}
+          {playMode === 'online' && activeRoom?.status === 'waiting' && (
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-amber-400/40 bg-[#1E1712]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
+              <span className="text-[11px] font-semibold text-amber-100 whitespace-nowrap">
+                ⏳ Waiting {activeRoom.players.length}/{activeRoom.maxPlayers}
+              </span>
+              {activeRoom.hostUid === profile?.uid && activeRoom.players.length === activeRoom.maxPlayers && (
+                <button type="button" onClick={() => void handleStartGroupWaitingGame()}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white animate-pulse">
+                  ▶ खेल सुरु
+                </button>
+              )}
+            </div>
           )}
         </main>
       ) : (
