@@ -360,12 +360,14 @@ export const SocialDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setTab('friends')}
-            className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+            aria-label="साथीहरू"
+            title="साथीहरू"
+            className={`flex-1 py-2 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               tab === 'friends' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
-            <span>साथी ({friends.length})</span>
+            <Users className="w-5 h-5" />
+            <span className="text-[10px]">{friends.length}</span>
             {incomingRequests.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px]">
                 {incomingRequests.length}
@@ -382,20 +384,22 @@ export const SocialDrawer: React.FC<Props> = ({
                 setTab('ai');
               }
             }}
-            className={`flex-1 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+            aria-label="AI सँग खेल्नुहोस्"
+            title="AI सँग खेल्नुहोस्"
+            className={`flex-1 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center cursor-pointer whitespace-nowrap ${
               tab === 'ai' ? 'bg-violet-600 text-white' : 'bg-violet-600/15 text-violet-200 border border-violet-500/30 hover:bg-violet-600/25'
             }`}
           >
-            <Bot className="w-3.5 h-3.5 shrink-0" />
-            <span>AI सँग खेल्नुहोस्</span>
+            <Bot className="w-5 h-5 shrink-0" />
           </button>
           <button
             type="button"
             onClick={onOpenMultiplayer}
-            className="flex-1 min-w-0 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-600/30"
+            aria-label="Multiplayer Room"
+            title="Multiplayer Room"
+            className="flex-1 min-w-0 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-600/30"
           >
-            <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Multiplayer Room</span>
+            <Gamepad2 className="w-5 h-5 shrink-0" />
           </button>
         </div>
 
