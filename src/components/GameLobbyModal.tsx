@@ -17,6 +17,7 @@ import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
+import { createInitialTayalChalState } from './games/TayalChalGame';
 
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
@@ -27,6 +28,9 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number): R
   }
   if (gameType === 'bagh_chal') {
     return createInitialBaghChalState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'tayal_chal') {
+    return createInitialTayalChalState(1) as unknown as Record<string, unknown>;
   }
   return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
 }
