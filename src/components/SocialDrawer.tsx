@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   Gamepad2,
   MessageSquare,
@@ -54,6 +55,7 @@ interface Props {
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
   onOpenMultiplayer: () => void;
+  onStartAiGame: (gameType: GameType) => void;
 }
 
 export const SocialDrawer: React.FC<Props> = ({
@@ -67,11 +69,12 @@ export const SocialDrawer: React.FC<Props> = ({
   onEnterRoom,
   onStartOutgoingChallenge,
   onOpenMultiplayer,
+  onStartAiGame,
 }) => {
-  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
+  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard' | 'ai'>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.tab');
-      return saved === 'chat' ? 'chat' : 'friends';
+      return saved === 'chat' || saved === 'ai' ? saved : 'friends';
     } catch { return 'friends'; }
   });
   const [searchQuery, setSearchQuery] = useState('');
@@ -154,7 +157,7 @@ export const SocialDrawer: React.FC<Props> = ({
   // Android/browser Back from an individual chat returns to the friends list.
   useEffect(() => {
     const handleSocialBack = () => {
-      if (tab === 'chat') {
+      if (tab === 'chat' || tab === 'ai') {
         setTab('friends');
         setShowInvitePicker(false);
         setInviteError('');
@@ -361,6 +364,16 @@ export const SocialDrawer: React.FC<Props> = ({
                 {incomingRequests.length}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('ai')}
+            className={`flex-1 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+              tab === 'ai' ? 'bg-violet-600 text-white' : 'bg-violet-600/15 text-violet-200 border border-violet-500/30 hover:bg-violet-600/25'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5 shrink-0" />
+            <span>AI सँग खेल्नुहोस्</span>
           </button>
           <button
             type="button"
@@ -589,6 +602,33 @@ export const SocialDrawer: React.FC<Props> = ({
                 )}
               </div>
             </>
+          ) : tab === 'ai' ? (
+            <div className="space-y-3">
+              <div className="text-center">
+                <h3 className="text-sm font-semibold text-violet-200">AI सँग खेल्नुहोस्</h3>
+                <p className="text-xs text-[#A89682] mt-1">खेल छान्नुहोस् र AI विरुद्ध सुरु गर्नुहोस्।</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {GAMES_CATALOG.map((game) => (
+                  <button
+                    key={game.id}
+                    type="button"
+                    disabled={hasUnresolvedRoom}
+                    onClick={() => {
+                      onStartAiGame(game.id);
+                      onClose();
+                    }}
+                    className="p-3 rounded-xl bg-violet-600/15 border border-violet-500/25 hover:bg-violet-600/30 disabled:opacity-40 text-left cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-[#F5EFE6]">{game.titleNe}</div>
+                    <div className="text-[10px] text-[#A89682] mt-0.5">{game.titleEn}</div>
+                  </button>
+                ))}
+              </div>
+              {hasUnresolvedRoom && (
+                <p className="text-xs text-amber-300 text-center">पहिले चालु वा रोकिएको अनलाइन खेल समाप्त वा खारेज गर्नुहोस्।</p>
+              )}
+            </div>
           ) : tab === 'chat' ? (
             <div className="flex flex-col flex-1 min-w-0 min-h-0 w-full h-full overflow-hidden">
               {friends.length === 0 ? (
