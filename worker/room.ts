@@ -54,7 +54,35 @@ export class GameRoomHub {
           if (existing.status === "playing" && room.status==="finished" && !boardChanged) return new Response("Finishing a game must include its winning state",{status:409});
           if (existing.status === "playing" && boardChanged) {
             const active=existing.players?.find((p:any)=>p.seatIndex===existing.currentTurnSeat);
-            if (!active || active.uid!==actor) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
+            if (!active) return new Response("Invalid active player",{status:403});
+            if (existing.gameType === "tayal_chal") {
+              const nextSeat=(existing.currentTurnSeat+1)%2;
+              const nextPlayer=existing.players?.find((p:any)=>p.seatIndex===nextSeat);
+              const oldDeadline=Number(existing.gameState?.turnEndsAtMs||0);
+              const now=Date.now();
+              const isTurnPass=newBoard.lastAction==="turn_pass" &&
+                oldDeadline>0 && now>=oldDeadline &&
+                room.currentTurnSeat===nextSeat &&
+                newBoard.turnSeat===nextSeat &&
+                (actor===active.uid || actor===nextPlayer?.uid) &&
+                Number(newBoard.turnEndsAtMs)>now &&
+                Number(newBoard.turnEndsAtMs)<=now+17000;
+              if (isTurnPass) {
+                const before={...oldBoard}, after={...newBoard};
+                for (const key of ["turnSeat","turnEndsAtMs","combo","lastAction","lastActionByUid","lastActionAtMs","lastEvent"]) {
+                  delete before[key]; delete after[key];
+                }
+                if (JSON.stringify(before)!==JSON.stringify(after)) return new Response("Turn pass cannot alter the board or score",{status:409});
+              } else {
+                if (actor!==active.uid) return new Response("अहिले तपाईंको पालो होइन।",{status:403});
+                if (now>=oldDeadline) return new Response("तपाईंको १५ सेकेन्डको पालो सकियो।",{status:409});
+                if (room.currentTurnSeat!==existing.currentTurnSeat || newBoard.turnSeat!==existing.gameState?.turnSeat || Number(newBoard.turnEndsAtMs)!==oldDeadline) {
+                  return new Response("Invalid Tayal Chal turn state",{status:409});
+                }
+              }
+            } else if (active.uid!==actor) {
+              return new Response("अहिले तपाईंको पालो होइन।",{status:403});
+            }
           }
           if (room.currentTurnSeat<0 || room.currentTurnSeat>=room.players.length) return new Response("Invalid current turn seat",{status:400});
           if (room.status==="finished"&&!room.winnerUid) return new Response("Finished room must identify its winner",{status:400});
