@@ -2192,6 +2192,10 @@ function GameShell() {
         }}
         onEnterRoom={handleEnterRoom}
         onOpenMultiplayer={() => setShowLobbyModal(true)}
+        onStartAiGame={(gameType) => {
+          handleStartAiGame(gameType);
+          setShowSocialDrawer(false);
+        }}
         onStartOutgoingChallenge={(room, targetUser) => {
           outgoingHandledRef.current = null;
           setOutgoingChallenge({
