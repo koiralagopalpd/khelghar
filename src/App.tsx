@@ -132,7 +132,6 @@ function GameShell() {
   });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
   const [gameChoice, setGameChoice] = useState<GameType | null>(null);
-  const [showGameRules, setShowGameRules] = useState(false);
   const [selectedGameForSocial, setSelectedGameForSocial] = useState<GameType | null>(null);
   const [muted, setMuted] = useState(() => soundFX.isMuted());
 
@@ -1903,35 +1902,39 @@ function GameShell() {
         </main>
       )}
 
-      {showGameRules && gameChoice && (
-        <div className="fixed inset-0 z-[66] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md max-h-[80dvh] overflow-y-auto rounded-2xl border border-amber-500/35 bg-[#1E1712] p-5 space-y-3 shadow-2xl">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-base font-semibold text-amber-100">{GAMES_CATALOG.find((g) => g.id === gameChoice)?.titleNe} · नियम</h3>
-              <button type="button" onClick={() => setShowGameRules(false)} className="p-2 rounded-lg text-[#CBBBA6] hover:bg-white/10" aria-label="बन्द"><X className="w-5 h-5" /></button>
-            </div>
-            <p className="text-sm leading-6 text-[#E6D9C7]">
-              {gameChoice === 'pasa_ludo' && 'आफ्नो सबै गोटी सुरक्षित रूपमा घरसम्म पुर्‍याउने लक्ष्य हुन्छ। पासा फ्याँकेर आएको अंकअनुसार गोटी चलाइन्छ। विपक्षीको गोटी काट्न सकिने स्थानमा पुगेमा काटिन्छ। सबै गोटी पहिले घर पुर्‍याउने खेलाडी विजेता हुन्छ।'}
-              {gameChoice === 'kaudi_ludo' && 'कौडी फ्याँकेर प्राप्त चालअनुसार आफ्ना गोटी अगाडि बढाइन्छ। सुरक्षित स्थान, काट्ने चाल र घर पुग्ने नियम खेलको बोर्डअनुसार लागू हुन्छन्। आफ्नो सबै गोटी पहिले लक्ष्यमा पुर्‍याउने खेलाडी विजेता हुन्छ।'}
-              {gameChoice === 'bagh_chal' && 'यो बाघ र बाख्राबीचको रणनीतिक खेल हो। बाघले बाख्रा उफ्रेर काट्ने प्रयास गर्छ; बाख्राले बाघलाई चाल चल्न नसक्ने गरी घेर्ने प्रयास गर्छ। बाख्राको पक्षले बाघलाई रोक्न सके जित्छ, बाघले आवश्यक बाख्रा काटे जित्छ।'}
-              {gameChoice === 'carrom' && 'आफ्नो पक्षका गोटी स्ट्राइकरले पकेटमा हाल्ने लक्ष्य हुन्छ। पालोअनुसार स्ट्राइकर चलाइन्छ। क्वीन पकेट गरेपछि नियमअनुसार कभर गर्नुपर्छ। खेलको स्कोर र बाँकी गोटीअनुसार विजेता निर्धारण हुन्छ।'}
-              {gameChoice === 'tayal_chal' && 'तायलचालमा पालोअनुसार आफ्नो गोटी बोर्डका मान्य बिन्दु र रेखामा चलाइन्छ। विपक्षीको चाल रोक्ने, रणनीतिक स्थान नियन्त्रण गर्ने र खेलको निर्धारित लक्ष्य पूरा गर्ने प्रयास गरिन्छ।'}
-            </p>
-            <p className="text-[11px] text-[#A89682]">विस्तृत नियम तथा थप जानकारी पछि विस्तार गरिनेछ।</p>
-          </div>
-        </div>
-      )}
-
       {gameChoice && (
-        <div className="fixed inset-0 z-[65] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-amber-500/35 bg-[#1E1712] p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between gap-3">
+        <div className="fixed inset-0 z-[66] bg-black/85 flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-lg max-h-[92dvh] flex flex-col rounded-2xl border border-amber-500/35 bg-[#1E1712] shadow-2xl overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between gap-3 p-4 border-b border-white/10">
               <h3 className="text-base font-semibold text-amber-100">{GAMES_CATALOG.find((g) => g.id === gameChoice)?.titleNe}</h3>
-              <button type="button" onClick={() => { setGameChoice(null); setShowGameRules(false); }} className="p-2 rounded-lg text-[#CBBBA6] hover:bg-white/10" aria-label="बन्द"><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => setGameChoice(null)} className="p-2 rounded-lg text-[#CBBBA6] hover:bg-white/10" aria-label="बन्द"><X className="w-5 h-5" /></button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <button type="button" title="खेल नियम" onClick={() => setShowGameRules(true)} className="min-h-24 rounded-xl bg-amber-600/15 border border-amber-500/30 text-3xl hover:bg-amber-600/25">📖</button>
-              <button type="button" title="खेल" onClick={() => { setSelectedGameForSocial(gameChoice); setGameChoice(null); setShowSocialDrawer(true); }} className="min-h-24 rounded-xl bg-emerald-600/15 border border-emerald-500/30 text-3xl hover:bg-emerald-600/25">🎮</button>
+            <div className="shrink-0 p-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGameForSocial(gameChoice);
+                  setGameChoice(null);
+                  setShowGameRules(false);
+                  setShowSocialDrawer(true);
+                }}
+                className="w-full min-h-14 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-2xl font-semibold flex items-center justify-center gap-2"
+                aria-label="यो खेल खेल्नुहोस्"
+                title="खेल"
+              >
+                🎮
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-5">
+              <h4 className="text-sm font-semibold text-amber-200 mb-3">खेलका नियम तथा जानकारी</h4>
+              <div className="text-sm leading-7 text-[#E6D9C7] space-y-3">
+                {gameChoice === 'pasa_ludo' && <p>आफ्नो सबै गोटी सुरक्षित रूपमा घरसम्म पुर्‍याउने लक्ष्य हुन्छ। पासा फ्याँकेर आएको अंकअनुसार गोटी चलाइन्छ। विपक्षीको गोटी काट्न सकिने स्थानमा पुगेमा काटिन्छ। सबै गोटी पहिले घर पुर्‍याउने खेलाडी विजेता हुन्छ।</p>}
+                {gameChoice === 'kaudi_ludo' && <p>कौडी फ्याँकेर प्राप्त चालअनुसार आफ्ना गोटी अगाडि बढाइन्छ। सुरक्षित स्थान, काट्ने चाल र घर पुग्ने नियम खेलको बोर्डअनुसार लागू हुन्छन्। आफ्नो सबै गोटी पहिले लक्ष्यमा पुर्‍याउने खेलाडी विजेता हुन्छ।</p>}
+                {gameChoice === 'bagh_chal' && <p>यो बाघ र बाख्राबीचको रणनीतिक खेल हो। बाघले बाख्रा उफ्रेर काट्ने प्रयास गर्छ; बाख्राले बाघलाई चाल चल्न नसक्ने गरी घेर्ने प्रयास गर्छ। बाख्राको पक्षले बाघलाई रोक्न सके जित्छ, बाघले आवश्यक बाख्रा काटे जित्छ।</p>}
+                {gameChoice === 'carrom' && <p>आफ्नो पक्षका गोटी स्ट्राइकरले पकेटमा हाल्ने लक्ष्य हुन्छ। पालोअनुसार स्ट्राइकर चलाइन्छ। क्वीन पकेट गरेपछि नियमअनुसार कभर गर्नुपर्छ। खेलको स्कोर र बाँकी गोटीअनुसार विजेता निर्धारण हुन्छ।</p>}
+                {gameChoice === 'tayal_chal' && <p>तायलचालमा पालोअनुसार आफ्नो गोटी बोर्डका मान्य बिन्दु र रेखामा चलाइन्छ। विपक्षीको चाल रोक्ने, रणनीतिक स्थान नियन्त्रण गर्ने र खेलको निर्धारित लक्ष्य पूरा गर्ने प्रयास गरिन्छ।</p>}
+                <p className="text-xs text-[#A89682] pt-2 border-t border-white/10">विस्तृत नियम, खेल्ने तरिका, रणनीति र अन्य जानकारी पछि यही पेजमा थपिनेछ।</p>
+              </div>
             </div>
           </div>
         </div>
