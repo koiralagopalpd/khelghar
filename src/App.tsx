@@ -131,6 +131,8 @@ function GameShell() {
     try { return localStorage.getItem('khelghar.social.open') === '1'; } catch { return false; }
   });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
+  const [gameChoice, setGameChoice] = useState<GameType | null>(null);
+  const [selectedGameForSocial, setSelectedGameForSocial] = useState<GameType | null>(null);
   const [muted, setMuted] = useState(() => soundFX.isMuted());
 
   const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(() => {
@@ -1862,7 +1864,11 @@ function GameShell() {
               {GAMES_CATALOG.map((game) => (
                 <article
                   key={game.id}
-                  className="min-w-0 bg-[#1C1510] border border-amber-500/20 rounded-xl sm:rounded-2xl overflow-hidden flex flex-col shadow-lg hover:border-amber-400/45 transition-colors"
+                  onClick={() => setGameChoice(game.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setGameChoice(game.id); } }}
+                  className="min-w-0 cursor-pointer bg-[#1C1510] border border-amber-500/20 rounded-xl sm:rounded-2xl overflow-hidden flex flex-col shadow-lg hover:border-amber-400/45 transition-colors"
                 >
                   <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full bg-[#261C15] overflow-hidden">
                     <img
@@ -1894,6 +1900,21 @@ function GameShell() {
 
           </section>
         </main>
+      )}
+
+      {gameChoice && (
+        <div className="fixed inset-0 z-[65] bg-black/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-amber-500/35 bg-[#1E1712] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-base font-semibold text-amber-100">{GAMES_CATALOG.find((g) => g.id === gameChoice)?.titleNe}</h3>
+              <button type="button" onClick={() => setGameChoice(null)} className="p-2 rounded-lg text-[#CBBBA6] hover:bg-white/10" aria-label="बन्द"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button type="button" title="खेल नियम" onClick={() => { setSelectedGameForSocial(gameChoice); setGameChoice(null); setShowSocialDrawer(true); }} className="min-h-24 rounded-xl bg-amber-600/15 border border-amber-500/30 text-3xl hover:bg-amber-600/25">📖</button>
+              <button type="button" title="खेल" onClick={() => { setSelectedGameForSocial(gameChoice); setGameChoice(null); setShowSocialDrawer(true); }} className="min-h-24 rounded-xl bg-emerald-600/15 border border-emerald-500/30 text-3xl hover:bg-emerald-600/25">🎮</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Player A: Choose Exit Type (Pause vs Dismiss) Modal */}
@@ -2181,9 +2202,11 @@ function GameShell() {
         }}
         onEnterRoom={handleEnterRoom}
         onOpenMultiplayer={() => setShowLobbyModal(true)}
+        selectedGame={selectedGameForSocial}
         onStartAiGame={(gameType) => {
           handleStartAiGame(gameType);
           setShowSocialDrawer(false);
+          setSelectedGameForSocial(null);
         }}
         onStartOutgoingChallenge={(room, targetUser) => {
           outgoingHandledRef.current = null;
@@ -2197,8 +2220,9 @@ function GameShell() {
       />
 
       <GameLobbyModal
+        initialGameType={selectedGameForSocial}
         isOpen={showLobbyModal}
-        onClose={() => setShowLobbyModal(false)}
+        onClose={() => { setShowLobbyModal(false); setSelectedGameForSocial(null); }}
         currentUser={profile}
         friendRequests={friendRequests}
         onStartOutgoingChallenge={(room, targetUser) => {
