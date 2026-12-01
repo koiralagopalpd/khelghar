@@ -31,7 +31,7 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number): R
     return createInitialBaghChalState() as unknown as Record<string, unknown>;
   }
   if (gameType === 'tayal_chal') {
-    return createInitialTayalChalState(1) as unknown as Record<string, unknown>;
+    return createInitialTayalChalState(1, getServerNowMs()) as unknown as Record<string, unknown>;
   }
   return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
 }
