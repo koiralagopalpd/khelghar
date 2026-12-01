@@ -627,7 +627,7 @@ function GameShell() {
           setPlayMode('online');
           setActiveGame(rm.gameType);
           setShowSocialDrawer(false);
-          setShowLobbyModal(true);
+          setShowLobbyModal(false);
           outgoingHandledRef.current = null;
           return;
         }
