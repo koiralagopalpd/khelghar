@@ -31,10 +31,12 @@ export const QUICK_CHAT_CHIPS = [
 interface TriggerProps {
   onSend: (text: string) => void;
   align?: 'left' | 'right';
+  allowTyping?: boolean;
 }
 
-export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'right' }) => {
+export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'right', allowTyping = false }) => {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState('');
 
   const sendAndClose = (val: string) => {
     onSend(val);
@@ -76,6 +78,19 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
             </button>
           </div>
 
+          {allowTyping && (
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              const value = draft.trim();
+              if (!value) return;
+              sendAndClose(value);
+              setDraft('');
+            }} className="flex gap-1.5 mb-2">
+              <input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={240}
+                placeholder="साथीहरूलाई सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg bg-black/40 border border-white/15 px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400" />
+              <button type="submit" disabled={!draft.trim()} className="rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white disabled:opacity-40">पठाउनुहोस्</button>
+            </form>
+          )}
           <div className="grid grid-cols-2 gap-1.5 max-h-[38vh] overflow-y-auto overscroll-contain">
             {QUICK_CHAT_CHIPS.map((chip) => (
               <button
@@ -88,7 +103,7 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
               </button>
             ))}
           </div>
-          <div className="text-[10px] text-[#A89682] text-center mt-2">किबोर्ड नखोली एकै ट्यापमा पठाउनुहोस्</div>
+          <div className="text-[10px] text-[#A89682] text-center mt-2">{allowTyping ? 'लेखेर वा तयार सन्देशबाट पठाउनुहोस्' : 'किबोर्ड नखोली एकै ट्यापमा पठाउनुहोस्'}</div>
         </div>
       )}
     </div>
