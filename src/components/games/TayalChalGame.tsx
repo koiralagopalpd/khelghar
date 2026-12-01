@@ -352,8 +352,8 @@ export const TayalChalGame: React.FC<Props> = ({
   const canUndo = !!lastHistory && lastHistory.byUid === (currentUser?.uid || 'human') && isMyTurn && !state.finished;
 
   return (
-    <div className="w-full h-full min-h-0 flex flex-col bg-[#120E0B] text-[#F8F1E5] overflow-y-auto">
-      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 pt-3 pb-2 flex items-center justify-between gap-2">
+    <div className="w-full h-full min-h-0 flex flex-col bg-[#120E0B] text-[#F8F1E5] overflow-hidden">
+      <div className="w-full shrink-0 px-3 sm:px-5 pt-2 pb-1 flex items-center justify-between gap-2">
         <button type="button" onClick={onExit} className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs text-amber-100 hover:bg-white/15">
           <ArrowLeft className="w-4 h-4" /> बाहिर
         </button>
@@ -367,7 +367,7 @@ export const TayalChalGame: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 pb-2 grid grid-cols-2 gap-2">
+      <div className="w-full shrink-0 px-3 sm:px-5 pb-1 grid grid-cols-2 gap-2">
         {[0, 1].map((seat) => (
           <div key={seat} className={'rounded-xl border px-3 py-2 flex items-center justify-between ' + (state.turnSeat === seat ? 'border-amber-400 bg-amber-500/15' : 'border-white/10 bg-white/5')}>
             <div className="min-w-0">
@@ -382,16 +382,16 @@ export const TayalChalGame: React.FC<Props> = ({
         ))}
       </div>
 
-      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 flex items-center justify-between gap-2 text-[11px] text-[#B9A58E] pb-2">
+      <div className="w-full shrink-0 px-3 sm:px-5 flex items-center justify-between gap-2 text-[11px] text-[#B9A58E] pb-1">
         <span>{isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (opponentName + ' को पालो…')}</span>
         <span>{remainingTiles} टायल बाँकी · {freeTiles.length} खुला</span>
       </div>
-      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 pb-2 text-center text-[10px] sm:text-xs text-[#CBBBA6]">
+      <div className="w-full shrink-0 px-3 sm:px-5 pb-1 text-center text-[10px] sm:text-xs text-[#CBBBA6]">
         एउटै चित्र भएका २ खुला टायल छान्नुहोस् · जोडी +१० · गलत जोडी −२ · लगातार जोडीमा बोनस +५
       </div>
 
-      <div className="flex-1 min-h-0 flex items-center justify-center px-2 pb-2">
-        <div className="relative w-full max-w-[680px] rounded-2xl border border-amber-700/40 bg-gradient-to-br from-[#4B3020] via-[#342316] to-[#21170F] shadow-[inset_0_0_45px_rgba(0,0,0,.45)] overflow-hidden" style={{ aspectRatio: '8 / 6' }}>
+      <div className="flex-1 min-h-0 w-full flex items-stretch justify-center px-1 pb-1">
+        <div className="relative w-full h-full max-w-none rounded-xl border border-amber-700/50 bg-gradient-to-br from-[#59402B] via-[#302014] to-[#1B120C] shadow-[inset_0_0_55px_rgba(0,0,0,.65)] overflow-hidden">
           <div className="absolute inset-2 rounded-xl border border-amber-300/10 pointer-events-none" />
           <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #D7A65A 0, transparent 60%)' }} />
           {state.tiles.filter((t) => !t.removed).sort((a, b) => a.z - b.z).map((tile) => {
@@ -411,21 +411,20 @@ export const TayalChalGame: React.FC<Props> = ({
                    free ? 'border-[#E6C98D] bg-gradient-to-br from-[#FFF5D9] to-[#DCC18A] text-[#4A2D18] shadow-[2px_4px_0_#7B542D] active:scale-95' :
                    'border-[#92744D] bg-gradient-to-br from-[#9B8059] to-[#6B5236] text-[#CDBB9D] opacity-80')}
                 style={{
-                  left: (tile.x * 11.55 + tile.z * 0.75) + '%',
-                  top: (tile.y * 15.0 - tile.z * 1.2) + '%',
-                  width: '12.3%', height: '17.5%',
+                  left: (tile.x * 12.0 + tile.z * 0.8) + '%',
+                  top: (tile.y * 16.0 - tile.z * 1.3) + '%',
+                  width: '11.4%', height: '15.5%',
                   zIndex: 10 + tile.z,
                 }}
               >
-                <span className="text-[clamp(14px,3.8vw,25px)] leading-none">{tile.face}</span>
-                <span className="text-[clamp(6px,1.3vw,9px)] font-bold leading-none">{tile.label}</span>
+                <span className="text-[clamp(20px,6vw,42px)] leading-none drop-shadow-sm">{tile.face}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 pb-3 space-y-2">
+      <div className="w-full shrink-0 px-3 sm:px-5 pt-1 pb-2 space-y-1.5">
         <div className="flex items-center justify-center gap-2 flex-wrap">
           <button type="button" onClick={handleHint} disabled={state.finished} className="flex items-center gap-1.5 rounded-xl bg-sky-700/80 hover:bg-sky-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Lightbulb className="w-4 h-4" /> सङ्केत</button>
           <button type="button" onClick={() => void handleShuffle()} disabled={!isMyTurn || busy || state.finished} className="flex items-center gap-1.5 rounded-xl bg-violet-700/80 hover:bg-violet-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Shuffle className="w-4 h-4" /> फेरबदल</button>
