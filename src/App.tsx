@@ -1599,7 +1599,7 @@ function GameShell() {
       }`}
     >
       {/* Compact Game HUD Header */}
-      <header className="h-16 px-4 sm:px-6 border-b border-amber-500/15 bg-[#17120E]/95 flex items-center justify-between gap-4 shrink-0 z-30">
+      <header className="sticky top-0 h-16 min-h-16 px-3 sm:px-6 border-b border-amber-500/15 bg-[#17120E]/95 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 z-50 shadow-lg">
         <button
           type="button"
           onClick={handleExitGame}
@@ -1858,13 +1858,13 @@ function GameShell() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
               {GAMES_CATALOG.map((game) => (
                 <article
                   key={game.id}
-                  className="bg-[#1C1510] border border-amber-500/20 rounded-2xl overflow-hidden flex flex-col shadow-lg hover:border-amber-400/45 transition-colors"
+                  className="min-w-0 bg-[#1C1510] border border-amber-500/20 rounded-xl sm:rounded-2xl overflow-hidden flex flex-col shadow-lg hover:border-amber-400/45 transition-colors"
                 >
-                  <div className="relative aspect-[16/10] w-full bg-[#261C15] overflow-hidden">
+                  <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full bg-[#261C15] overflow-hidden">
                     <img
                       src={game.image}
                       alt={game.titleNe}
@@ -1874,23 +1874,23 @@ function GameShell() {
                     <div className="absolute inset-0 bg-gradient-to-t from-[#1C1510] via-transparent to-transparent" />
                   </div>
 
-                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#A89682]">
+                  <div className="p-2 sm:p-5 flex-1 flex flex-col justify-between gap-2 sm:gap-4">
+                    <div className="space-y-1 sm:space-y-1.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 text-[9px] sm:text-xs text-[#A89682]">
                         <span>{game.titleEn}</span>
                         <span>{game.playersLabel}</span>
                       </div>
-                      <h3 className="font-display text-xl font-semibold text-[#FAF5EB]">
+                      <h3 className="font-display text-xs sm:text-xl font-semibold text-[#FAF5EB] leading-tight">
                         {game.titleNe}
                       </h3>
-                      <p className="text-sm text-[#CBBBA6] leading-snug">{game.subtitle}</p>
+                      <p className="hidden sm:block text-sm text-[#CBBBA6] leading-snug">{game.subtitle}</p>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+                    <div className="grid grid-cols-1 gap-1.5 pt-1.5 sm:pt-2 border-t border-white/10">
                       <button
                         type="button"
                         onClick={() => handleStartAiGame(game.id)}
-                        className={`py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                        className={`py-2 px-1 sm:py-2.5 sm:px-3 rounded-lg sm:rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[9px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap ${
                           hasUnresolvedRoom ? 'opacity-55' : ''
                         }`}
                       >
