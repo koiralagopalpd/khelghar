@@ -386,6 +386,9 @@ export const TayalChalGame: React.FC<Props> = ({
         <span>{isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (opponentName + ' को पालो…')}</span>
         <span>{remainingTiles} टायल बाँकी · {freeTiles.length} खुला</span>
       </div>
+      <div className="w-full max-w-5xl mx-auto px-3 sm:px-5 pb-2 text-center text-[10px] sm:text-xs text-[#CBBBA6]">
+        एउटै चित्र भएका २ खुला टायल छान्नुहोस् · जोडी +१० · गलत जोडी −२ · लगातार जोडीमा बोनस +५
+      </div>
 
       <div className="flex-1 min-h-0 flex items-center justify-center px-2 pb-2">
         <div className="relative w-full max-w-[680px] rounded-2xl border border-amber-700/40 bg-gradient-to-br from-[#4B3020] via-[#342316] to-[#21170F] shadow-[inset_0_0_45px_rgba(0,0,0,.45)] overflow-hidden" style={{ aspectRatio: '8 / 6' }}>
@@ -426,7 +429,7 @@ export const TayalChalGame: React.FC<Props> = ({
         <div className="flex items-center justify-center gap-2 flex-wrap">
           <button type="button" onClick={handleHint} disabled={state.finished} className="flex items-center gap-1.5 rounded-xl bg-sky-700/80 hover:bg-sky-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Lightbulb className="w-4 h-4" /> सङ्केत</button>
           <button type="button" onClick={() => void handleShuffle()} disabled={!isMyTurn || busy || state.finished} className="flex items-center gap-1.5 rounded-xl bg-violet-700/80 hover:bg-violet-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Shuffle className="w-4 h-4" /> फेरबदल</button>
-          <button type="button" onClick={() => void handleUndo()} disabled={!canUndo || busy} className="flex items-center gap-1.5 rounded-xl bg-amber-700/80 hover:bg-amber-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Undo2 className="w-4 h-4" /> Undo</button>
+          <button type="button" onClick={() => void handleUndo()} disabled={!canUndo || busy} className="flex items-center gap-1.5 rounded-xl bg-amber-700/80 hover:bg-amber-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Undo2 className="w-4 h-4" /> फिर्ता</button>
           <button type="button" onClick={() => { setLocalState(createInitialTayalChalState(state.level)); setSelected([]); scoreLock.current = false; }} disabled={mode === 'online'} className="flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-2 text-xs font-semibold disabled:opacity-30"><RotateCcw className="w-4 h-4" /> फेरि</button>
         </div>
         <div className="min-h-5 text-center text-xs text-amber-200">{notice || state.lastEvent}</div>
