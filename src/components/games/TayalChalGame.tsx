@@ -452,7 +452,7 @@ export const TayalChalGame: React.FC<Props> = ({
           </div>
         </div>
       )}
-      {onSendInGameChat && <div className="fixed bottom-4 right-4 z-40"><InGameChatTrigger onSend={onSendInGameChat} /></div>}
+      {onSendInGameChat && <div className="fixed bottom-4 right-4 z-40"><InGameChatTrigger onSend={onSendInGameChat} allowTyping={mode === 'online' && room?.status === 'waiting'} /></div>}
     </div>
   );
 };
