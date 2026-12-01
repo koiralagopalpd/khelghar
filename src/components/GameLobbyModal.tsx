@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Globe, Lock, Play, Users, X } from 'lucide-react';
+import { Copy, Play, Users, X } from 'lucide-react';
 import { FriendRequest, GAMES_CATALOG, GameRoom, GameType, RoomControlMeta, UserProfile } from '../types/game';
 import {
   createGameRoom,
@@ -88,8 +88,7 @@ export const GameLobbyModal: React.FC<Props> = ({
         : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo'));
     }
   }, [isOpen, initialGameType]);
-  const [maxPlayers, setMaxPlayers] = useState(2);
-  const [isPublic, setIsPublic] = useState(true);
+  const [maxPlayers, setMaxPlayers] = useState(() => GROUP_GAMES_CATALOG[0]?.playerCounts.find((count) => count > 2) ?? 3);
   const [joinCode, setJoinCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -184,7 +183,7 @@ export const GameLobbyModal: React.FC<Props> = ({
         gameType: selectedGame,
         maxPlayers: playersCount,
         isPublic,
-        initialGameState: buildRoomInitialState(selectedGame, playersCount),
+        isPublic: false,
       });
       onRoomJoined(room);
     } catch (err) {
@@ -491,26 +490,6 @@ export const GameLobbyModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 text-xs ml-auto">
-                  <button
-                    type="button"
-                    onClick={() => setIsPublic(true)}
-                    className={`px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer ${
-                      isPublic ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6]'
-                    }`}
-                  >
-                    <Globe className="w-3.5 h-3.5" /> Public
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsPublic(false)}
-                    className={`px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer ${
-                      !isPublic ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6]'
-                    }`}
-                  >
-                    <Lock className="w-3.5 h-3.5" /> Private
-                  </button>
-                </div>
               </div>
 
               <button
