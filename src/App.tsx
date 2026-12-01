@@ -1915,7 +1915,6 @@ function GameShell() {
                 onClick={() => {
                   setSelectedGameForSocial(gameChoice);
                   setGameChoice(null);
-                  setShowGameRules(false);
                   setShowSocialDrawer(true);
                 }}
                 className="w-full min-h-14 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-2xl font-semibold flex items-center justify-center gap-2"
