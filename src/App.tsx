@@ -1073,7 +1073,7 @@ function GameShell() {
         // Group host waits on the selected game's actual board, not in a separate lobby.
         setPlayMode('online');
         setActiveGame(fresh.gameType);
-        setShowLobbyModal(true);
+        setShowLobbyModal(false);
         setShowSocialDrawer(false);
       }
     } catch {
@@ -1086,7 +1086,7 @@ function GameShell() {
       } else {
         setPlayMode('online');
         setActiveGame(room.gameType);
-        setShowLobbyModal(true);
+        setShowLobbyModal(false);
       }
     }
   };
@@ -2281,8 +2281,13 @@ function GameShell() {
           setShowAuthModal(true);
         }}
         onRoomJoined={(room) => {
-          if (room) handleEnterRoom(room);
-          else setActiveRoom(null);
+          if (room) {
+            setShowLobbyModal(false);
+            setSelectedGameForSocial(null);
+            void handleEnterRoom(room);
+          } else {
+            setActiveRoom(null);
+          }
         }}
         onReopenRoom={handleRequestReplayPausedRoom}
         onDismissRoom={handleDismissOrCancelRoom}
