@@ -17,6 +17,8 @@ export class GameRoomHub {
       if (!player?.uid || !player?.username) return Response.json({error:"Invalid player"},{status:400});
       if (room.playerUids.includes(player.uid)) return Response.json({room});
       if (room.status !== "waiting") return Response.json({error:"यो खेल पहिले नै सुरु भइसकेको छ।"},{status:409});
+      const invite=room.gameState?._invite;
+      if (!invite || invite.toUid!==player.uid || invite.cancelled || Number(invite.expiresAtMs)<=Date.now()) return Response.json({error:"यो निमन्त्रणा तपाईंका लागि होइन वा म्याद सकिएको छ।"},{status:403});
       if (room.playerUids.length >= room.maxPlayers) return Response.json({error:"यो रुम भरिइसकेको छ।"},{status:409});
       const next = {...room,playerUids:[...room.playerUids,player.uid],players:[...room.players,{...player,seatIndex:room.players.length}],updatedAt:Date.now()};
       await this.state.storage.put("room",next);
