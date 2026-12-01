@@ -55,6 +55,7 @@ interface Props {
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
   onOpenMultiplayer: () => void;
+  selectedGame?: GameType | null;
   onStartAiGame: (gameType: GameType) => void;
 }
 
@@ -69,6 +70,7 @@ export const SocialDrawer: React.FC<Props> = ({
   onEnterRoom,
   onStartOutgoingChallenge,
   onOpenMultiplayer,
+  selectedGame = null,
   onStartAiGame,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard' | 'ai'>(() => {
@@ -367,7 +369,14 @@ export const SocialDrawer: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('ai')}
+            onClick={() => {
+              if (selectedGame) {
+                onStartAiGame(selectedGame);
+                onClose();
+              } else {
+                setTab('ai');
+              }
+            }}
             className={`flex-1 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
               tab === 'ai' ? 'bg-violet-600 text-white' : 'bg-violet-600/15 text-violet-200 border border-violet-500/30 hover:bg-violet-600/25'
             }`}
@@ -608,7 +617,11 @@ export const SocialDrawer: React.FC<Props> = ({
                 <h3 className="text-sm font-semibold text-violet-200">AI सँग खेल्नुहोस्</h3>
                 <p className="text-xs text-[#A89682] mt-1">खेल छान्नुहोस् र AI विरुद्ध सुरु गर्नुहोस्।</p>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              {selectedGame ? (
+                <button type="button" disabled={hasUnresolvedRoom} onClick={() => { onStartAiGame(selectedGame); onClose(); }} className="w-full p-4 rounded-xl bg-violet-600/20 border border-violet-500/30 text-sm text-violet-100">
+                  {GAMES_CATALOG.find((g) => g.id === selectedGame)?.titleNe} सुरु गर्नुहोस्
+                </button>
+              ) : <div className="grid grid-cols-2 gap-2">
                 {GAMES_CATALOG.map((game) => (
                   <button
                     key={game.id}
@@ -624,7 +637,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <div className="text-[10px] text-[#A89682] mt-0.5">{game.titleEn}</div>
                   </button>
                 ))}
-              </div>
+              </div>}
               {hasUnresolvedRoom && (
                 <p className="text-xs text-amber-300 text-center">पहिले चालु वा रोकिएको अनलाइन खेल समाप्त वा खारेज गर्नुहोस्।</p>
               )}
@@ -674,7 +687,11 @@ export const SocialDrawer: React.FC<Props> = ({
                         disabled={inviting || hasUnresolvedRoom}
                         onClick={() => {
                           setInviteError('');
-                          setShowInvitePicker(!showInvitePicker);
+                          if (selectedGame) {
+                            void handleInviteFriendToGame(selectedGame);
+                          } else {
+                            setShowInvitePicker(!showInvitePicker);
+                          }
                         }}
                         className="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
