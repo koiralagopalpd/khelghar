@@ -31,6 +31,7 @@ import {
   sendChatMessage,
   sendFriendRequest,
   subscribeChatMessages,
+  updateGameRoom,
 } from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
@@ -55,9 +56,10 @@ interface Props {
   hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
-  onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile) => void;
+  onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile, keepRoom?: boolean) => void;
   onOpenMultiplayer: () => void;
   selectedGame?: GameType | null;
+  activeRoom?: GameRoom | null;
   onStartAiGame: (gameType: GameType) => void;
 }
 
@@ -73,6 +75,7 @@ export const SocialDrawer: React.FC<Props> = ({
   onStartOutgoingChallenge,
   onOpenMultiplayer,
   selectedGame = null,
+  activeRoom = null,
   onStartAiGame,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard' | 'ai'>(() => {
@@ -251,7 +254,8 @@ export const SocialDrawer: React.FC<Props> = ({
 
   const handleInviteFriendToGame = async (gameType: GameType) => {
     if (!currentUser || !activeFriend || inviting) return;
-    if (hasUnresolvedRoom) {
+    const invitingIntoWaitingGroup = activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '');
+    if (hasUnresolvedRoom && !invitingIntoWaitingGroup) {
       setInviteError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई समाप्त वा खारेज गर्नुहोस्।');
       setShowInvitePicker(false);
       return;
@@ -271,6 +275,37 @@ export const SocialDrawer: React.FC<Props> = ({
 
       setShowInvitePicker(false);
       const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
+      if (invitingIntoWaitingGroup && activeRoom) {
+        if (activeRoom.players.length >= activeRoom.maxPlayers) {
+          setInviteError('Group Room का सबै सिट भरिएका छन्।');
+          return;
+        }
+        const expiresAtMs = getServerNowMs() + 45_000;
+        const updated = await updateGameRoom(activeRoom, {
+          gameState: {
+            ...activeRoom.gameState,
+            _invite: {
+              toUid: freshFriend.uid,
+              toName: freshFriend.displayName,
+              fromUid: currentUser.uid,
+              fromName: currentUser.displayName,
+              expiresAtMs,
+              preserveRoom: true,
+            },
+          },
+        });
+        await sendChatMessage({
+          sender: currentUser,
+          recipientUid: freshFriend.uid,
+          text: `👥 ${gameMeta.titleNe} Group Room मा आउन निमन्त्रणा (Room: ${activeRoom.roomCode})`,
+          inviteRoomId: activeRoom.id,
+          inviteGameType: 'CHALLENGE',
+        });
+        onStartOutgoingChallenge(updated, freshFriend, true);
+        setInviteError('');
+        setStatusMsg(`${freshFriend.displayName} लाई Group Room मा बोलाइयो।`);
+        return;
+      }
       const baseState = buildInitialGameState(gameType);
       const inviteExpiresAtMs = Date.now() + 45_000;
       const room = await createGameRoom({
