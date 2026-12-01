@@ -305,10 +305,11 @@ export const TayalChalGame: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (mode !== 'ai' || state.finished || state.turnSeat !== 1 || remaining <= 0 || aiLock.current) return;
+    if (mode !== 'ai' || state.finished || state.turnSeat !== 1 || aiLock.current) return;
     aiLock.current = true;
     const timer = setTimeout(async () => {
       try {
+        if (Date.now() >= state.turnEndsAtMs || state.finished || state.turnSeat !== 1) return;
         const pair = findPair(state.tiles);
         if (pair) await applyPair(pair[0], pair[1], 1, 'ai');
         else {
@@ -321,8 +322,11 @@ export const TayalChalGame: React.FC<Props> = ({
         setClock(Date.now());
       }
     }, 950);
-    return () => clearTimeout(timer);
-  }, [mode, state, remaining]);
+    return () => {
+      clearTimeout(timer);
+      aiLock.current = false;
+    };
+  }, [mode, state.turnSeat, state.lastActionAtMs, state.turnEndsAtMs, state.finished]);
 
   useEffect(() => {
     if (!state.finished || !currentUser || scoreLock.current) return;
