@@ -36,11 +36,13 @@ import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
+import { createInitialTayalChalState } from './games/TayalChalGame';
 
 function buildInitialGameState(gameType: GameType): Record<string, unknown> {
   if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'kaudi_ludo') return createInitialKaudiLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'bagh_chal') return createInitialBaghChalState() as unknown as Record<string, unknown>;
+  if (gameType === 'tayal_chal') return createInitialTayalChalState(1, getServerNowMs()) as unknown as Record<string, unknown>;
   return createInitialCarromState(2) as unknown as Record<string, unknown>;
 }
 
