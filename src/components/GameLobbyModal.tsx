@@ -73,11 +73,9 @@ export const GameLobbyModal: React.FC<Props> = ({
   onReopenRoom,
   onDismissRoom,
 }) => {
-  const [selectedGame, setSelectedGame] = useState<GameType>(() => {
+  const [selectedGame, setSelectedGame] = useState<GameType | null>(() => {
     const requested = GAMES_CATALOG.find((game) => game.id === initialGameType);
-    return requested?.playerCounts.some((count) => count > 2)
-      ? (initialGameType as GameType)
-      : (GROUP_GAMES_CATALOG[0]?.id ?? 'pasa_ludo');
+    return requested?.playerCounts.some((count) => count > 2) ? (initialGameType as GameType) : null;
   });
 
   useEffect(() => {
@@ -173,6 +171,7 @@ export const GameLobbyModal: React.FC<Props> = ({
       onRequireLogin();
       return;
     }
+    if (!selectedGame) return;
     if (hasUnresolvedRoom) {
       setError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई पूरा वा खारेज गर्नुहोस्।');
       return;
