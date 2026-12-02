@@ -59,6 +59,20 @@ export default {
       return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
     }
     if(path.startsWith("/api/room-hub/")){
+      const roomChatMatch=path.match(/^\/api\/room-hub\/([^/]+)\/broadcast$/);
+      if(roomChatMatch && req.method==="POST"){
+        const roomId=decodeURIComponent(roomChatMatch[1]);
+        const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
+        const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any);
+        const room=state.room;
+        if(!room || !room.playerUids?.includes(user.uid)) return json({error:"तपाईं यो Group Room को सदस्य हुनुहुन्न।"},403);
+        const body=await req.json() as any;
+        const text=String(body.text||"").trim().slice(0,240);
+        if(!text) return json({ok:true});
+        const event={type:"room:chat",roomId,senderUid:user.uid,senderName:String(user.displayName||user.username||"खेलाडी").slice(0,40),text,id:crypto.randomUUID()};
+        const sent=await hub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
+        return new Response(sent.body,{status:sent.status,headers:{"content-type":"application/json"}});
+      }
       const hubParts=path.slice("/api/room-hub/".length).split("/");const roomId=decodeURIComponent(hubParts[0]||"");const action=hubParts[1]||"";
       if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
       const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
