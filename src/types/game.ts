@@ -159,16 +159,6 @@ export const GAMES_CATALOG: GameMeta[] = [
     accentColor: '#10B981',
   },
   {
-    id: 'yatra',
-    titleNe: 'यात्रा',
-    titleEn: 'Nepal Journey',
-    subtitle: 'आफ्नो जिल्लाबाट काठमाडौंसम्म वास्तविक सडक नक्सामा Candy Match यात्रा · १००+ चौतारी',
-    playersLabel: 'एकल खेल',
-    playerCounts: [1],
-    image: '/assets/yatra-card.svg',
-    accentColor: '#16A34A',
-  },
-  {
     id: 'tayal_chal',
     titleNe: 'तायलचाल',
     titleEn: 'तायलचाल',
@@ -177,5 +167,15 @@ export const GAMES_CATALOG: GameMeta[] = [
     playerCounts: [2],
     image: '/assets/tayalchal-card.svg',
     accentColor: '#D4A64A',
+  },
+  {
+    id: 'yatra',
+    titleNe: 'यात्रा',
+    titleEn: 'Nepal Journey',
+    subtitle: 'आफ्नो जिल्लाबाट काठमाडौंसम्म वास्तविक सडक नक्सामा Candy Match यात्रा · १००+ चौतारी',
+    playersLabel: 'एकल खेल',
+    playerCounts: [1],
+    image: '/assets/yatra-card.svg',
+    accentColor: '#16A34A',
   },
 ];
