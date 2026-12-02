@@ -153,6 +153,7 @@ function GameShell() {
   const [groupRoomMessages, setGroupRoomMessages] = useState<Array<{id:string;senderUid:string;senderName:string;text:string;createdAt:number}>>([]);
   const [showGroupRoomChat, setShowGroupRoomChat] = useState(false);
   const [groupRoomChatDraft, setGroupRoomChatDraft] = useState('');
+  const groupChatLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
   const lastSeenThreadAtRef = useRef<Record<string, number>>({});
@@ -2328,7 +2329,30 @@ function GameShell() {
               <div className="max-h-52 min-h-24 space-y-2 overflow-y-auto p-3">
                 {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-[#A89682]">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
                   <div key={message.id} className={`flex ${message.senderUid === profile?.uid ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-amber-600/30 text-amber-50' : 'bg-white/10 text-[#F5EFE6]'}`}>
+                    <div
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (!window.confirm('यो सन्देश आफ्नो मोबाइलको Chat History बाट हटाउने?')) return;
+                        setGroupRoomMessages((previous) => {
+                          const next = previous.filter((item) => item.id !== message.id);
+                          try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
+                          return next;
+                        });
+                      }}
+                      onTouchStart={() => {
+                        groupChatLongPressRef.current = setTimeout(() => {
+                          if (!window.confirm('यो सन्देश आफ्नो मोबाइलको Chat History बाट हटाउने?')) return;
+                          setGroupRoomMessages((previous) => {
+                            const next = previous.filter((item) => item.id !== message.id);
+                            try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
+                            return next;
+                          });
+                        }, 650);
+                      }}
+                      onTouchEnd={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
+                      onTouchMove={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
+                      className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-amber-600/30 text-amber-50' : 'bg-white/10 text-[#F5EFE6]'}`}
+                    >
                       <div className="mb-0.5 text-[9px] opacity-70">{message.senderUid === profile?.uid ? 'तपाईं' : message.senderName}</div>
                       <p className="break-words text-xs">{message.text}</p>
                     </div>
