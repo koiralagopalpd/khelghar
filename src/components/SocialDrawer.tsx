@@ -556,17 +556,7 @@ export const SocialDrawer: React.FC<Props> = ({
             </h2>
             {tab === 'chat' && activeFriend && (
               <p className="text-[10px] text-[#A89682] truncate">
-                {activeFriend.displayName} · {isUserOnline(activeFriend, nowTick)
-                  ? 'Online'
-                  : (() => {
-                      const last = toMillis(activeFriend.updatedAt);
-                      if (!last) return 'Offline';
-                      const elapsed = Math.max(0, nowTick - last);
-                      if (elapsed < 60000) return 'Last active just now';
-                      if (elapsed < 3600000) return 'Last active ' + Math.floor(elapsed / 60000) + ' min ago';
-                      if (elapsed < 86400000) return 'Last active ' + Math.floor(elapsed / 3600000) + ' hr ago';
-                      return 'Last active ' + Math.floor(elapsed / 86400000) + ' days ago';
-                    })()}
+                {activeFriend.displayName} · {isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
               </p>
             )}
           </div>
