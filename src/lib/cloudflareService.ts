@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
 import { getCurrentCloudflareUser } from './cloudflareAuth';
+import { getPrivateChatItems, savePrivateChatItem } from './privateChatStorage';
 export type Unsubscribe = () => void;
 export const AVATAR_COLORS=['#D97706','#E11D48','#059669','#2563EB','#7C3AED','#EA580C'];
 export const ONLINE_THRESHOLD_MS=75_000;
@@ -32,9 +33,61 @@ export async function respondFriendRequest(id:string,decision:'accepted'|'declin
 export async function removeFriendRequest(id:string){await api('/data/friendRequests/'+encodeURIComponent(id),'DELETE');}
 export async function ensureChatThread(a:string,b:string):Promise<string>{const r=await api<{id:string}>('/data/chats','POST',{uidA:a,uidB:b});return r.id;}
 export async function fetchRecentThreadMessages(chatId:string,uid:string):Promise<ChatMessage[]>{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages');return r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));}
-export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage[])=>void):Unsubscribe{let live=true,messages:ChatMessage[]=[];let since=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null,syncTimer:ReturnType<typeof setInterval>|null=null;const append=(incoming:ChatMessage[])=>{if(!incoming.length)return;const seen=new Set(messages.map(m=>m.id));for(const m of incoming)if(!seen.has(m.id))messages.push(m);messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));messages=messages.slice(-150);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb(messages);};const sync=async()=>{if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);return;}const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));};const connect=()=>{if(!live)return;const protocol=location.protocol==='https:'?'wss:':'ws:';socket=new WebSocket(protocol+'//'+location.host+'/ws/chat/'+encodeURIComponent(chatId));socket.onopen=()=>{void sync().catch(()=>{});};socket.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='chat:message'&&packet.message)append([packet.message as ChatMessage]);}catch{}};socket.onclose=()=>{if(live)retry=setTimeout(connect,10000);};socket.onerror=()=>socket?.close();};void fetchRecentThreadMessages(chatId,uid).then(items=>{if(!live)return;messages=items;since=items.reduce((n,m)=>Math.max(n,toMillis(m.createdAt)),0);cb(messages);connect();}).catch(()=>{if(live)connect();});syncTimer=setInterval(()=>{void sync().catch(()=>{});},300000);return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);socket?.close();};}
+export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage[])=>void):Unsubscribe{
+ let live=true,messages:ChatMessage[]=[];
+ let since=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
+ let syncTimer:ReturnType<typeof setInterval>|null=null;
+ const append=(incoming:ChatMessage[])=>{
+  if(!incoming.length)return;
+  const seen=new Set(messages.map(m=>m.id));
+  for(const m of incoming)if(!seen.has(m.id))messages.push(m);
+  messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));
+  messages=messages.slice(-250);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb(messages);
+ };
+ const syncLocal=async()=>{
+  const local=await getPrivateChatItems(chatId,uid);
+  append(local.map(x=>({...x,inviteRoomId:x.inviteRoomId||'',inviteGameType:x.inviteGameType||''})));
+ };
+ const syncR2=async()=>{
+  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
+  if(!res.ok)throw new Error('Private Chat queue sync failed');
+  const data=await res.json() as {items:any[]};
+  for(const item of data.items||[]){
+   if(item.chatId!==chatId||item.recipientUid!==uid)continue;
+   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
+   if(!content.ok)continue;
+   const blob=await content.blob();
+   const text=await blob.text();
+   await savePrivateChatItem({
+    id:item.id,chatId,senderUid:item.senderUid,senderName:item.senderUid===uid?'तपाईं':'साथी',
+    participants:[item.senderUid,item.recipientUid],text,
+    inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,
+    localUserUid:uid,payloadKind:'text',contentType:item.contentType,blob
+   } as any);
+   await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
+  }
+  await syncLocal();
+ };
+ const sync=async()=>{
+  if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
+  else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
+  await syncR2();
+ };
+ const connect=()=>{
+  if(!live)return;
+  const protocol=location.protocol==='https:'?'wss:':'ws:';
+  socket=new WebSocket(protocol+'//'+location.host+'/ws/chat/'+encodeURIComponent(chatId));
+  socket.onopen=()=>{void sync().catch(()=>{});};
+  socket.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='chat:message'&&packet.message)append([packet.message as ChatMessage]);}catch{}};
+  socket.onclose=()=>{if(live)retry=setTimeout(connect,10000);};
+  socket.onerror=()=>socket?.close();
+ };
+ void sync().then(connect).catch(()=>{if(live)connect();});
+ syncTimer=setInterval(()=>{void sync().catch(()=>{});},5000);
+ return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);socket?.close();};
+}
 export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:any[]}>('/data/chats');cb(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));},undefined,4000);}
-export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string}):Promise<void>{const text=p.text.trim().slice(0,500);if(!text)return;const id=await ensureChatThread(p.sender.uid,p.recipientUid);const saved=await api<{id:string;createdAt:number}>('/data/chats/'+encodeURIComponent(id)+'/messages','POST',{senderName:p.sender.displayName,text,inviteRoomId:p.inviteRoomId,inviteGameType:p.inviteGameType});const message={id:saved.id,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:p.inviteRoomId||'',inviteGameType:p.inviteGameType||'',createdAt:saved.createdAt||Date.now()};await api('/chat-hub/'+encodeURIComponent(id)+'/broadcast','POST',{message}).catch(()=>{});}
+export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string}):Promise<void>{const text=p.text.trim().slice(0,500);if(!text)return;const chatId=await ensureChatThread(p.sender.uid,p.recipientUid);if(p.inviteRoomId||p.inviteGameType){const saved=await api<{id:string;createdAt:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages','POST',{senderName:p.sender.displayName,text,inviteRoomId:p.inviteRoomId,inviteGameType:p.inviteGameType});const message={id:saved.id,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:p.inviteRoomId||'',inviteGameType:p.inviteGameType||'',createdAt:saved.createdAt||Date.now()};await api('/chat-hub/'+encodeURIComponent(chatId)+'/broadcast','POST',{message}).catch(()=>{});return;}const id=crypto.randomUUID(),createdAt=Date.now();const local={id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind:'text' as const,contentType:'text/plain; charset=utf-8'};await savePrivateChatItem(local);const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':chatId,'x-recipient-uid':p.recipientUid,'x-message-id':id,'content-type':'text/plain; charset=utf-8'},body:text});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');}
 export async function sendInGameChatBurst(p:{sender:UserProfile;room:GameRoom;text:string}):Promise<void>{const text=p.text.trim().slice(0,120);if(!text)return;await Promise.all(p.room.players.filter(x=>x.uid!==p.sender.uid).map(x=>sendChatMessage({sender:p.sender,recipientUid:x.uid,text,inviteRoomId:p.room.id,inviteGameType:'INGAME'}).catch(()=>{})));}
 function code(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const random=crypto.getRandomValues(new Uint8Array(6));return Array.from(random,x=>chars[x%chars.length]).join('');}
 export async function createGameRoom(p:{host:UserProfile;gameType:GameType;maxPlayers:number;isPublic:boolean;initialGameState:Record<string,unknown>}):Promise<GameRoom>{const id=code(),player:RoomPlayer={uid:p.host.uid,username:p.host.username,displayName:p.host.displayName,avatarColor:p.host.avatarColor,seatIndex:0};const room:GameRoom={id,roomCode:id,gameType:p.gameType,hostUid:p.host.uid,hostName:p.host.displayName.slice(0,40),status:'waiting',maxPlayers:Math.min(4,Math.max(2,p.maxPlayers)),playerUids:[p.host.uid],players:[player],currentTurnSeat:0,winnerUid:'',winnerName:'',isPublic:p.isPublic,moveCount:0,gameState:p.initialGameState,createdAt:Date.now(),updatedAt:Date.now()};const r=await api<{item:GameRoom}>('/data/rooms','POST',room);roomCache.set(id,r.item);try{await api('/room-hub/'+encodeURIComponent(id),'PUT',r.item);}catch(error){roomCache.delete(id);await api('/data/rooms/'+encodeURIComponent(id),'DELETE').catch(()=>{});throw error;}return r.item;}
