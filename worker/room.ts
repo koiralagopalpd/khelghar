@@ -151,7 +151,7 @@ export class GameRoomHub {
     }
     if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
     if (event.type === "music:control") {
-      const allowed = ["play","pause","seek","next","prev","track"];
+      const allowed = ["play","pause","seek","next","prev","track","volume"];
       if (!allowed.includes(String(event.action))) return;
       const state = {...event, serverAt:Date.now()};
       await this.state.storage.put("musicState", state);
