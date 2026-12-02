@@ -3,7 +3,7 @@ import { Music2, Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-reac
 
 declare global { interface Window { SC?: any; } }
 
-type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track' | 'volume';
+type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track';
 const PLAYLIST_URL = 'https://api.soundcloud.com/playlists/soundcloud%3Aplaylists%3A2338564695';
 const PLAYER_URL = 'https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/playlists/soundcloud%253Aplaylists%253A2338564695&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false&visual=false';
 
@@ -36,10 +36,6 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       const done = () => window.setTimeout(() => { applyingRemoteRef.current = false; }, 1900);
       const position = Math.max(0, Number(event.positionMs) || 0);
       const action = event.action as MusicAction;
-      if (action === 'volume') {
-        const value = Math.max(0, Math.min(100, Number(event.volume) || 0));
-        w.setVolume(value); setVolume(value); done(); return;
-      }
       if (action === 'next') { w.next(); done(); return; }
       if (action === 'prev') { w.prev(); done(); return; }
       if (action === 'track') {
@@ -156,8 +152,6 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
     setVolume(next);
     if (!readyRef.current || !widgetRef.current) return;
     widgetRef.current.setVolume(next);
-    const socket = socketRef.current;
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'music:control', action: 'volume', volume: next, sentAt: Date.now() }));
   };
 
   return (
