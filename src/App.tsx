@@ -152,6 +152,7 @@ function GameShell() {
   const [chatBubbles, setChatBubbles] = useState<Record<string, string>>({});
   const [groupRoomMessages, setGroupRoomMessages] = useState<Array<{id:string;senderUid:string;senderName:string;text:string;createdAt:number}>>([]);
   const [showGroupRoomChat, setShowGroupRoomChat] = useState(false);
+  const [groupRoomChatDraft, setGroupRoomChatDraft] = useState('');
 
   const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
   const lastSeenThreadAtRef = useRef<Record<string, number>>({});
@@ -2309,6 +2310,48 @@ function GameShell() {
           });
         }}
       />
+
+      {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
+        <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
+          {showGroupRoomChat && (
+            <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-amber-400/30 bg-[#1E1712]/95 shadow-2xl backdrop-blur-md">
+              <header className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+                <strong className="text-xs text-amber-100">👥 Group Room Chat · {activeRoom.players.length}/{activeRoom.maxPlayers}</strong>
+                <button type="button" onClick={() => setShowGroupRoomChat(false)} className="rounded-md p-1 text-[#CBBBA6] hover:bg-white/10" aria-label="च्याट बन्द"><X className="h-4 w-4" /></button>
+              </header>
+              <div className="max-h-52 min-h-24 space-y-2 overflow-y-auto p-3">
+                {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-[#A89682]">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
+                  <div key={message.id} className={`flex ${message.senderUid === profile?.uid ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-amber-600/30 text-amber-50' : 'bg-white/10 text-[#F5EFE6]'}`}>
+                      <div className="mb-0.5 text-[9px] opacity-70">{message.senderUid === profile?.uid ? 'तपाईं' : message.senderName}</div>
+                      <p className="break-words text-xs">{message.text}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                const value = groupRoomChatDraft.trim();
+                if (!value || !activeRoom) return;
+                const message = { id: crypto.randomUUID(), senderUid: profile?.uid || '', senderName: profile?.displayName || 'तपाईं', text: value.slice(0,240), createdAt: Date.now() };
+                setGroupRoomMessages((previous) => {
+                  const next = [...previous, message].slice(-100);
+                  try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
+                  return next;
+                });
+                void sendGroupRoomChat(activeRoom.id, value).catch(() => showToast('सन्देश पठाउन सकिएन।', 'warn'));
+                setGroupRoomChatDraft('');
+              }} className="flex gap-1.5 border-t border-white/10 p-2">
+                <input value={groupRoomChatDraft} onChange={(event) => setGroupRoomChatDraft(event.target.value)} maxLength={240} placeholder="सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400" />
+                <button type="submit" disabled={!groupRoomChatDraft.trim()} className="rounded-lg bg-amber-600 px-3 text-xs font-bold text-white disabled:opacity-40">पठाऊ</button>
+              </form>
+            </section>
+          )}
+          <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#1E1712]/95 px-3 py-2 text-xs font-bold text-amber-100 shadow-xl">
+            💬 Group Chat {groupRoomMessages.length > 0 && <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] text-black">{groupRoomMessages.length}</span>}
+          </button>
+        </div>
+      )}
 
       <GameLobbyModal
         initialGameType={selectedGameForSocial}
