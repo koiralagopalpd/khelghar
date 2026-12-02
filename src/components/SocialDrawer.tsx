@@ -149,6 +149,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [voicePreview, setVoicePreview] = useState<File | null>(null);
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showChatMenu, setShowChatMenu] = useState(false);
+  const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const [deletingChat, setDeletingChat] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
@@ -221,6 +222,18 @@ export const SocialDrawer: React.FC<Props> = ({
     const poll = setInterval(loadFriends, 12_000);
     return () => clearInterval(poll);
   }, [friendRequests, currentUser, isOpen]);
+
+  // Close the chat options menu whenever the user taps outside it.
+  useEffect(() => {
+    if (!showChatMenu) return;
+    const closeOnOutsideTap = (event: PointerEvent) => {
+      if (chatMenuRef.current && !chatMenuRef.current.contains(event.target as Node)) {
+        setShowChatMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutsideTap);
+    return () => document.removeEventListener('pointerdown', closeOnOutsideTap);
+  }, [showChatMenu]);
 
   // Android/browser Back from an individual chat returns to the friends list.
   useEffect(() => {
@@ -612,33 +625,46 @@ export const SocialDrawer: React.FC<Props> = ({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
-              <>
+              <div ref={chatMenuRef} className="relative">
                 <button
                   type="button"
-                  disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
-                  onClick={() => {
-                    setInviteError('');
-                    if (selectedGame) void handleInviteFriendToGame(selectedGame);
-                    else setShowInvitePicker((value) => !value);
-                  }}
-                  className="whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-2 text-[10px] font-semibold text-emerald-200 disabled:opacity-50"
+                  onClick={() => setShowChatMenu(value => !value)}
+                  className="rounded-lg p-2 text-[#D8C6AE] hover:bg-white/10"
+                  aria-label="च्याट विकल्प"
+                  aria-expanded={showChatMenu}
                 >
-                  खेल अनुरोध
-                </button>
-                <button type="button" onClick={() => setShowChatMenu(value => !value)} className="rounded-lg p-2 text-[#D8C6AE] hover:bg-white/10" aria-label="च्याट विकल्प">
                   <MoreVertical className="h-4 w-4" />
                 </button>
-              </>
-            )}
-            {showChatMenu && tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
-              <div className="absolute right-12 top-12 z-40 w-52 rounded-xl border border-white/15 bg-[#2A2018] p-1.5 shadow-2xl">
-                <button type="button" disabled={deletingChat} onClick={() => {
-                  setShowChatMenu(false);
-                  if (window.confirm('यो साथीसँगको पुरानो च्याट इतिहास तपाईंको खाताबाट हटाउने? अर्को व्यक्तिको च्याटमा असर पर्दैन।')) void handleDeleteChatHistory();
-                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15 disabled:opacity-50">
-                  <Trash2 className="h-4 w-4" />
-                  {deletingChat ? 'हटाउँदै…' : 'च्याट हिस्ट्री मेटाउनुहोस्'}
-                </button>
+                {showChatMenu && (
+                  <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-xl border border-white/15 bg-[#2A2018] p-1.5 shadow-2xl">
+                    <button
+                      type="button"
+                      disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
+                      onClick={() => {
+                        setShowChatMenu(false);
+                        setInviteError('');
+                        if (selectedGame) void handleInviteFriendToGame(selectedGame);
+                        else setShowInvitePicker(value => !value);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50"
+                    >
+                      <Gamepad2 className="h-4 w-4" />
+                      खेल अनुरोध
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingChat}
+                      onClick={() => {
+                        setShowChatMenu(false);
+                        if (window.confirm('यो साथीसँगको पुरानो च्याट इतिहास तपाईंको खाताबाट हटाउने? अर्को व्यक्तिको च्याटमा असर पर्दैन।')) void handleDeleteChatHistory();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      {deletingChat ? 'हटाउँदै…' : 'च्याट हिस्ट्री मेटाउनुहोस्'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             <button
