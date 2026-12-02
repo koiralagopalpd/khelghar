@@ -768,53 +768,17 @@ export const SocialDrawer: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Khelghar is a built-in friend; selecting it opens the same Private Room view. */}
-              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setTab('chat'); } }} className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-lg">🤖</div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-bold text-violet-100">Khelghar</span>
-                      <span className="text-[10px] text-emerald-300">सधैँ उपलब्ध</span>
-                    </div>
-                    <div className="text-[10px] text-violet-200/70">तपाईंको खेल्ने साथी</div>
+              {/* Khelghar appears as a normal friend; games are started from inside its Private Room. */}
+              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); } }} className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
+                <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-lg">🤖</div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-violet-100">Khelghar</span>
+                    <span className="text-[10px] text-emerald-300">सधैँ उपलब्ध</span>
                   </div>
+                  <div className="text-[10px] text-violet-200/70">तपाईंको खेल्ने साथी</div>
                 </div>
-                {activeRoom?.status === 'waiting' && activeRoom.maxPlayers > 2 ? (
-                  <button type="button" onClick={(event) => { event.stopPropagation(); void handleAddKhelgharToCurrentGroup(); }}
-                    disabled={inviting || activeRoom.playerUids.includes('khelghar-ai') || activeRoom.players.length >= activeRoom.maxPlayers}
-                    className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-2 text-[10px] font-bold text-white disabled:opacity-40">
-                    {activeRoom.playerUids.includes('khelghar-ai') ? 'जोडिएको' : inviting ? '…' : 'Group मा थप्नुहोस्'}
-                  </button>
-                ) : (
-                  <button type="button" onClick={(event) => { event.stopPropagation();
-                    if (selectedGame) {
-                      onStartAiGame(selectedGame);
-                      onClose();
-                    } else {
-                      setShowKhelgharGamePicker((value) => !value);
-                    }
-                  }}
-                    disabled={hasUnresolvedRoom}
-                    className="shrink-0 rounded-lg bg-violet-600/30 px-2.5 py-2 text-[10px] font-bold text-violet-100 disabled:opacity-40">
-                    खेल्नुहोस्
-                  </button>
-                )}
               </div>
-              {showKhelgharGamePicker && (
-                <div className="rounded-xl border border-violet-400/25 bg-violet-950/20 p-3 space-y-2">
-                  <div className="text-xs font-semibold text-violet-100">खेलघर सँग खेल्ने खेल छान्नुहोस्</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {GAMES_CATALOG.map((game) => (
-                      <button key={game.id} type="button" disabled={hasUnresolvedRoom}
-                        onClick={() => { onStartAiGame(game.id); onClose(); }}
-                        className="rounded-lg border border-violet-500/25 bg-violet-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
-                        {game.titleNe}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* Accepted Friends List */}
               <div className="space-y-2">
@@ -955,7 +919,30 @@ export const SocialDrawer: React.FC<Props> = ({
                   )}
 
                   {/* Messages Feed */}
-                  {activeFriend.uid === KHELGHAR_CONTACT.uid && <div className="mb-2 rounded-xl border border-violet-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">🤖 नमस्ते! Khelghar को Private Room खुल्यो। यहाँ सन्देश पठाउने र AI बाट जवाफ पाउने सुविधा अर्को चरणमा जोडिनेछ।</div>}
+                  {activeFriend.uid === KHELGHAR_CONTACT.uid && (
+                    <div className="mb-2 space-y-2">
+                      <div className="rounded-xl border border-violet-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">
+                        🤖 नमस्ते! Khelghar को Private Room खुल्यो। AI कुराकानी अर्को चरणमा जोडिनेछ।
+                      </div>
+                      <button type="button" disabled={hasUnresolvedRoom} onClick={() => {
+                        if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
+                        else setShowKhelgharGamePicker((value) => !value);
+                      }} className="w-full rounded-xl border border-violet-400/30 bg-violet-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
+                        🎮 Khelghar सँग खेल्नुहोस्
+                      </button>
+                      {showKhelgharGamePicker && (
+                        <div className="grid grid-cols-2 gap-2 rounded-xl border border-violet-400/25 bg-violet-950/20 p-2">
+                          {GAMES_CATALOG.map((game) => (
+                            <button key={game.id} type="button" disabled={hasUnresolvedRoom}
+                              onClick={() => { onStartAiGame(game.id); onClose(); }}
+                              className="rounded-lg border border-violet-500/25 bg-violet-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
+                              {game.titleNe}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain space-y-2.5 pr-1">
                     {messages.length === 0 ? (
                       <div className="text-center text-xs text-[#8C7A68] py-8">
