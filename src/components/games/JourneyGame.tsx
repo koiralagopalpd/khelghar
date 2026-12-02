@@ -1,0 +1,262 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Bomb, ChevronRight, Compass, Hammer, MapPin, RefreshCw, Rocket, Star, Trophy } from 'lucide-react';
+
+type District = { ne: string; en: string; aliases: string[]; lat: number; lon: number; hq: string };
+type Place = { name: string; type: string; lat: number; lon: number };
+type Checkpoint = { lat: number; lon: number; name: string; kind: string; real: boolean; info: string };
+type L = { map: any; route?: any; markers: any[] };
+
+const KATHMANDU = { lat: 27.7172, lon: 85.3240 };
+const DISTRICTS: District[] = [
+{ne:'ताप्लेजुङ',en:'Taplejung',aliases:['Taplejung'],lat:27.353,lon:87.668,hq:'फुङलिङ'},
+{ne:'पाँचथर',en:'Panchthar',aliases:['Panchthar','Panchthar'],lat:27.146,lon:87.760,hq:'फिदिम'},
+{ne:'इलाम',en:'Ilam',aliases:['Ilam'],lat:26.909,lon:87.928,hq:'इलाम'},
+{ne:'झापा',en:'Jhapa',aliases:['Jhapa'],lat:26.545,lon:87.894,hq:'भद्रपुर'},
+{ne:'मोरङ',en:'Morang',aliases:['Morang'],lat:26.658,lon:87.695,hq:'विराटनगर'},
+{ne:'सुनसरी',en:'Sunsari',aliases:['Sunsari'],lat:26.663,lon:87.274,hq:'इनरुवा'},
+{ne:'धनकुटा',en:'Dhankuta',aliases:['Dhankuta'],lat:26.983,lon:87.349,hq:'धनकुटा'},
+{ne:'तेह्रथुम',en:'Terhathum',aliases:['Terhathum','Tehrathum'],lat:27.128,lon:87.542,hq:'म्याङलुङ'},
+{ne:'संखुवासभा',en:'Sankhuwasabha',aliases:['Sankhuwasabha','Sankhuwa Sabha'],lat:27.375,lon:87.208,hq:'खाँदबारी'},
+{ne:'भोजपुर',en:'Bhojpur',aliases:['Bhojpur'],lat:27.171,lon:87.051,hq:'भोजपुर'},
+{ne:'खोटाङ',en:'Khotang',aliases:['Khotang'],lat:27.213,lon:86.791,hq:'दिक्तेल'},
+{ne:'ओखलढुङ्गा',en:'Okhaldhunga',aliases:['Okhaldhunga'],lat:27.316,lon:86.504,hq:'ओखलढुङ्गा'},
+{ne:'उदयपुर',en:'Udayapur',aliases:['Udayapur'],lat:26.858,lon:86.554,hq:'गाईघाट'},
+{ne:'सप्तरी',en:'Saptari',aliases:['Saptari'],lat:26.646,lon:86.748,hq:'राजविराज'},
+{ne:'सिरहा',en:'Siraha',aliases:['Siraha'],lat:26.655,lon:86.207,hq:'सिरहा'},
+{ne:'धनुषा',en:'Dhanusha',aliases:['Dhanusha'],lat:26.728,lon:85.926,hq:'जनकपुर'},
+{ne:'महोत्तरी',en:'Mahottari',aliases:['Mahottari'],lat:26.650,lon:85.800,hq:'जलेश्वर'},
+{ne:'सर्लाही',en:'Sarlahi',aliases:['Sarlahi'],lat:26.966,lon:85.560,hq:'मलंगवा'},
+{ne:'रौतहट',en:'Rautahat',aliases:['Rautahat'],lat:26.775,lon:85.277,hq:'गौर'},
+{ne:'बारा',en:'Bara',aliases:['Bara'],lat:27.028,lon:84.870,hq:'कलैया'},
+{ne:'पर्सा',en:'Parsa',aliases:['Parsa'],lat:27.010,lon:84.877,hq:'वीरगञ्ज'},
+{ne:'दोलखा',en:'Dolakha',aliases:['Dolakha'],lat:27.668,lon:86.047,hq:'चरिकोट'},
+{ne:'सिन्धुपाल्चोक',en:'Sindhupalchok',aliases:['Sindhupalchok','Sindhupalchowk'],lat:27.951,lon:85.684,hq:'चौतारा'},
+{ne:'रसुवा',en:'Rasuwa',aliases:['Rasuwa'],lat:28.111,lon:85.296,hq:'धुन्चे'},
+{ne:'धादिङ',en:'Dhading',aliases:['Dhading'],lat:27.873,lon:84.898,hq:'धादिङबेसी'},
+{ne:'नुवाकोट',en:'Nuwakot',aliases:['Nuwakot'],lat:27.916,lon:85.166,hq:'विदुर'},
+{ne:'काठमाडौं',en:'Kathmandu',aliases:['Kathmandu','Kathmandu District','Ktm'],lat:27.7172,lon:85.3240,hq:'काठमाडौं'},
+{ne:'भक्तपुर',en:'Bhaktapur',aliases:['Bhaktapur'],lat:27.671,lon:85.429,hq:'भक्तपुर'},
+{ne:'ललितपुर',en:'Lalitpur',aliases:['Lalitpur','Patan'],lat:27.658,lon:85.325,hq:'ललितपुर'},
+{ne:'काभ्रेपलाञ्चोक',en:'Kavrepalanchok',aliases:['Kavre','Kavrepalanchok','Kavrepalanchowk'],lat:27.629,lon:85.521,hq:'धुलिखेल'},
+{ne:'रामेछाप',en:'Ramechhap',aliases:['Ramechhap'],lat:27.326,lon:86.087,hq:'मन्थली'},
+{ne:'सिन्धुली',en:'Sindhuli',aliases:['Sindhuli'],lat:27.253,lon:85.971,hq:'सिन्धुलीमाढी'},
+{ne:'मकवानपुर',en:'Makwanpur',aliases:['Makwanpur'],lat:27.428,lon:85.032,hq:'हेटौँडा'},
+{ne:'चितवन',en:'Chitwan',aliases:['Chitwan'],lat:27.529,lon:84.354,hq:'भरतपुर'},
+{ne:'गोरखा',en:'Gorkha',aliases:['Gorkha'],lat:28.000,lon:84.626,hq:'गोरखा'},
+{ne:'मनाङ',en:'Manang',aliases:['Manang'],lat:28.666,lon:84.023,hq:'चामे'},
+{ne:'मुस्ताङ',en:'Mustang',aliases:['Mustang'],lat:28.998,lon:83.847,hq:'जोमसोम'},
+{ne:'म्याग्दी',en:'Myagdi',aliases:['Myagdi'],lat:28.354,lon:83.568,hq:'बेनी'},
+{ne:'कास्की',en:'Kaski',aliases:['Kaski','Pokhara'],lat:28.2096,lon:83.9856,hq:'पोखरा'},
+{ne:'लमजुङ',en:'Lamjung',aliases:['Lamjung'],lat:28.232,lon:84.386,hq:'बेसीसहर'},
+{ne:'तनहुँ',en:'Tanahun',aliases:['Tanahun'],lat:27.943,lon:84.250,hq:'दमौली'},
+{ne:'नवलपुर',en:'Nawalpur',aliases:['Nawalpur','Nawalparasi East'],lat:27.700,lon:84.100,hq:'कावासोती'},
+{ne:'स्याङ्जा',en:'Syangja',aliases:['Syangja'],lat:28.091,lon:83.872,hq:'स्याङ्जा'},
+{ne:'पर्वत',en:'Parbat',aliases:['Parbat'],lat:28.224,lon:83.689,hq:'कुश्मा'},
+{ne:'बागलुङ',en:'Baglung',aliases:['Baglung'],lat:28.272,lon:83.589,hq:'बागलुङ'},
+{ne:'रुकुम पूर्व',en:'Eastern Rukum',aliases:['Rukum East','Eastern Rukum','Rukum Purba'],lat:28.627,lon:82.628,hq:'रुकुमकोट'},
+{ne:'रोल्पा',en:'Rolpa',aliases:['Rolpa'],lat:28.299,lon:82.642,hq:'लिवाङ'},
+{ne:'प्युठान',en:'Pyuthan',aliases:['Pyuthan'],lat:28.104,lon:82.867,hq:'खलङ्गा'},
+{ne:'गुल्मी',en:'Gulmi',aliases:['Gulmi'],lat:28.075,lon:83.250,hq:'तम्घास'},
+{ne:'अर्घाखाँची',en:'Arghakhanchi',aliases:['Arghakhanchi'],lat:27.979,lon:83.126,hq:'सन्धिखर्क'},
+{ne:'पाल्पा',en:'Palpa',aliases:['Palpa','Tansen'],lat:27.867,lon:83.547,hq:'तानसेन'},
+{ne:'रुपन्देही',en:'Rupandehi',aliases:['Rupandehi','Bhairahawa'],lat:27.505,lon:83.450,hq:'भैरहवा'},
+{ne:'कपिलवस्तु',en:'Kapilvastu',aliases:['Kapilvastu'],lat:27.545,lon:83.054,hq:'तौलिहवा'},
+{ne:'पश्चिम नवलपरासी',en:'Western Nawalparasi',aliases:['Nawalparasi West','Parasi'],lat:27.529,lon:83.666,hq:'परासी'},
+{ne:'दाङ',en:'Dang',aliases:['Dang','Ghorahi'],lat:28.034,lon:82.486,hq:'घोराही'},
+{ne:'बाँके',en:'Banke',aliases:['Banke','Nepalgunj'],lat:28.050,lon:81.617,hq:'नेपालगञ्ज'},
+{ne:'बर्दिया',en:'Bardiya',aliases:['Bardiya','Bardia'],lat:28.206,lon:81.345,hq:'गुलरिया'},
+{ne:'सुर्खेत',en:'Surkhet',aliases:['Surkhet','Birendranagar'],lat:28.600,lon:81.633,hq:'वीरेन्द्रनगर'},
+{ne:'दैलेख',en:'Dailekh',aliases:['Dailekh'],lat:28.844,lon:81.710,hq:'दैलेख'},
+{ne:'जाजरकोट',en:'Jajarkot',aliases:['Jajarkot'],lat:28.700,lon:82.187,hq:'खलङ्गा'},
+{ne:'डोल्पा',en:'Dolpa',aliases:['Dolpa'],lat:29.036,lon:82.889,hq:'दुनै'},
+{ne:'जुम्ला',en:'Jumla',aliases:['Jumla'],lat:29.275,lon:82.184,hq:'चन्दननाथ'},
+{ne:'कालिकोट',en:'Kalikot',aliases:['Kalikot'],lat:29.134,lon:81.617,hq:'मान्म'},
+{ne:'मुगु',en:'Mugu',aliases:['Mugu'],lat:29.548,lon:82.092,hq:'गमगढी'},
+{ne:'हुम्ला',en:'Humla',aliases:['Humla'],lat:29.967,lon:81.818,hq:'सिमकोट'},
+{ne:'बाजुरा',en:'Bajura',aliases:['Bajura'],lat:29.502,lon:81.588,hq:'मार्तडी'},
+{ne:'बझाङ',en:'Bajhang',aliases:['Bajhang'],lat:29.553,lon:81.185,hq:'चैनपुर'},
+{ne:'अछाम',en:'Achham',aliases:['Achham'],lat:29.061,lon:81.252,hq:'मंगलसेन'},
+{ne:'डोटी',en:'Doti',aliases:['Doti'],lat:29.263,lon:80.940,hq:'दिपायल'},
+{ne:'कैलाली',en:'Kailali',aliases:['Kailali','Dhangadhi'],lat:28.695,lon:80.593,hq:'धनगढी'},
+{ne:'कञ्चनपुर',en:'Kanchanpur',aliases:['Kanchanpur','Mahendranagar'],lat:28.963,lon:80.177,hq:'भीमदत्त'},
+{ne:'दार्चुला',en:'Darchula',aliases:['Darchula'],lat:29.849,lon:80.552,hq:'दार्चुला'},
+{ne:'बैतडी',en:'Baitadi',aliases:['Baitadi'],lat:29.526,lon:80.421,hq:'दशरथचन्द'},
+{ne:'डडेलधुरा',en:'Dadeldhura',aliases:['Dadeldhura'],lat:29.300,lon:80.580,hq:'अमरगढी'}
+];
+
+const norm = (v: string) => v.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9\u0900-\u097f]/g,'');
+const CANDIES = ['🍓','🍋','🍇','🍊','🍏','🫐'];
+const STORE_KEY = 'khelghar.yatra.progress.v1';
+const randBoard = () => Array.from({length:64}, () => CANDIES[Math.floor(Math.random()*CANDIES.length)]);
+function matches(board: string[]) {
+  const found = new Set<number>();
+  for (let r=0;r<8;r++) for (let c=0;c<8;c++) {
+    const i=r*8+c, v=board[i]; if (!v) continue;
+    if (c<6 && board[i+1]===v && board[i+2]===v) { let k=c; while(k<8 && board[r*8+k]===v) found.add(r*8+k++); }
+    if (r<6 && board[i+8]===v && board[i+16]===v) { let k=r; while(k<8 && board[k*8+c]===v) found.add(k++*8+c); }
+  }
+  return [...found];
+}
+function cleanBoard() { let b=randBoard(); for(let n=0;n<12;n++){const m=matches(b); if(!m.length)break; m.forEach(i=>b[i]=CANDIES[Math.floor(Math.random()*6)]);} return b; }
+function distance(a: any,b: any) { const R=6371000, p1=a[1]*Math.PI/180,p2=b[1]*Math.PI/180,dp=(b[1]-a[1])*Math.PI/180,dl=(b[0]-a[0])*Math.PI/180; const x=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
+function sampleLine(coords: number[], count: number) {
+  const pts: number[][]=[]; for(let i=0;i<count;i++){const pos=i/(count-1)*(coords.length-1),lo=Math.floor(pos),f=pos-lo,a=coords[lo],b=coords[Math.min(coords.length-1,lo+1)];pts.push([a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f]);} return pts;
+}
+function makeCheckpoints(coords: number[][], places: Place[]) {
+  const pts=sampleLine(coords,120);
+  return pts.map((p,i)=>{
+    const nearby=places.map(x=>({x,d:distance(p,[x.lon,x.lat])})).filter(x=>x.d<1800).sort((a,b)=>a.d-b.d)[0]?.x;
+    const place=nearby;
+    return {lat:p[1],lon:p[0],name:place?.name || ('मार्ग चौतारी '+String(i+1).padStart(3,'0')),kind:place?.type || 'मार्ग चौतारी',real:!!place,info:place ? 'OpenStreetMap मा नामसहित देखिएको वास्तविक स्थान।' : 'यो यात्राको खेल-चौतारी हो; वास्तविक होटल वा बस्तीको नाम होइन।'};
+  });
+}
+let leafletPromise: Promise<any> | null=null;
+function loadLeaflet(): Promise<any> {
+  if ((window as any).L) return Promise.resolve((window as any).L);
+  if (!leafletPromise) leafletPromise=new Promise((resolve,reject)=>{
+    if(!document.querySelector('link[data-yatra-leaflet]')){const l=document.createElement('link');l.rel='stylesheet';l.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';l.dataset.yatraLeaflet='1';document.head.appendChild(l);}
+    const existing=document.querySelector('script[data-yatra-leaflet]') as HTMLScriptElement|null;
+    if(existing){existing.addEventListener('load',()=>resolve((window as any).L));existing.addEventListener('error',reject);return;}
+    const s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.dataset.yatraLeaflet='1';s.onload=()=>resolve((window as any).L);s.onerror=reject;document.head.appendChild(s);
+  });
+  return leafletPromise;
+}
+
+export function JourneyGame({onExit}:{onExit:()=>void}) {
+  const [query,setQuery]=useState('');
+  const [district,setDistrict]=useState<District|null>(null);
+  const [route,setRoute]=useState<number[][]>([]);
+  const [checkpoints,setCheckpoints]=useState<Checkpoint[]>([]);
+  const [places,setPlaces]=useState<Place[]>([]);
+  const [mapStatus,setMapStatus]=useState('');
+  const [loading,setLoading]=useState(false);
+  const [level,setLevel]=useState(1);
+  const [stars,setStars]=useState(0);
+  const [inventory,setInventory]=useState({hammer:2,bomb:1,rocket:0});
+  const [board,setBoard]=useState<string[]>(cleanBoard);
+  const [score,setScore]=useState(0);
+  const [moves,setMoves]=useState(24);
+  const [selected,setSelected]=useState<number|null>(null);
+  const [goal,setGoal]=useState(450);
+  const [won,setWon]=useState(false);
+  const [lost,setLost]=useState(false);
+  const [booster,setBooster]=useState<'hammer'|'bomb'|'rocket'|null>(null);
+  const [activeCheckpoint,setActiveCheckpoint]=useState(0);
+  const [mapExpanded,setMapExpanded]=useState(true);
+  const mapDiv=useRef<HTMLDivElement|null>(null);
+  const mapRef=useRef<L|null>(null);
+  const leafletRef=useRef<any>(null);
+
+  useEffect(()=>{try{const raw=localStorage.getItem(STORE_KEY);if(raw){const p=JSON.parse(raw);setLevel(Math.max(1,Math.min(100,p.level||1)));setStars(p.stars||0);setInventory(p.inventory||{hammer:2,bomb:1,rocket:0});if(p.district){const d=DISTRICTS.find(x=>x.en===p.district);if(d)setDistrict(d);}}}catch{}},[]);
+  useEffect(()=>{try{localStorage.setItem(STORE_KEY,JSON.stringify({level,stars,inventory,district:district?.en||null}));}catch{}},[level,stars,inventory,district]);
+  const suggestions=useMemo(()=>{const q=norm(query.trim());if(!q)return [];return DISTRICTS.filter(d=>[d.ne,d.en,d.hq,...d.aliases].some(x=>norm(x).includes(q))).slice(0,8);},[query]);
+
+  const loadJourney=useCallback(async(d:District)=>{
+    setLoading(true);setMapStatus('वास्तविक सडक मार्ग खोजिँदैछ…');setDistrict(d);setQuery(d.ne);
+    try{
+      const response=await fetch('https://router.project-osrm.org/route/v1/driving/'+d.lon+','+d.lat+';'+KATHMANDU.lon+','+KATHMANDU.lat+'?overview=full&geometries=geojson&steps=true');
+      if(!response.ok)throw new Error('route');
+      const data=await response.json();if(data.code!=='Ok'||!data.routes?.[0]?.geometry?.coordinates?.length)throw new Error('route');
+      const coords=data.routes[0].geometry.coordinates as number[][];setRoute(coords);
+      setMapStatus('OpenStreetMap सडक डाटाबाट मार्ग तयार भयो।');
+      let found:Place[]=[];
+      try{
+        const picks=sampleLine(coords,Math.min(10,Math.max(4,Math.floor(coords.length/30))));
+        const clauses=picks.map(p=>'node(around:1300,'+p[1]+','+p[0]+')[name];way(around:1300,'+p[1]+','+p[0]+')[name];');
+        const ql='[out:json][timeout:18];('+clauses.join('')+');out center tags;';
+        const pr=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:'data='+encodeURIComponent(ql)});
+        if(pr.ok){const pd=await pr.json();found=(pd.elements||[]).map((e:any)=>({name:e.tags?.['name:ne']||e.tags?.name||e.tags?.['name:en'],type:e.tags?.bridge?'पुल':e.tags?.tourism?'पर्यटकीय स्थल':e.tags?.amenity==='restaurant'?'होटल/रेस्टुरेन्ट':e.tags?.leisure?'बगैँचा/मनोरञ्जन':e.tags?.amenity==='hospital'?'अस्पताल':e.tags?.amenity==='fuel'?'पेट्रोल पम्प':e.tags?.amenity==='place_of_worship'?'मन्दिर':e.tags?.highway?'सडक/चोक':'चिनिएको स्थान',lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon})).filter((p:Place)=>p.name&&Number.isFinite(p.lat)&&Number.isFinite(p.lon));}
+      }catch{setMapStatus('सडक मार्ग तयार भयो; नजिकका स्थानका नाम अहिले लोड हुन सकेनन्।');}
+      setPlaces(found);setCheckpoints(makeCheckpoints(coords,found));setActiveCheckpoint(Math.min(level-1,119));setLoading(false);
+    }catch{
+      const coords=[[d.lon,d.lat],[KATHMANDU.lon,KATHMANDU.lat]];
+      setRoute(coords);setPlaces([]);setCheckpoints(makeCheckpoints(coords,[]));setMapStatus('सडक रुट सेवा अहिले उपलब्ध भएन। नक्सामा देखिएको रेखा अनुमानित दिशा मात्र हो, वास्तविक सडक होइन।');setLoading(false);
+    }
+  },[level]);
+
+  useEffect(()=>{
+    if(!district||!mapDiv.current)return;
+    let cancelled=false;
+    loadLeaflet().then((L)=>{
+      if(cancelled||!mapDiv.current)return;
+      leafletRef.current=L;
+      if(mapRef.current){mapRef.current.map.remove();mapRef.current=null;}
+      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false}).setView([district.lat,district.lon],7);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>'}).addTo(map);
+      L.control.zoom({position:'bottomright'}).addTo(map);
+      const markers:any[]=[];
+      if(route.length>1){const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:'#f59e0b',weight:5,opacity:.9}).addTo(map);markers.push(line);map.fitBounds(line.getBounds(),{padding:[22,22]});}
+      else map.setView([district.lat,district.lon],8);
+      const start=L.marker([district.lat,district.lon]).addTo(map).bindPopup('यात्रा सुरु: '+district.ne+' ('+district.hq+')');markers.push(start);
+      const end=L.marker([KATHMANDU.lat,KATHMANDU.lon]).addTo(map).bindPopup('गन्तव्य: काठमाडौं');markers.push(end);
+      checkpoints.filter((c,i)=>i%12===0&&c.real).forEach(c=>{const m=L.circleMarker([c.lat,c.lon],{radius:5,color:'#fff',weight:1,fillColor:'#16a34a',fillOpacity:1}).addTo(map).bindPopup(c.name+' · '+c.kind);markers.push(m);});
+      mapRef.current={map,markers};
+      setTimeout(()=>map.invalidateSize(),150);
+    }).catch(()=>setMapStatus('नक्सा लोड भएन; इन्टरनेट जडान जाँच गर्नुहोस्।'));
+    return()=>{cancelled=true;};
+  },[district,route,checkpoints,mapExpanded]);
+
+  const resetLevel=useCallback((n:number)=>{
+    const b=cleanBoard();setBoard(b);setScore(0);setMoves(Math.max(14,26-Math.floor(n/12)));setGoal(420+Math.floor(n/4)*75);setSelected(null);setWon(false);setLost(false);setBooster(null);
+  },[]);
+  useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
+
+  const settle=useCallback((input:string[])=>{
+    let b=[...input],total=0,loops=0;
+    while(loops++<8){const m=matches(b);if(!m.length)break;total+=m.length*35;const cols=new Set(m.map(i=>i%8));m.forEach(i=>b[i]='');for(let c=0;c<8;c++){const vals=[];for(let r=7;r>=0;r--)if(b[r*8+c])vals.push(b[r*8+c]);for(let r=7;r>=0;r--)b[r*8+c]=vals[7-r]||CANDIES[Math.floor(Math.random()*6)];}}
+    setBoard(b);setScore(v=>v+total);
+    if(score+total>=goal){setWon(true);setStars(v=>v+(score+total>=goal*1.8?3:score+total>=goal*1.35?2:1));}
+    else if(moves<=1)setLost(true);
+  },[goal,moves,score]);
+
+  const doSwap=useCallback((a:number,b:number)=>{
+    if(won||lost||booster)return;
+    if(Math.abs(a-b)!==1&&Math.abs(a-b)!==8)return;
+    if(Math.abs(a-b)===1&&Math.floor(a/8)!==Math.floor(b/8))return;
+    const next=[...board];[next[a],next[b]]=[next[b],next[a]];
+    if(!matches(next).length){setSelected(null);return;}
+    setBoard(next);setMoves(v=>v-1);setSelected(null);settle(next);
+  },[board,booster,lost,settle,won]);
+
+  const chooseCell=(i:number)=>{
+    if(booster){if(inventory[booster]<=0)return;const next=[...board];if(booster==='hammer')next[i]='';else if(booster==='bomb'){for(let r=Math.max(0,Math.floor(i/8)-1);r<=Math.min(7,Math.floor(i/8)+1);r++)for(let c=Math.max(0,i%8-1);c<=Math.min(7,i%8+1);c++)next[r*8+c]='';}else for(let c=0;c<8;c++)next[Math.floor(i/8)*8+c]='';setInventory(v=>({...v,[booster]:v[booster]-1}));setBooster(null);setMoves(v=>Math.max(0,v-1));settle(next);return;}
+    if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}doSwap(selected,i);
+  };
+  const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
+  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(Math.min(n-1,119));if(checkpoints.length){const cp=checkpoints[Math.min(n-1,checkpoints.length-1)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
+  const currentCp=checkpoints[Math.min(level-1,Math.max(0,checkpoints.length-1))];
+  const difficulty=level<21?'सजिलो बाटो':level<61?'मध्यम बाटो':'अप्ठ्यारो बाटो';
+  const diffColor=level<21?'text-emerald-300':level<61?'text-amber-300':'text-rose-300';
+
+  if(!district)return <div className="fixed inset-0 z-[120] bg-[#10231e] text-white flex flex-col overflow-hidden"><div className="flex items-center gap-3 p-4 border-b border-white/10"><button onClick={onExit} className="p-2 rounded-full bg-white/10"><ArrowLeft/></button><div><div className="text-xl font-black">यात्रा 🇳🇵</div><div className="text-xs text-emerald-200">आफ्नो जिल्ला छान्नुहोस् — काठमाडौंसम्मको यात्रा</div></div></div><div className="relative flex-1 overflow-y-auto p-4"><div className="absolute inset-0 opacity-30 bg-cover bg-center" style={{backgroundImage:'linear-gradient(130deg,#0b201a,#1b493b,#10231e)'}}/><div className="relative max-w-lg mx-auto pt-8"><div className="text-6xl text-center mb-5">🏔️ 🛣️ 🏞️</div><h2 className="text-2xl font-black text-center mb-2">यात्रा कहाँबाट सुरु गर्ने?</h2><p className="text-center text-emerald-100/80 text-sm mb-6">जिल्लाको नाम नेपाली वा English मा टाइप गर्नुहोस्। ७७ जिल्लामध्ये मिल्ने नाम मात्र देखिन्छ।</p><div className="relative"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="जस्तै: कास्की / Kaski / Jhapa" className="w-full rounded-2xl bg-white text-slate-900 p-4 text-lg outline-none ring-2 ring-emerald-400/50" autoComplete="off"/>{query&&suggestions.length>0&&<div className="absolute z-20 top-full mt-2 w-full bg-white text-slate-900 rounded-xl shadow-2xl overflow-hidden">{suggestions.map(d=><button key={d.en} onClick={()=>void loadJourney(d)} className="w-full text-left px-4 py-3 border-b border-slate-100 hover:bg-emerald-50 flex justify-between"><span className="font-bold">{d.ne}</span><span className="text-slate-500 text-sm">{d.en} · {d.hq}</span></button>)}</div>}</div>{loading&&<div className="mt-5 text-center text-emerald-200 animate-pulse">सडक रुट र नक्सा तयार हुँदैछ…</div>}<div className="mt-8 grid grid-cols-3 gap-2 text-center text-xs text-emerald-100/75"><div className="rounded-xl bg-white/10 p-3">🗺️<br/>वास्तविक नक्सा</div><div className="rounded-xl bg-white/10 p-3">💎<br/>स्टार कमाउनुहोस्</div><div className="rounded-xl bg-white/10 p-3">🏁<br/>१००+ चौतारी</div></div></div></div></div>;
+
+  return <div className="fixed inset-0 z-[120] bg-[#101c18] text-white flex flex-col overflow-hidden">
+    <header className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 bg-[#142b23] border-b border-emerald-300/15">
+      <div className="flex items-center gap-2 min-w-0"><button onClick={onExit} className="p-2 rounded-xl bg-white/10"><ArrowLeft size={18}/></button><div className="min-w-0"><div className="font-black leading-tight">यात्रा <span className="text-xs text-emerald-200 font-normal">· {district.ne} → काठमाडौं</span></div><div className={'text-[10px] font-bold '+diffColor}>{difficulty} · चरण {level}/100</div></div></div>
+      <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
+    </header>
+    <div className="shrink-0 px-3 py-2 bg-[#18352a] flex items-center justify-between gap-2 text-[11px]"><span className="truncate">📍 {currentCp?.name||district.hq}</span><button onClick={()=>setMapExpanded(v=>!v)} className="shrink-0 rounded-lg bg-white/10 px-2 py-1">{mapExpanded?'नक्सा सानो':'नक्सा खोल्नुहोस्'}</button></div>
+    {mapExpanded&&<div className="relative shrink-0 h-[23vh] min-h-[145px] max-h-[220px] bg-[#dbe7dc]"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute top-2 left-2 z-[400] rounded-lg bg-[#10231e]/90 px-2 py-1 text-[10px]">🟢 वास्तविक स्थान · 🟡 खेल चौतारी</div></div>}
+    <div className="shrink-0 px-3 py-2 bg-[#142b23]">
+      <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>
+      <div className="h-2 rounded-full bg-black/35 overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
+      <div className="flex gap-2 mt-2 overflow-x-auto">
+        <button onClick={()=>setBooster(booster==='hammer'?null:'hammer')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='hammer'?'bg-amber-500 text-black':'bg-white/10')}><Hammer size={13} className="inline"/> हथौडा {inventory.hammer}</button>
+        <button onClick={()=>setBooster(booster==='bomb'?null:'bomb')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='bomb'?'bg-amber-500 text-black':'bg-white/10')}><Bomb size={13} className="inline"/> बम {inventory.bomb}</button>
+        <button onClick={()=>setBooster(booster==='rocket'?null:'rocket')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='rocket'?'bg-amber-500 text-black':'bg-white/10')}><Rocket size={13} className="inline"/> रकेट {inventory.rocket}</button>
+        <span className="shrink-0 text-[10px] text-emerald-100/70 self-center">{booster?'बोस्टर प्रयोग गर्न टायल छान्नुहोस्':'तीन वा बढी एउटै फल मिलाउनुहोस्'}</span>
+      </div>
+    </div>
+    <div className="flex-1 min-h-0 flex items-center justify-center p-2 bg-gradient-to-b from-[#18352a] to-[#0d1b16]">
+      <div className="w-full max-w-[min(94vw,440px)] aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#274b3c] border border-emerald-200/20 shadow-2xl">
+        {board.map((c,i)=><button key={i} onClick={()=>chooseCell(i)} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc] to-[#c6d6c5] shadow-[inset_0_1px_2px_#fff] transition-transform '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
+      </div>
+    </div>
+    <footer className="shrink-0 bg-[#142b23] border-t border-white/10 px-3 py-2">
+      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div></div><button onClick={()=>{setBoard(cleanBoard());setMoves(Math.max(14,26-Math.floor(level/12)));setScore(0);setWon(false);setLost(false);setSelected(null);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
+      <div className="flex gap-2 mt-2 overflow-x-auto text-[10px]"><span className="shrink-0 text-amber-200 font-bold">स्टार पसल:</span><button onClick={()=>buy('hammer')} className="shrink-0 rounded bg-white/10 px-2 py-1">हथौडा · ३⭐</button><button onClick={()=>buy('bomb')} className="shrink-0 rounded bg-white/10 px-2 py-1">बम · ५⭐</button><button onClick={()=>buy('rocket')} className="shrink-0 rounded bg-white/10 px-2 py-1">रकेट · ७⭐</button><span className="shrink-0 text-emerald-100/70 self-center">अहिले {stars}⭐</span></div>
+    </footer>
+    {(won||lost)&&<div className="absolute inset-0 z-[800] bg-black/75 flex items-center justify-center p-5"><div className="w-full max-w-sm rounded-3xl bg-[#173629] border border-amber-300/40 p-5 text-center shadow-2xl"><div className="text-5xl mb-2">{won?'🏆':'🛣️'}</div><h2 className="text-2xl font-black">{won?'चौतारी पुग्नुभयो!':'अझै प्रयास गर्नुहोस्'}</h2><p className="text-sm text-emerald-100/80 mt-2">{won?(currentCp?.name||'अर्को चौतारी')+' — '+(currentCp?.real?'नक्सामा नामसहित भेटिएको स्थान।':'यात्राको खेल चौतारी।'):'चाल सकियो। बोर्ड फेरि मिलाएर लक्ष्य पूरा गर्नुहोस्।'}</p><div className="text-amber-300 text-xl my-3">{won?'⭐'.repeat(score>=goal*1.8?3:score>=goal*1.35?2:1):'💪'}</div>{won?<button onClick={()=>{if(level>=100){setLevel(1);setStars(v=>v+5);}else nextStage();}} className="w-full rounded-xl bg-amber-400 text-slate-950 font-black p-3">अर्को चौतारी <ChevronRight className="inline"/></button>:<button onClick={()=>resetLevel(level)} className="w-full rounded-xl bg-emerald-500 font-bold p-3">फेरि खेल्नुहोस्</button>}</div></div>}
+    <div className="hidden">{activeCheckpoint}{places.length}</div>
+  </div>;
+}
