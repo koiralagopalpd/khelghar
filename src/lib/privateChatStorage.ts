@@ -1,0 +1,69 @@
+import type { ChatMessage } from '../types/game';
+
+export interface PrivateChatLocalItem extends ChatMessage {
+  localUserUid: string;
+  payloadKind: 'text' | 'file';
+  fileName?: string;
+  contentType?: string;
+  blob?: Blob;
+}
+
+const DB_NAME = 'khelghar-private-chat';
+const STORE = 'messages';
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE)) {
+        const store = db.createObjectStore(STORE, { keyPath: 'id' });
+        store.createIndex('chatId', 'chatId', { unique: false });
+        store.createIndex('localUserUid', 'localUserUid', { unique: false });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Browser storage खोल्न सकिएन।'));
+  });
+  return dbPromise;
+}
+
+export async function savePrivateChatItem(item: PrivateChatLocalItem): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(item);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Browser मा सन्देश सुरक्षित भएन।'));
+    tx.onabort = () => reject(tx.error || new Error('Browser storage quota वा लेखन त्रुटि।'));
+  });
+}
+
+export async function getPrivateChatItems(chatId: string, uid: string): Promise<PrivateChatLocalItem[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).index('chatId').getAll(chatId);
+    request.onsuccess = () => resolve((request.result as PrivateChatLocalItem[]).filter(x => x.localUserUid === uid).sort((a,b) => Number(a.createdAt)-Number(b.createdAt)));
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function clearPrivateChatStorage(uid: string): Promise<void> {
+  const db = await openDb();
+  const items = await new Promise<PrivateChatLocalItem[]>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).index('localUserUid').getAll(uid);
+    request.onsuccess = () => resolve(request.result as PrivateChatLocalItem[]);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    for (const item of items) store.delete(item.id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
