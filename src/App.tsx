@@ -2312,6 +2312,12 @@ function GameShell() {
       />
 
       {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
+        <button type="button" onClick={() => setShowSocialDrawer(true)}
+          className="fixed right-3 top-20 z-[75] flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#1E1712]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
+          👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
+        </button>
+      )}
+      {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
         <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
           {showGroupRoomChat && (
             <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-amber-400/30 bg-[#1E1712]/95 shadow-2xl backdrop-blur-md">
