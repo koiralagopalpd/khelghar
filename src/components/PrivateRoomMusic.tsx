@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Music2, Pause, Play, SkipForward } from 'lucide-react';
+import { Music2, Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-react';
 
 declare global {
   interface Window { SC?: any; }
 }
 
-type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track';
+type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track' | 'volume';
 const PLAYLIST_URL = 'https://api.soundcloud.com/playlists/soundcloud%3Aplaylists%3A2338564695';
 const PLAYER_URL = 'https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/playlists/soundcloud%253Aplaylists%253A2338564695&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false&visual=false';
 
@@ -20,7 +20,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   const lastTrackRef = useRef<number>(-1);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [volume, setVolume] = useState(65);
   const [connection, setConnection] = useState('जोडिँदै…');
 
   useEffect(() => {
@@ -38,6 +38,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       const done = () => window.setTimeout(() => { applyingRemoteRef.current = false; }, 1900);
       const position = Math.max(0, Number(event.positionMs) || 0);
       const action = event.action as MusicAction;
+      if (action === 'volume') { const value = Math.max(0, Math.min(100, Number(event.volume) || 0)); w.setVolume(value); setVolume(value); done(); return; }
       if (action === 'next') { w.next(); done(); return; }
       if (action === 'prev') { w.prev(); done(); return; }
       if (action === 'track') {
@@ -76,7 +77,8 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         if (!alive) return;
         readyRef.current = true;
         setReady(true);
-        setConnection('Playlist तयार');
+        setConnection('जोडियो');
+        widget.setVolume(65);
         const pending = pendingRef.current;
         if (pending) { pendingRef.current = null; applyRemote(pending); }
       });
@@ -146,49 +148,44 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
     };
     connect();
 
-    return () => {
-      alive = false;
-      if (retry) clearTimeout(retry);
-      socketRef.current?.close();
-      socketRef.current = null;
-      if (widget) {
-        try { widget.unbind(window.SC?.Widget?.Events?.READY); } catch {}
-      }
-      widgetRef.current = null;
-      readyRef.current = false;
-    };
-  }, [chatId]);
+    const changeVolume = (value: number) => {
+    const next = Math.max(0, Math.min(100, value));
+    setVolume(next);
+    if (!readyRef.current || !widgetRef.current) return;
+    widgetRef.current.setVolume(next);
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'music:control', action: 'volume', volume: next, sentAt: Date.now() }));
+  };
 
   return (
-    <section className="shrink-0 mb-2 rounded-lg border border-orange-400/25 bg-[#211811] px-2 py-1.5">
-      <div className="flex items-center gap-2 min-h-8">
-        <Music2 className="h-4 w-4 shrink-0 text-orange-300" />
-        <a href="https://soundcloud.com/gopal-koirala-461742432/sets/khelghar-hindi" target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music · Hindi Playlist</a>
-        <span className="text-[9px] text-[#A89682]">{ready ? connection : 'लोड हुँदैछ…'}</span>
-        <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="rounded-md bg-orange-600/25 p-1.5 text-orange-100 disabled:opacity-40">
-          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-        </button>
-        <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="Next song" className="rounded-md bg-white/10 p-1.5 text-[#F5EFE6] disabled:opacity-40">
-          <SkipForward className="h-3.5 w-3.5" />
-        </button>
-        <button type="button" onClick={() => setExpanded(value => !value)} aria-label={expanded ? 'Hide player' : 'Show player'} className="rounded-md bg-white/10 p-1.5 text-[#F5EFE6]">
-          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </button>
-      </div>
-      <div className={expanded ? 'mt-1 h-[166px] overflow-hidden rounded-md' : 'h-0 overflow-hidden'}>
-        <iframe
-          ref={iframeRef}
-          title="Khelghar shared SoundCloud playlist"
-          src={PLAYER_URL}
-          width="100%"
-          height="166"
-          scrolling="no"
-          frameBorder="0"
-          allow="autoplay"
-          className="block w-full rounded-md"
-        />
-      </div>
-      <span className="sr-only">{PLAYLIST_URL} · SoundCloud</span>
+    <section className="relative z-10 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1.5 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
+      <Music2 className="h-3.5 w-3.5 shrink-0 text-orange-300" />
+      <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music</span>
+      <span className="max-w-[72px] truncate text-[8px] text-[#A89682]">{ready ? 'जोडियो' : 'लोड…'}</span>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40">
+        <SkipBack className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-orange-600/30 text-orange-100 disabled:opacity-40">
+        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+      </button>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40">
+        <SkipForward className="h-3.5 w-3.5" />
+      </button>
+      <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C9B9A6]" />
+      <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-[54px] shrink-0 accent-orange-500 disabled:opacity-40" />
+      <iframe
+        ref={iframeRef}
+        title="Khelghar shared SoundCloud playlist audio"
+        src={PLAYER_URL}
+        width="1"
+        height="1"
+        scrolling="no"
+        frameBorder="0"
+        allow="autoplay"
+        tabIndex={-1}
+        aria-hidden="true"
+        className="pointer-events-none absolute -left-[2px] top-0 h-px w-px opacity-0"
+      />
     </section>
   );
 };
