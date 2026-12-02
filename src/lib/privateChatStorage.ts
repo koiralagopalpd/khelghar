@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../types/game';
 
 export interface PrivateChatLocalItem extends ChatMessage {
+  chatId: string;
   localUserUid: string;
   payloadKind: 'text' | 'file';
   fileName?: string;
