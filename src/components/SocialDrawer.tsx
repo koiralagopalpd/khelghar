@@ -263,6 +263,7 @@ export const SocialDrawer: React.FC<Props> = ({
     try {
       await deleteChatHistory(chatId, currentUser.uid);
       setMessages([]);
+      setInviteError('');
       setShowChatMenu(false);
       setChatHistoryEpoch(value => value + 1);
       setStatusMsg('यो च्याटको पुरानो इतिहास तपाईंकोतर्फबाट हटाइयो।');
@@ -940,6 +941,9 @@ export const SocialDrawer: React.FC<Props> = ({
                         <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
                           {inviteError}
                         </div>
+                      )}
+                      {statusMsg && (
+                        <div className="px-2 py-1 text-[10px] text-emerald-300">{statusMsg}</div>
                       )}
 
                       {showInvitePicker && (
