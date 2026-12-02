@@ -44,6 +44,16 @@ import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
 
+const VoicePreviewPlayer: React.FC<{ file: File }> = ({ file }) => {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  return url ? <audio controls src={url} className="flex-1 min-w-0 h-10" /> : null;
+};
+
 const PrivateAttachment: React.FC<{ item: any }> = ({ item }) => {
   const [url, setUrl] = useState('');
   useEffect(() => {
@@ -1041,7 +1051,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
                     {voicePreview ? (
                       <>
-                        <audio controls src={URL.createObjectURL(voicePreview)} className="flex-1 min-w-0 h-10" />
+                        <VoicePreviewPlayer file={voicePreview} />
                         <button type="button" disabled={sendingFile} onClick={() => setVoicePreview(null)} className="p-2.5 rounded-xl bg-white/10 text-[#F5EFE6] disabled:opacity-50" aria-label="रेकर्डिङ हटाउनुहोस्" title="रद्द गर्नुहोस्">
                           <X className="w-4 h-4" />
                         </button>
