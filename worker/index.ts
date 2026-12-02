@@ -61,7 +61,7 @@ export default {
         if(!chat||![chat.uid_a,chat.uid_b].includes(recipientUid)||recipientUid===user.uid)return json({error:"Invalid private chat participants"},403);
         const size=Number(req.headers.get("content-length")||0);
         if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
-        const id=crypto.randomUUID(),key="private-chat/"+chatId+"/"+id;
+        const id=String(req.headers.get("x-message-id")||crypto.randomUUID());if(!/^[a-f0-9-]{36}$/i.test(id))return json({error:"Invalid message id"},400);const key="private-chat/"+chatId+"/"+id;
         await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
         try{
           await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack) VALUES(?,?,?,?,?,?,?,?,?,1,0)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,Date.now()).run();
