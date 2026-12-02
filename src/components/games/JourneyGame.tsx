@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Bomb, ChevronRight, Compass, Hammer, MapPin, RefreshCw, Rocket, Star, Trophy } from 'lucide-react';
+import { ArrowLeft, Bomb, ChevronRight, Hammer, RefreshCw, Rocket, Star } from 'lucide-react';
 
 type District = { ne: string; en: string; aliases: string[]; lat: number; lon: number; hq: string };
 type Place = { name: string; type: string; lat: number; lon: number };
@@ -20,6 +20,7 @@ const DISTRICTS: District[] = [
 {ne:'भोजपुर',en:'Bhojpur',aliases:['Bhojpur'],lat:27.171,lon:87.051,hq:'भोजपुर'},
 {ne:'खोटाङ',en:'Khotang',aliases:['Khotang'],lat:27.213,lon:86.791,hq:'दिक्तेल'},
 {ne:'ओखलढुङ्गा',en:'Okhaldhunga',aliases:['Okhaldhunga'],lat:27.316,lon:86.504,hq:'ओखलढुङ्गा'},
+{ne:'सोलुखुम्बु',en:'Solukhumbu',aliases:['Solukhumbu','Solu'],lat:27.516,lon:86.588,hq:'सल्लेरी'},
 {ne:'उदयपुर',en:'Udayapur',aliases:['Udayapur'],lat:26.858,lon:86.554,hq:'गाईघाट'},
 {ne:'सप्तरी',en:'Saptari',aliases:['Saptari'],lat:26.646,lon:86.748,hq:'राजविराज'},
 {ne:'सिरहा',en:'Siraha',aliases:['Siraha'],lat:26.655,lon:86.207,hq:'सिरहा'},
@@ -73,6 +74,8 @@ const DISTRICTS: District[] = [
 {ne:'कालिकोट',en:'Kalikot',aliases:['Kalikot'],lat:29.134,lon:81.617,hq:'मान्म'},
 {ne:'मुगु',en:'Mugu',aliases:['Mugu'],lat:29.548,lon:82.092,hq:'गमगढी'},
 {ne:'हुम्ला',en:'Humla',aliases:['Humla'],lat:29.967,lon:81.818,hq:'सिमकोट'},
+{ne:'रुकुम पश्चिम',en:'Western Rukum',aliases:['Rukum West','Western Rukum','Rukum Paschim'],lat:28.627,lon:82.489,hq:'मुसिकोट'},
+{ne:'सल्यान',en:'Salyan',aliases:['Salyan'],lat:28.376,lon:82.166,hq:'खलङ्गा'},
 {ne:'बाजुरा',en:'Bajura',aliases:['Bajura'],lat:29.502,lon:81.588,hq:'मार्तडी'},
 {ne:'बझाङ',en:'Bajhang',aliases:['Bajhang'],lat:29.553,lon:81.185,hq:'चैनपुर'},
 {ne:'अछाम',en:'Achham',aliases:['Achham'],lat:29.061,lon:81.252,hq:'मंगलसेन'},
