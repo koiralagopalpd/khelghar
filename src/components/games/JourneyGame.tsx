@@ -112,7 +112,15 @@ function makeCheckpoints(coords: number[][], places: Place[], elevations: number
   return pts.map((p,i)=>{
     const nearby=places.map(x=>({x,d:distance(p,[x.lon,x.lat])})).filter(x=>x.d<1800).sort((a,b)=>a.d-b.d)[0]?.x;
     const place=nearby;
-    return {lat:p[1],lon:p[0],name:place?.name || ('मार्ग चौतारी '+String(i+1).padStart(3,'0')),kind:place?.type || 'मार्ग चौतारी',real:!!place,info:place ? 'OpenStreetMap मा नामसहित देखिएको वास्तविक स्थान।' : 'यो यात्राको खेल-चौतारी हो; वास्तविक होटल वा बस्तीको नाम होइन।'};
+    const ei=Math.round(i/119*99), previous=Math.max(0,ei-1);
+    const elevation=elevations.length===100?elevations[ei]:undefined;
+    const segmentMetres=distance(elevationPoints[previous],elevationPoints[ei]);
+    const grade=elevations.length===100&&segmentMetres>0?Math.abs((elevations[ei]||0)-(elevations[previous]||0))/segmentMetres:0;
+    const terrainRank=elevations.length===100?(grade>=0.075?2:grade>=0.035?1:0):0;
+    const stageRank=i<40?0:i<80?1:2;
+    const rank=Math.max(stageRank,terrainRank);
+    const difficulty: 'easy'|'medium'|'hard'=rank===2?'hard':rank===1?'medium':'easy';
+    return {lat:p[1],lon:p[0],name:place?.name || ('मार्ग चौतारी '+String(i+1).padStart(3,'0')),kind:place?.type || 'मार्ग चौतारी',real:!!place,info:place ? 'OpenStreetMap मा नामसहित देखिएको वास्तविक स्थान।' : 'यो यात्राको खेल-चौतारी हो; वास्तविक होटल वा बस्तीको नाम होइन।',elevation,difficulty};
   });
 }
 let leafletPromise: Promise<any> | null=null;
@@ -159,7 +167,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const suggestions=useMemo(()=>{const q=norm(query.trim());if(!q)return [];return DISTRICTS.filter(d=>[d.ne,d.en,d.hq,...d.aliases].some(x=>norm(x).includes(q))).slice(0,8);},[query]);
 
   const loadJourney=useCallback(async(d:District)=>{
-    setLoading(true);setMapStatus('वास्तविक सडक मार्ग खोजिँदैछ…');setDistrict(d);setQuery(d.ne);
+    setLoading(true);setMapStatus('वास्तविक सडक मार्ग खोजिँदैछ…');setRoute([]);setPlaces([]);setCheckpoints([]);setDistrict(d);setQuery(d.ne);
     try{
       const response=await fetch('https://router.project-osrm.org/route/v1/driving/'+d.lon+','+d.lat+';'+KATHMANDU.lon+','+KATHMANDU.lat+'?overview=full&geometries=geojson&steps=true');
       if(!response.ok)throw new Error('route');
@@ -235,7 +243,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}doSwap(selected,i);
   };
   const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
-  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(Math.min(n-1,119));if(checkpoints.length){const cp=checkpoints[checkpointIndex(n,checkpoints.length)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
+  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(checkpointIndex(n,checkpoints.length));if(checkpoints.length){const cp=checkpoints[checkpointIndex(n,checkpoints.length)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
   const currentCp=checkpoints[checkpointIndex(level,checkpoints.length)];
   const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
   const diffColor=difficulty==='सजिलो बाटो'?'text-emerald-300':difficulty==='मध्यम बाटो'?'text-amber-300':'text-rose-300';
