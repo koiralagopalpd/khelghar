@@ -195,7 +195,16 @@ export const SocialDrawer: React.FC<Props> = ({
               savedUid = raw ? (JSON.parse(raw) as UserProfile).uid : '';
             } catch {}
             const wantedUid = prev?.uid || savedUid;
-            return wantedUid === KHELGHAR_CONTACT.uid ? KHELGHAR_CONTACT : (wantedUid ? (list.find((f) => f.uid === wantedUid) ?? null) : null);
+            if (wantedUid === KHELGHAR_CONTACT.uid) return KHELGHAR_CONTACT;
+            if (!wantedUid) return null;
+            // Keep the persisted friend while the accepted-friends list is still loading
+            // or temporarily incomplete after a page refresh.
+            return list.find((f) => f.uid === wantedUid) ?? prev ?? (() => {
+              try {
+                const raw = localStorage.getItem('khelghar.social.friend');
+                return raw ? JSON.parse(raw) as UserProfile : null;
+              } catch { return null; }
+            })();
           });
           setNowTick(getServerNowMs());
         })
@@ -577,13 +586,30 @@ export const SocialDrawer: React.FC<Props> = ({
             )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2.5 -mr-1 rounded-lg hover:bg-white/10 text-[#F5EFE6] cursor-pointer shrink-0 z-10"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+              <button
+                type="button"
+                disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
+                onClick={() => {
+                  setInviteError('');
+                  if (selectedGame) void handleInviteFriendToGame(selectedGame);
+                  else setShowInvitePicker((value) => !value);
+                }}
+                className="whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-2 text-[10px] font-semibold text-emerald-200 disabled:opacity-50"
+              >
+                खेल अनुरोध
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-2 hover:bg-white/10 text-[#F5EFE6] cursor-pointer"
+              aria-label="बन्द गर्नुहोस्"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Main navigation is shown only outside a private chat. */}
@@ -868,32 +894,9 @@ export const SocialDrawer: React.FC<Props> = ({
               ) : (
                 <>
 
-                  {/* Direct Game Challenge Launcher */}
+                  {/* Direct Game Challenge feedback and game picker */}
                   {activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
-                    <div className="mb-3 space-y-2">
-                      <button
-                        type="button"
-                        disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
-                        onClick={() => {
-                          setInviteError('');
-                          if (selectedGame) {
-                            void handleInviteFriendToGame(selectedGame);
-                          } else {
-                            setShowInvitePicker(!showInvitePicker);
-                          }
-                        }}
-                        className="w-full py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                      >
-                        <Gamepad2 className="w-4 h-4" />
-                        <span>
-                          {hasUnresolvedRoom
-                            ? 'पहिले चालु/रोकिएको खेल समाप्त वा खारेज गर्नुहोस्'
-                            : `${activeFriend.displayName} लाई खेल अनुरोध पठाउनुहोस् (${
-                                isUserOnline(activeFriend, nowTick) ? 'अनलाइन' : 'अफलाइन'
-                              })`}
-                        </span>
-                      </button>
-
+                    <div className="mb-2 space-y-2">
                       {inviteError && (
                         <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
                           {inviteError}
