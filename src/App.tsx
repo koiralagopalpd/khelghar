@@ -28,6 +28,7 @@ import {
   leaveGameRoom,
   sendChatMessage,
   sendInGameChatBurst,
+  sendGroupRoomChat,
   startGameRoom,
   subscribeChatMessages,
   subscribeFriendRequests,
@@ -149,6 +150,8 @@ function GameShell() {
   const [toastBanner, setToastBanner] = useState<{ text: string; tone: 'info' | 'warn' | 'success' } | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [chatBubbles, setChatBubbles] = useState<Record<string, string>>({});
+  const [groupRoomMessages, setGroupRoomMessages] = useState<Array<{id:string;senderUid:string;senderName:string;text:string;createdAt:number}>>([]);
+  const [showGroupRoomChat, setShowGroupRoomChat] = useState(false);
 
   const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
   const lastSeenThreadAtRef = useRef<Record<string, number>>({});
@@ -715,6 +718,11 @@ function GameShell() {
   // Active Multiplayer Room listener + Pause / Dismiss / Reject-Exit sync
   useEffect(() => {
     if (!activeRoom?.id || !authUser) return;
+    const roomChatKey = 'khelghar.groupchat.' + activeRoom.id;
+    try {
+      const cached = JSON.parse(localStorage.getItem(roomChatKey) || '[]');
+      setGroupRoomMessages(Array.isArray(cached) ? cached.slice(-100) : []);
+    } catch { setGroupRoomMessages([]); }
     const unsub = subscribeRoom(activeRoom.id, (updated) => {
       if (!updated) {
         setShowExitChoiceModal(false);
@@ -761,9 +769,18 @@ function GameShell() {
         setPlayMode('online');
         setActiveGame(updated.gameType);
       }
+    }, (message) => {
+      if (message.senderUid === profile?.uid) return;
+      setGroupRoomMessages((previous) => {
+        if (previous.some((item) => item.id === message.id)) return previous;
+        const next = [...previous, message].slice(-100);
+        try { localStorage.setItem(roomChatKey, JSON.stringify(next)); } catch {}
+        return next;
+      });
+      triggerBubble(message.senderUid, message.text);
     });
     return () => unsub();
-  }, [activeRoom?.id, authUser, showToast]);
+  }, [activeRoom?.id, authUser, showToast, profile?.uid, triggerBubble]);
 
   // Auto-execute requested Exit action (Pause or Dismiss) after 45s with no reaction
   useEffect(() => {
@@ -1589,10 +1606,20 @@ function GameShell() {
       const myKey = profile?.uid || 'local';
       triggerBubble(myKey, text);
       if (playMode === 'online' && activeRoom && profile) {
-        sendInGameChatBurst({ sender: profile, room: activeRoom, text }).catch(() => {});
+        if (activeRoom.maxPlayers > 2) {
+          const message = { id: crypto.randomUUID(), senderUid: profile.uid, senderName: profile.displayName, text: text.slice(0,240), createdAt: Date.now() };
+          setGroupRoomMessages((previous) => {
+            const next = [...previous, message].slice(-100);
+            try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
+            return next;
+          });
+          void sendGroupRoomChat(activeRoom.id, text).catch(() => showToast('सन्देश पठाउन सकिएन।', 'warn'));
+        } else {
+          sendInGameChatBurst({ sender: profile, room: activeRoom, text }).catch(() => {});
+        }
       }
     },
-    [playMode, activeRoom, profile, triggerBubble]
+    [playMode, activeRoom, profile, triggerBubble, showToast]
   );
 
   const outgoingSecondsLeft = outgoingChallenge
