@@ -5,7 +5,7 @@ export class GameRoomHub {
     const url = new URL(request.url);
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
-      if (!event || !["chat:message","room:chat"].includes(event.type)) return new Response("Invalid event",{status:400});
+      if (!event || !["chat:message","room:chat","music:control"].includes(event.type)) return new Response("Invalid event",{status:400});
       const packet=JSON.stringify({...event,serverAt:Date.now()});
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
       return Response.json({ok:true});
@@ -136,7 +136,8 @@ export class GameRoomHub {
     const client = pair[0], server = pair[1];
     this.state.acceptWebSocket(server);
     const room = await this.state.storage.get("room");
-    server.send(JSON.stringify({type:"connected",room:room ?? null,at:Date.now()}));
+    const musicState = await this.state.storage.get<any>("musicState");
+    server.send(JSON.stringify({type:"connected",room:room ?? null,musicState:musicState ?? null,at:Date.now()}));
     return new Response(null,{status:101,webSocket:client} as any);
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
@@ -148,7 +149,16 @@ export class GameRoomHub {
       try { socket.send(JSON.stringify({type:"room:state",room:room ?? null,serverAt:Date.now()})); } catch {}
       return;
     }
-    if (!event || !["room:chat","room:ping"].includes(event.type)) return;
+    if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
+    if (event.type === "music:control") {
+      const allowed = ["play","pause","seek","next","prev","track"];
+      if (!allowed.includes(String(event.action))) return;
+      const state = {...event, serverAt:Date.now()};
+      await this.state.storage.put("musicState", state);
+      const packet = JSON.stringify(state);
+      for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+      return;
+    }
     const packet = JSON.stringify({...event,serverAt:Date.now()});
     for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
   }
