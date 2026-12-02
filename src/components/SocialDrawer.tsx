@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bot,
   Check,
   Gamepad2,
@@ -550,15 +551,27 @@ export const SocialDrawer: React.FC<Props> = ({
       <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
         {/* Drawer Header */}
         <div className="w-full min-w-0 shrink-0 px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">
-              {tab === 'chat' && activeFriend ? 'Private Rooms' : 'साथी तथा खेलघर रुमहरु'}
-            </h2>
+          <div className="min-w-0 flex items-center gap-2">
+            {tab === 'chat' && (
+              <button
+                type="button"
+                onClick={() => setTab('friends')}
+                aria-label="साथी सूचीमा फर्कनुहोस्"
+                className="shrink-0 rounded-lg p-1.5 text-amber-200 hover:bg-white/10"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">
+                {tab === 'chat' && activeFriend ? 'Private Rooms' : 'साथी तथा खेलघर रुमहरु'}
+              </h2>
             {tab === 'chat' && activeFriend && (
               <p className="text-[10px] text-[#A89682] truncate">
                 {activeFriend.displayName} · {isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
               </p>
             )}
+            </div>
           </div>
           <button
             type="button"
@@ -569,7 +582,8 @@ export const SocialDrawer: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Segmented Tabs */}
+        {/* Main navigation is shown only outside a private chat. */}
+        {tab !== 'chat' && (
         <div className="px-4 pt-3 pb-2 border-b border-white/10 flex items-center gap-1.5">
           <button
             type="button"
@@ -598,6 +612,7 @@ export const SocialDrawer: React.FC<Props> = ({
             <Gamepad2 className="w-5 h-5 shrink-0" />
           </button>
         </div>
+        )}
 
         {/* Body */}
         <div className={tab === 'chat'
@@ -884,34 +899,6 @@ export const SocialDrawer: React.FC<Props> = ({
                 </div>
               ) : (
                 <>
-                  {/* Friend Selector */}
-                  <div className="flex w-full min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-2 mb-2 border-b border-white/10">
-                    {friends.map((fr) => {
-                      const online = isUserOnline(fr, nowTick);
-                      return (
-                        <button
-                          key={fr.uid}
-                          type="button"
-                          onClick={() => {
-                            setActiveFriend(fr);
-                            setInviteError('');
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                            activeFriend?.uid === fr.uid
-                              ? 'bg-amber-600 text-white'
-                              : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-                          }`}
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              online ? 'bg-emerald-300' : 'bg-zinc-500'
-                            }`}
-                          />
-                          <span>{fr.displayName}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
 
                   {/* Direct Game Challenge Launcher */}
                   {activeFriend && (
