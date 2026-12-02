@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
 import { getCurrentCloudflareUser } from './cloudflareAuth';
-import { getPrivateChatItems, savePrivateChatItem } from './privateChatStorage';
+import { deletePrivateChatItems, getPrivateChatItems, savePrivateChatItem } from './privateChatStorage';
 export type Unsubscribe = () => void;
 export const AVATAR_COLORS=['#D97706','#E11D48','#059669','#2563EB','#7C3AED','#EA580C'];
 export const ONLINE_THRESHOLD_MS=75_000;
@@ -33,24 +33,26 @@ export async function respondFriendRequest(id:string,decision:'accepted'|'declin
 export async function removeFriendRequest(id:string){await api('/data/friendRequests/'+encodeURIComponent(id),'DELETE');}
 export async function ensureChatThread(a:string,b:string):Promise<string>{const r=await api<{id:string}>('/data/chats','POST',{uidA:a,uidB:b});return r.id;}
 export async function fetchRecentThreadMessages(chatId:string,uid:string):Promise<ChatMessage[]>{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages');return r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));}
+export async function getChatHistoryHiddenBefore(chatId:string):Promise<number>{const r=await api<{hiddenBefore:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?meta=1');return Number(r.hiddenBefore)||0;}
+export async function deleteChatHistory(chatId:string,uid:string):Promise<number>{const r=await api<{hiddenBefore:number}>('/data/chats/'+encodeURIComponent(chatId)+'/hide','POST',{});const cutoff=Number(r.hiddenBefore)||Date.now();await deletePrivateChatItems(chatId,uid,cutoff);return cutoff;}
 export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage[])=>void):Unsubscribe{
  let live=true,messages:ChatMessage[]=[];
- let since=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
+ let since=0,hiddenBefore=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
  let syncTimer:ReturnType<typeof setInterval>|null=null;
  const append=(incoming:ChatMessage[])=>{
   if(!incoming.length)return;
   const seen=new Set(messages.map(m=>m.id));
-  for(const m of incoming)if(!seen.has(m.id))messages.push(m);
+  for(const m of incoming)if(toMillis(m.createdAt)>hiddenBefore&&!seen.has(m.id))messages.push(m);
   messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));
   messages=messages.slice(-250);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb(messages);
  };
  const syncLocal=async()=>{
   const local=await getPrivateChatItems(chatId,uid);
-  append(local.map(x=>({...x,inviteRoomId:x.inviteRoomId||'',inviteGameType:x.inviteGameType||''})));
+  append(local.filter(x=>toMillis(x.createdAt)>hiddenBefore).map(x=>({...x,inviteRoomId:x.inviteRoomId||'',inviteGameType:x.inviteGameType||''})));
  };
  const syncR2=async()=>{await syncPendingPrivateChat(uid);await syncLocal();};
  const sync=async()=>{
-  if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
+  if(!since){hiddenBefore=await getChatHistoryHiddenBefore(chatId);const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
   else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
   await syncR2();
  };
