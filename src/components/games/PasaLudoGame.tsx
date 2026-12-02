@@ -378,7 +378,16 @@ export const PasaLudoGame: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (mode !== 'ai' || state.phase === 'finished' || state.turnSeat === 0) return;
+    const isLocalAiTurn = mode === 'ai' && state.turnSeat !== 0;
+    const activeRoomPlayer = mode === 'online' && room
+      ? room.players.find((player) => player.seatIndex === state.turnSeat)
+      : null;
+    const isGroupKhelgharTurn = Boolean(
+      mode === 'online' && room?.status === 'playing' &&
+      room.hostUid === currentUser?.uid &&
+      activeRoomPlayer?.uid.startsWith('khelghar-ai')
+    );
+    if ((!isLocalAiTurn && !isGroupKhelgharTurn) || state.phase === 'finished') return;
 
     const timer = setTimeout(() => {
       if (state.phase === 'roll') {
@@ -418,7 +427,8 @@ export const PasaLudoGame: React.FC<Props> = ({
           }
           soundFX.playStep();
           const next = applyTokenMove(state, state.turnSeat, bestIdx, state.dice, playerNames);
-          setLocalState(next);
+          if (mode === 'online') void commitNextState(next);
+          else setLocalState(next);
         }
       }
     }, 620);
