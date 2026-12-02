@@ -52,7 +52,14 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  };
  const syncR2=async()=>{await syncPendingPrivateChat(uid);await syncLocal();};
  const sync=async()=>{
-  if(!since){hiddenBefore=await getChatHistoryHiddenBefore(chatId);const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
+  const latestHiddenBefore=await getChatHistoryHiddenBefore(chatId);
+  if(latestHiddenBefore>hiddenBefore){
+   hiddenBefore=latestHiddenBefore;
+   messages=messages.filter(m=>toMillis(m.createdAt)>hiddenBefore);
+   since=0;
+   cb(messages);
+  }
+  if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
   else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
   await syncR2();
  };
