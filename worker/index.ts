@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:R2Bucket; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
@@ -48,6 +48,52 @@ export default {
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
+    if(path.startsWith("/api/private-chat")){
+      if(!env.CHAT_MEDIA)return json({error:"Private Chat R2 binding CHAT_MEDIA उपलब्ध छैन।"},503);
+      const parts=path.split("/").filter(Boolean);
+      const objectId=parts[2]||"";
+      if(req.method==="POST"&&parts.length===2){
+        const chatId=String(req.headers.get("x-chat-id")||"");
+        const recipientUid=String(req.headers.get("x-recipient-uid")||"");
+        const contentType=(req.headers.get("content-type")||"application/octet-stream").slice(0,160);
+        const fileName=decodeURIComponent(req.headers.get("x-file-name")||"").slice(0,180);
+        const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
+        if(!chat||![chat.uid_a,chat.uid_b].includes(recipientUid)||recipientUid===user.uid)return json({error:"Invalid private chat participants"},403);
+        const size=Number(req.headers.get("content-length")||0);
+        if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
+        const id=crypto.randomUUID(),key="private-chat/"+chatId+"/"+id;
+        await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
+        try{
+          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack) VALUES(?,?,?,?,?,?,?,?,?,1,0)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,Date.now()).run();
+        }catch(error){await env.CHAT_MEDIA.delete(key);throw error;}
+        return json({ok:true,id,createdAt:Date.now()});
+      }
+      if(req.method==="GET"&&parts.length===2){
+        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE (sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid).all();
+        return json({items:rows.results||[]});
+      }
+      if(objectId){
+        const item=await env.DB.prepare("SELECT * FROM private_chat_objects WHERE id=? AND (sender_uid=? OR recipient_uid=?)").bind(objectId,user.uid,user.uid).first<any>();
+        if(!item)return json({error:"Private Chat item not found"},404);
+        if(parts[3]==="content"&&req.method==="GET"){
+          const object=await env.CHAT_MEDIA.get(item.object_key);if(!object)return json({error:"Stored content is unavailable"},410);
+          const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","no-store");headers.set("content-disposition","attachment");
+          return new Response(object.body,{headers});
+        }
+        if(parts[3]==="ack"&&req.method==="POST"){
+          const update=user.uid===item.sender_uid
+            ? await env.DB.prepare("UPDATE private_chat_objects SET sender_ack=1 WHERE id=? AND sender_uid=?").bind(objectId,user.uid).run()
+            : await env.DB.prepare("UPDATE private_chat_objects SET recipient_ack=1 WHERE id=? AND recipient_uid=?").bind(objectId,user.uid).run();
+          const latest=await env.DB.prepare("SELECT object_key,sender_ack,recipient_ack FROM private_chat_objects WHERE id=?").bind(objectId).first<any>();
+          if(latest&&latest.sender_ack===1&&latest.recipient_ack===1){
+            await env.CHAT_MEDIA.delete(latest.object_key);
+            await env.DB.prepare("DELETE FROM private_chat_objects WHERE id=? AND sender_ack=1 AND recipient_ack=1").bind(objectId).run();
+          }
+          return json({ok:true});
+        }
+      }
+      return json({error:"Private Chat route not found"},404);
+    }
     if(path.startsWith("/api/chat-hub/")){
       const parts=path.slice("/api/chat-hub/".length).split("/");const chatId=decodeURIComponent(parts[0]||"");
       if(parts[1]!=="broadcast"||req.method!=="POST")return json({error:"Not found"},404);
