@@ -68,3 +68,24 @@ export async function clearPrivateChatStorage(uid: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+
+export async function deletePrivateChatItems(chatId: string, uid: string, before: number): Promise<void> {
+  const db = await openDb();
+  const items = await new Promise<PrivateChatLocalItem[]>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).index('chatId').getAll(chatId);
+    request.onsuccess = () => resolve((request.result as PrivateChatLocalItem[]).filter(
+      item => item.localUserUid === uid && Number(item.createdAt) <= before
+    ));
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    for (const item of items) store.delete(item.id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('पुरानो च्याट इतिहास हटाउन सकिएन।'));
+    tx.onabort = () => reject(tx.error || new Error('पुरानो च्याट इतिहास हटाउन सकिएन।'));
+  });
+}
