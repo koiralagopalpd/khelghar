@@ -55,6 +55,7 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
   const latestHiddenBefore=await getChatHistoryHiddenBefore(chatId);
   if(latestHiddenBefore>hiddenBefore){
    hiddenBefore=latestHiddenBefore;
+   await deletePrivateChatItems(chatId,uid,hiddenBefore);
    messages=messages.filter(m=>toMillis(m.createdAt)>hiddenBefore);
    since=0;
    cb(messages);
