@@ -57,12 +57,13 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
    const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
    if(!content.ok)continue;
    const blob=await content.blob();
-   const text=await blob.text();
+   const isText=!item.fileName&&String(item.contentType||'').toLowerCase().startsWith('text/plain');
+   const text=isText?await blob.text():(item.fileName||'फाइल');
    await savePrivateChatItem({
     id:item.id,chatId,senderUid:item.senderUid,senderName:item.senderUid===uid?'तपाईं':'साथी',
     participants:[item.senderUid,item.recipientUid],text,
     inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,
-    localUserUid:uid,payloadKind:'text',contentType:item.contentType,blob
+    localUserUid:uid,payloadKind:isText?'text':'file',fileName:item.fileName||undefined,contentType:item.contentType,blob
    } as any);
    await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
   }
