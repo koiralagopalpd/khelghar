@@ -191,7 +191,7 @@ export const SocialDrawer: React.FC<Props> = ({
               savedUid = raw ? (JSON.parse(raw) as UserProfile).uid : '';
             } catch {}
             const wantedUid = prev?.uid || savedUid;
-            return list.find((f) => f.uid === wantedUid) ?? list[0] ?? null;
+            return wantedUid ? (list.find((f) => f.uid === wantedUid) ?? null) : null;
           });
           setNowTick(getServerNowMs());
         })
@@ -551,10 +551,24 @@ export const SocialDrawer: React.FC<Props> = ({
         {/* Drawer Header */}
         <div className="w-full min-w-0 shrink-0 px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">च्याट रुम</h2>
-            <p className="text-[10px] text-[#A89682] truncate">
-              {activeFriend ? activeFriend.displayName : 'साथीहरूसँग कुराकानी'}
-            </p>
+            <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">
+              {tab === 'chat' && activeFriend ? 'Private Rooms' : 'साथी तथा खेलघर रुमहरु'}
+            </h2>
+            {tab === 'chat' && activeFriend && (
+              <p className="text-[10px] text-[#A89682] truncate">
+                {activeFriend.displayName} · {isUserOnline(activeFriend, nowTick)
+                  ? 'Online'
+                  : (() => {
+                      const last = toMillis(activeFriend.updatedAt);
+                      if (!last) return 'Offline';
+                      const elapsed = Math.max(0, nowTick - last);
+                      if (elapsed < 60000) return 'Last active just now';
+                      if (elapsed < 3600000) return 'Last active ' + Math.floor(elapsed / 60000) + ' min ago';
+                      if (elapsed < 86400000) return 'Last active ' + Math.floor(elapsed / 3600000) + ' hr ago';
+                      return 'Last active ' + Math.floor(elapsed / 86400000) + ' days ago';
+                    })()}
+              </p>
+            )}
           </div>
           <button
             type="button"
