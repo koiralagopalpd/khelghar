@@ -99,7 +99,7 @@ function matches(board: string[]) {
 }
 function cleanBoard() { let b=randBoard(); for(let n=0;n<12;n++){const m=matches(b); if(!m.length)break; m.forEach(i=>b[i]=CANDIES[Math.floor(Math.random()*6)]);} return b; }
 function distance(a: any,b: any) { const R=6371000, p1=a[1]*Math.PI/180,p2=b[1]*Math.PI/180,dp=(b[1]-a[1])*Math.PI/180,dl=(b[0]-a[0])*Math.PI/180; const x=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
-function sampleLine(coords: number[], count: number) {
+function sampleLine(coords: number[][], count: number) {
   const pts: number[][]=[]; for(let i=0;i<count;i++){const pos=i/(count-1)*(coords.length-1),lo=Math.floor(pos),f=pos-lo,a=coords[lo],b=coords[Math.min(coords.length-1,lo+1)];pts.push([a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f]);} return pts;
 }
 function makeCheckpoints(coords: number[][], places: Place[]) {
