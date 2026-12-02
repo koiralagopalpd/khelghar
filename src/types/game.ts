@@ -1,4 +1,4 @@
-export type GameType = 'pasa_ludo' | 'kaudi_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal';
+export type GameType = 'pasa_ludo' | 'kaudi_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'yatra';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -157,6 +157,16 @@ export const GAMES_CATALOG: GameMeta[] = [
     playerCounts: [2, 4],
     image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
     accentColor: '#10B981',
+  },
+  {
+    id: 'yatra',
+    titleNe: 'यात्रा',
+    titleEn: 'Nepal Journey',
+    subtitle: 'आफ्नो जिल्लाबाट काठमाडौंसम्म वास्तविक सडक नक्सामा Candy Match यात्रा · १००+ चौतारी',
+    playersLabel: 'एकल खेल',
+    playerCounts: [1],
+    image: '/assets/yatra-card.svg',
+    accentColor: '#16A34A',
   },
   {
     id: 'tayal_chal',
