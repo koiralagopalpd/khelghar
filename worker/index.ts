@@ -2,6 +2,7 @@ import { GameRoomHub } from "./room";
 export { GameRoomHub };
 interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
+async function ensureChatHides(db:D1Database){await db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();}
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function derive(password:string,salt:Uint8Array){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const saltBuffer=new Uint8Array(salt.byteLength);saltBuffer.set(salt);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:saltBuffer.buffer,iterations:20000,hash:"SHA-256"},key,256);return btoa(String.fromCharCode(...new Uint8Array(bits)));}
@@ -49,6 +50,7 @@ export default {
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
     if(path.startsWith("/api/private-chat")){
+      await ensureChatHides(env.DB);
       if(!env.CHAT_MEDIA)return json({error:"Private Chat R2 binding CHAT_MEDIA उपलब्ध छैन।"},503);
       const parts=path.split("/").filter(Boolean);
       const objectId=parts[2]||"";
@@ -69,7 +71,7 @@ export default {
         return json({ok:true,id,createdAt:Date.now()});
       }
       if(req.method==="GET"&&parts.length===2){
-        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE (sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid).all();
+        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all();
         return json({items:rows.results||[]});
       }
       if(objectId){
@@ -179,10 +181,40 @@ export default {
         if(req.method==="DELETE"&&id){await env.DB.prepare("DELETE FROM friend_requests WHERE id=? AND (from_uid=? OR to_uid=?)").bind(id,user.uid,user.uid).run();return json({ok:true});}
       }
       if(table==="chats"){
+        if(parts[2]==="hide"&&req.method==="POST"){
+          const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(id,user.uid,user.uid).first<any>();if(!chat)return json({error:"Chat not found"},404);
+          await ensureChatHides(env.DB);
+          const hiddenBefore=Date.now();
+          await env.DB.prepare("INSERT INTO chat_hides(chat_id,uid,hidden_before) VALUES(?,?,?) ON CONFLICT(chat_id,uid) DO UPDATE SET hidden_before=excluded.hidden_before").bind(id,user.uid,hiddenBefore).run();
+          const pending=await env.DB.prepare("SELECT id,object_key,sender_uid,recipient_uid,sender_ack,recipient_ack FROM private_chat_objects WHERE chat_id=? AND (sender_uid=? OR recipient_uid=?)").bind(id,user.uid,user.uid).all<any>();
+          for(const item of pending.results||[]){
+            const senderAck=item.sender_uid===user.uid?1:item.sender_ack;
+            const recipientAck=item.recipient_uid===user.uid?1:item.recipient_ack;
+            if(senderAck===1&&recipientAck===1){
+              if(env.CHAT_MEDIA)await env.CHAT_MEDIA.delete(item.object_key);
+              await env.DB.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(item.id).run();
+            }else if(item.sender_uid===user.uid){
+              await env.DB.prepare("UPDATE private_chat_objects SET sender_ack=1 WHERE id=?").bind(item.id).run();
+            }else{
+              await env.DB.prepare("UPDATE private_chat_objects SET recipient_ack=1 WHERE id=?").bind(item.id).run();
+            }
+          }
+          return json({ok:true,hiddenBefore});
+        }
         if(parts[2]==="messages"){
           const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(id,user.uid,user.uid).first<any>();if(!chat)return json({error:"Chat not found"},404);
-          if(req.method==="GET"){const since=Number(url.searchParams.get("since")||0);const rows=since>0?await env.DB.prepare("SELECT m.id,m.sender_uid AS senderUid,m.sender_name AS senderName,c.uid_a,c.uid_b,m.text,m.invite_room_id AS inviteRoomId,m.invite_game_type AS inviteGameType,m.created_at AS createdAt FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=? AND m.created_at>=? ORDER BY m.created_at ASC LIMIT 100").bind(id,since).all():await env.DB.prepare("SELECT m.id,m.sender_uid AS senderUid,m.sender_name AS senderName,c.uid_a,c.uid_b,m.text,m.invite_room_id AS inviteRoomId,m.invite_game_type AS inviteGameType,m.created_at AS createdAt FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=? ORDER BY m.created_at DESC LIMIT 150").bind(id).all();return json({items:since>0?(rows.results||[]):(rows.results||[]).reverse()});}
-          if(req.method==="POST"){const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});await env.DB.batch([env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,String(user.displayName||user.username||"खेलाडी"),txt,String(body.inviteRoomId||"").slice(0,64),String(body.inviteGameType||"").slice(0,32),now),env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(txt,user.uid,now,now,id)]);return json({ok:true,id:msgId,createdAt:now});}
+          await ensureChatHides(env.DB);
+          const hidden=await env.DB.prepare("SELECT hidden_before AS hiddenBefore FROM chat_hides WHERE chat_id=? AND uid=?").bind(id,user.uid).first<any>();
+          const hiddenBefore=Number(hidden?.hiddenBefore||0);
+          if(req.method==="GET"){
+            if(url.searchParams.get("meta")==="1")return json({items:[],hiddenBefore});
+            const since=Number(url.searchParams.get("since")||0);
+            const rows=since>0
+              ? await env.DB.prepare("SELECT m.id,m.sender_uid AS senderUid,m.sender_name AS senderName,c.uid_a,c.uid_b,m.text,m.invite_room_id AS inviteRoomId,m.invite_game_type AS inviteGameType,m.created_at AS createdAt FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=? AND m.created_at>? AND m.created_at>=? ORDER BY m.created_at ASC LIMIT 100").bind(id,hiddenBefore,since).all()
+              : await env.DB.prepare("SELECT m.id,m.sender_uid AS senderUid,m.sender_name AS senderName,c.uid_a,c.uid_b,m.text,m.invite_room_id AS inviteRoomId,m.invite_game_type AS inviteGameType,m.created_at AS createdAt FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=? AND m.created_at>? ORDER BY m.created_at DESC LIMIT 150").bind(id,hiddenBefore).all();
+            return json({items:since>0?(rows.results||[]):(rows.results||[]).reverse(),hiddenBefore});
+          }
+          if(req.method==="POST"){const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});await env.DB.batch([env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,String(user.displayName||user.username||"खेलाडी").slice(0,40),txt,String(body.inviteRoomId||"").slice(0,64),String(body.inviteGameType||"").slice(0,32),now),env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(txt,user.uid,now,now,id)]);return json({ok:true,id:msgId,createdAt:now});}
         }
         if(req.method==="GET"){const rows=await env.DB.prepare("SELECT id,uid_a,uid_b,last_message AS lastMessage,last_sender_uid AS lastSenderUid,last_message_at AS lastMessageAt,created_at AS createdAt,updated_at AS updatedAt FROM chats WHERE uid_a=? OR uid_b=? ORDER BY last_message_at DESC LIMIT 50").bind(user.uid,user.uid).all();return json({items:rows.results||[]});}
         if(req.method==="POST"){const a=String(body.uidA||user.uid),b=String(body.uidB||"");if(a!==user.uid||!b||a===b)return json({error:"Invalid chat"},403);const [x,y]=[a,b].sort(),cid=x+"_"+y;await env.DB.prepare("INSERT OR IGNORE INTO chats(id,uid_a,uid_b,last_message,last_sender_uid,last_message_at,created_at,updated_at) VALUES(?,?,?,'','',?,?,?)").bind(cid,x,y,now,now,now).run();return json({id:cid});}
