@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Music2, Pause, Play, SkipForward } from 'lucide-react';
 
 declare global {
   interface Window { SC?: any; }
@@ -18,6 +19,8 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   const pendingRef = useRef<any>(null);
   const lastTrackRef = useRef<number>(-1);
   const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [connection, setConnection] = useState('जोडिँदै…');
 
   useEffect(() => {
@@ -78,10 +81,12 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         if (pending) { pendingRef.current = null; applyRemote(pending); }
       });
       widget.bind(events.PLAY, () => {
+        setPlaying(true);
         if (applyingRemoteRef.current || Date.now() < ignoreUntilRef.current) return;
         widget.getPosition((position: number) => send('play', { positionMs: position }));
       });
       widget.bind(events.PAUSE, () => {
+        setPlaying(false);
         if (!applyingRemoteRef.current && Date.now() >= ignoreUntilRef.current) send('pause');
       });
       widget.bind(events.SEEK, (data: any) => {
@@ -156,22 +161,34 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
 
   return (
     <section className="shrink-0 mb-2 rounded-lg border border-orange-400/25 bg-[#211811] px-2 py-1.5">
-      <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-[10px] font-semibold text-orange-200">🎵 Khelghar Music · khelghar hindi</span>
-        <span className="text-[9px] text-[#A89682]">{ready ? connection : 'Player खुल्दैछ…'}</span>
+      <div className="flex items-center gap-2 min-h-8">
+        <Music2 className="h-4 w-4 shrink-0 text-orange-300" />
+        <a href="https://soundcloud.com/gopal-koirala-461742432/sets/khelghar-hindi" target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music · Hindi Playlist</a>
+        <span className="text-[9px] text-[#A89682]">{ready ? connection : 'लोड हुँदैछ…'}</span>
+        <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="rounded-md bg-orange-600/25 p-1.5 text-orange-100 disabled:opacity-40">
+          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+        </button>
+        <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="Next song" className="rounded-md bg-white/10 p-1.5 text-[#F5EFE6] disabled:opacity-40">
+          <SkipForward className="h-3.5 w-3.5" />
+        </button>
+        <button type="button" onClick={() => setExpanded(value => !value)} aria-label={expanded ? 'Hide player' : 'Show player'} className="rounded-md bg-white/10 p-1.5 text-[#F5EFE6]">
+          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
       </div>
-      <iframe
-        ref={iframeRef}
-        title="Khelghar shared SoundCloud playlist"
-        src={PLAYER_URL}
-        width="100%"
-        height="96"
-        scrolling="no"
-        frameBorder="0"
-        allow="autoplay"
-        className="block w-full rounded-md"
-      />
-      <span className="sr-only">{PLAYLIST_URL}</span>
+      <div className={expanded ? 'mt-1 h-[166px] overflow-hidden rounded-md' : 'h-0 overflow-hidden'}>
+        <iframe
+          ref={iframeRef}
+          title="Khelghar shared SoundCloud playlist"
+          src={PLAYER_URL}
+          width="100%"
+          height="166"
+          scrolling="no"
+          frameBorder="0"
+          allow="autoplay"
+          className="block w-full rounded-md"
+        />
+      </div>
+      <span className="sr-only">{PLAYLIST_URL} · SoundCloud</span>
     </section>
   );
 };
