@@ -10,6 +10,21 @@ export class GameRoomHub {
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
       return Response.json({ok:true});
     }
+    if (url.pathname === "/add-khelghar" && request.method === "POST") {
+      const room = await this.state.storage.get<any>("room");
+      if (!room) return Response.json({error:"Room not found"},{status:404});
+      const actor = request.headers.get("x-user-id") || "";
+      if (!actor || !room.playerUids?.includes(actor)) return Response.json({error:"Only room members can add Khelghar."},{status:403});
+      if (room.status !== "waiting" || room.maxPlayers <= 2) return Response.json({error:"Khelghar लाई Group Room को Waiting अवस्थामा मात्र बोलाउन सकिन्छ।"},{status:409});
+      if (room.playerUids.includes("khelghar-ai")) return Response.json({room});
+      if (room.players.length >= room.maxPlayers) return Response.json({error:"यो रुम भरिइसकेको छ।"},{status:409});
+      const player = {uid:"khelghar-ai",username:"khelghar",displayName:"Khelghar",avatarColor:"#8B5CF6",seatIndex:room.players.length};
+      const next = {...room,playerUids:[...room.playerUids,player.uid],players:[...room.players,player],updatedAt:Date.now()};
+      await this.state.storage.put("room",next);
+      const packet=JSON.stringify({type:"room:state",room:next,serverAt:Date.now()});
+      for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
+      return Response.json({room:next});
+    }
     if (url.pathname === "/join" && request.method === "POST") {
       const room = await this.state.storage.get<any>("room");
       if (!room) return Response.json({error:"Room not found"},{status:404});
@@ -90,7 +105,7 @@ export class GameRoomHub {
                   return new Response("Invalid Tayal Chal turn state",{status:409});
                 }
               }
-            } else if (active.uid!==actor) {
+            } else if (active.uid!==actor && !(active.uid==="khelghar-ai" && actor===existing.hostUid)) {
               return new Response("अहिले तपाईंको पालो होइन।",{status:403});
             }
           }
