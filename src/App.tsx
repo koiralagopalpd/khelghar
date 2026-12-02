@@ -68,6 +68,7 @@ import { KaudiLudoGame } from './components/games/KaudiLudoGame';
 import { BaghChalGame } from './components/games/BaghChalGame';
 import { CarromGame } from './components/games/CarromGame';
 import { TayalChalGame } from './components/games/TayalChalGame';
+import { JourneyGame } from './components/games/JourneyGame';
 
 function getRoomControl(room: GameRoom | null | undefined): RoomControlMeta | null {
   if (!room?.gameState || typeof room.gameState !== 'object') return null;
@@ -1767,6 +1768,7 @@ function GameShell() {
               onSendInGameChat={handleSendInGameChat}
             />
           )}
+          {activeGame === 'yatra' && <JourneyGame onExit={handleExitGame} />}
           {activeGame === 'tayal_chal' && (
             <TayalChalGame
               mode={playMode}
@@ -1808,7 +1810,7 @@ function GameShell() {
                 <div className="flex items-center gap-3 text-amber-300/90 text-xs font-medium tracking-wide">
                   <span>नेपाली मल्टिप्लेयर खेल चौतारी</span>
                   <span aria-hidden="true">·</span>
-                  <span>५ मौलिक खेल</span>
+                  <span>६ मौलिक खेल</span>
                 </div>
 
                 <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#FAF5EB] leading-tight text-balance">
@@ -1915,7 +1917,7 @@ function GameShell() {
                   खेल छान्नुहोस्
                 </h2>
                 <p className="text-xs text-[#A89682] mt-1">
-                  नेपाली लुडो, बाघचाल, क्याराम बोर्ड र तायलचाल
+                  नेपाली लुडो, बाघचाल, क्याराम बोर्ड, तायलचाल र यात्रा
                 </p>
               </div>
               {profile && (
@@ -1982,15 +1984,20 @@ function GameShell() {
               <button
                 type="button"
                 onClick={() => {
+                  if (gameChoice === 'yatra') {
+                    setGameChoice(null);
+                    handleStartAiGame('yatra');
+                    return;
+                  }
                   setSelectedGameForSocial(gameChoice);
                   setGameChoice(null);
                   setShowSocialDrawer(true);
                 }}
-                className="w-full min-h-14 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-2xl font-semibold flex items-center justify-center gap-2"
+                className="w-full min-h-14 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-lg font-semibold flex items-center justify-center gap-2"
                 aria-label="यो खेल खेल्नुहोस्"
                 title="खेल"
               >
-                🎮
+                {gameChoice === 'yatra' ? '🗺️ यात्रा सुरु गर्नुहोस्' : '🎮'}
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-5">
@@ -2000,6 +2007,7 @@ function GameShell() {
                 {gameChoice === 'kaudi_ludo' && <p>कौडी फ्याँकेर प्राप्त चालअनुसार आफ्ना गोटी अगाडि बढाइन्छ। सुरक्षित स्थान, काट्ने चाल र घर पुग्ने नियम खेलको बोर्डअनुसार लागू हुन्छन्। आफ्नो सबै गोटी पहिले लक्ष्यमा पुर्‍याउने खेलाडी विजेता हुन्छ।</p>}
                 {gameChoice === 'bagh_chal' && <p>यो बाघ र बाख्राबीचको रणनीतिक खेल हो। बाघले बाख्रा उफ्रेर काट्ने प्रयास गर्छ; बाख्राले बाघलाई चाल चल्न नसक्ने गरी घेर्ने प्रयास गर्छ। बाख्राको पक्षले बाघलाई रोक्न सके जित्छ, बाघले आवश्यक बाख्रा काटे जित्छ।</p>}
                 {gameChoice === 'carrom' && <p>आफ्नो पक्षका गोटी स्ट्राइकरले पकेटमा हाल्ने लक्ष्य हुन्छ। पालोअनुसार स्ट्राइकर चलाइन्छ। क्वीन पकेट गरेपछि नियमअनुसार कभर गर्नुपर्छ। खेलको स्कोर र बाँकी गोटीअनुसार विजेता निर्धारण हुन्छ।</p>}
+                {gameChoice === 'yatra' && <p>आफ्नो जिल्ला नेपाली वा English मा खोज्नुहोस्। OpenStreetMap सडक मार्गबाट काठमाडौंसम्म यात्रा गर्दै १०० भन्दा बढी चौतारीमा Candy मिलाउनुहोस्, वास्तविक पुल, बजार, होटल तथा पर्यटकीय स्थान चिन्नुहोस्। सजिलो बाटोबाट सुरु भएर चरणसँगै कठिनाइ बढ्छ। स्टार कमाएर हथौडा, बम र रकेट किन्न सकिन्छ।</p>}
                 {gameChoice === 'tayal_chal' && <p>तायलचालमा पालोअनुसार आफ्नो गोटी बोर्डका मान्य बिन्दु र रेखामा चलाइन्छ। विपक्षीको चाल रोक्ने, रणनीतिक स्थान नियन्त्रण गर्ने र खेलको निर्धारित लक्ष्य पूरा गर्ने प्रयास गरिन्छ।</p>}
                 <p className="text-xs text-[#A89682] pt-2 border-t border-white/10">विस्तृत नियम, खेल्ने तरिका, रणनीति र अन्य जानकारी पछि यही पेजमा थपिनेछ।</p>
               </div>
