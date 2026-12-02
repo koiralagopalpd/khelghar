@@ -130,6 +130,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [district,setDistrict]=useState<District|null>(null);
   const [restoreDistrict,setRestoreDistrict]=useState<string|null>(null);
   const [route,setRoute]=useState<number[][]>([]);
+  const [routeIsApproximate,setRouteIsApproximate]=useState(false);
   const [checkpoints,setCheckpoints]=useState<Checkpoint[]>([]);
   const [places,setPlaces]=useState<Place[]>([]);
   const [mapStatus,setMapStatus]=useState('');
@@ -161,7 +162,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       const response=await fetch('https://router.project-osrm.org/route/v1/driving/'+d.lon+','+d.lat+';'+KATHMANDU.lon+','+KATHMANDU.lat+'?overview=full&geometries=geojson&steps=true');
       if(!response.ok)throw new Error('route');
       const data=await response.json();if(data.code!=='Ok'||!data.routes?.[0]?.geometry?.coordinates?.length)throw new Error('route');
-      const coords=data.routes[0].geometry.coordinates as number[][];setRoute(coords);
+      const coords=data.routes[0].geometry.coordinates as number[][];setRoute(coords);setRouteIsApproximate(false);
       setMapStatus('OpenStreetMap सडक डाटाबाट मार्ग तयार भयो।');
       let found:Place[]=[];
       try{
@@ -174,7 +175,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       setPlaces(found);setCheckpoints(makeCheckpoints(coords,found));setActiveCheckpoint(Math.min(level-1,119));setLoading(false);
     }catch{
       const coords=[[d.lon,d.lat],[KATHMANDU.lon,KATHMANDU.lat]];
-      setRoute(coords);setPlaces([]);setCheckpoints(makeCheckpoints(coords,[]));setMapStatus('सडक रुट सेवा अहिले उपलब्ध भएन। नक्सामा देखिएको रेखा अनुमानित दिशा मात्र हो, वास्तविक सडक होइन।');setLoading(false);
+      setRoute(coords);setRouteIsApproximate(true);setPlaces([]);setCheckpoints(makeCheckpoints(coords,[]));setMapStatus('सडक रुट सेवा अहिले उपलब्ध भएन। नक्सामा देखिएको रेखा अनुमानित दिशा मात्र हो, वास्तविक सडक होइन।');setLoading(false);
     }
   },[level]);
 
@@ -191,11 +192,11 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Routing by OSRM'}).addTo(map);
       L.control.zoom({position:'bottomright'}).addTo(map);
       const markers:any[]=[];
-      if(route.length>1){const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:'#f59e0b',weight:5,opacity:.9}).addTo(map);markers.push(line);map.fitBounds(line.getBounds(),{padding:[22,22]});}
+      if(route.length>1){const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:routeIsApproximate?'#64748b':'#f59e0b',weight:5,opacity:.9,dashArray:routeIsApproximate?'8 10':undefined}).addTo(map);markers.push(line);map.fitBounds(line.getBounds(),{padding:[22,22]});}
       else map.setView([district.lat,district.lon],8);
       const start=L.marker([district.lat,district.lon]).addTo(map).bindPopup('यात्रा सुरु: '+district.ne+' ('+district.hq+')');markers.push(start);
       const end=L.marker([KATHMANDU.lat,KATHMANDU.lon]).addTo(map).bindPopup('गन्तव्य: काठमाडौं');markers.push(end);
-      checkpoints.filter((c,i)=>i%12===0&&c.real).forEach(c=>{const m=L.circleMarker([c.lat,c.lon],{radius:5,color:'#fff',weight:1,fillColor:'#16a34a',fillOpacity:1}).addTo(map).bindPopup(c.name+' · '+c.kind);markers.push(m);});
+      places.slice(0,45).forEach(p=>{const m=L.circleMarker([p.lat,p.lon],{radius:5,color:'#fff',weight:1,fillColor:'#16a34a',fillOpacity:1}).addTo(map).bindPopup(p.name+' · '+p.type);markers.push(m);});
       mapRef.current={map,markers};
       setTimeout(()=>map.invalidateSize(),150);
     }).catch(()=>setMapStatus('नक्सा लोड भएन; इन्टरनेट जडान जाँच गर्नुहोस्।'));
@@ -242,7 +243,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
     <div className="shrink-0 px-3 py-2 bg-[#18352a] flex items-center justify-between gap-2 text-[11px]"><span className="truncate">📍 {currentCp?.name||district.hq}</span><button onClick={()=>setMapExpanded(v=>!v)} className="shrink-0 rounded-lg bg-white/10 px-2 py-1">{mapExpanded?'नक्सा सानो':'नक्सा खोल्नुहोस्'}</button></div>
-    {mapExpanded&&<div className="relative shrink-0 h-[23vh] min-h-[145px] max-h-[220px] bg-[#dbe7dc]"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute top-2 left-2 z-[400] rounded-lg bg-[#10231e]/90 px-2 py-1 text-[10px]">🟢 वास्तविक स्थान · 🟡 खेल चौतारी</div></div>}
+    {mapExpanded&&<div className="relative shrink-0 h-[23vh] min-h-[145px] max-h-[220px] bg-[#dbe7dc]"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute top-2 left-2 z-[400] rounded-lg bg-[#10231e]/90 px-2 py-1 text-[10px]">🟢 वास्तविक स्थान · 🟡 खेल चौतारी · {routeIsApproximate?'धुस्रो रेखा = अनुमानित दिशा':'पहेंलो रेखा = सडक रुट'}</div></div>}
     <div className="shrink-0 px-3 py-2 bg-[#142b23]">
       <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>
       <div className="h-2 rounded-full bg-black/35 overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
