@@ -105,6 +105,7 @@ function distance(a: any,b: any) { const R=6371000, p1=a[1]*Math.PI/180,p2=b[1]*
 function sampleLine(coords: number[][], count: number) {
   const pts: number[][]=[]; for(let i=0;i<count;i++){const pos=i/(count-1)*(coords.length-1),lo=Math.floor(pos),f=pos-lo,a=coords[lo],b=coords[Math.min(coords.length-1,lo+1)];pts.push([a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f]);} return pts;
 }
+function checkpointIndex(level: number, total: number) { return total <= 1 ? 0 : Math.round((Math.min(100, Math.max(1, level)) - 1) / 99 * (total - 1)); }
 function makeCheckpoints(coords: number[][], places: Place[]) {
   const pts=sampleLine(coords,120);
   return pts.map((p,i)=>{
@@ -172,7 +173,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         const pr=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:'data='+encodeURIComponent(ql)});
         if(pr.ok){const pd=await pr.json();found=(pd.elements||[]).map((e:any)=>({name:e.tags?.['name:ne']||e.tags?.name||e.tags?.['name:en'],type:e.tags?.bridge?'पुल':e.tags?.tourism?'पर्यटकीय स्थल':e.tags?.amenity==='restaurant'?'होटल/रेस्टुरेन्ट':e.tags?.leisure?'बगैँचा/मनोरञ्जन':e.tags?.amenity==='hospital'?'अस्पताल':e.tags?.amenity==='fuel'?'पेट्रोल पम्प':e.tags?.amenity==='place_of_worship'?'मन्दिर':e.tags?.highway?'सडक/चोक':'चिनिएको स्थान',lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon})).filter((p:Place)=>p.name&&Number.isFinite(p.lat)&&Number.isFinite(p.lon));}
       }catch{setMapStatus('सडक मार्ग तयार भयो; नजिकका स्थानका नाम अहिले लोड हुन सकेनन्।');}
-      setPlaces(found);setCheckpoints(makeCheckpoints(coords,found));setActiveCheckpoint(Math.min(level-1,119));setLoading(false);
+      setPlaces(found);setCheckpoints(makeCheckpoints(coords,found));setActiveCheckpoint(checkpointIndex(level,120));setLoading(false);
     }catch{
       const coords=[[d.lon,d.lat],[KATHMANDU.lon,KATHMANDU.lat]];
       setRoute(coords);setRouteIsApproximate(true);setPlaces([]);setCheckpoints(makeCheckpoints(coords,[]));setMapStatus('सडक रुट सेवा अहिले उपलब्ध भएन। नक्सामा देखिएको रेखा अनुमानित दिशा मात्र हो, वास्तविक सडक होइन।');setLoading(false);
@@ -197,11 +198,12 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       const start=L.marker([district.lat,district.lon]).addTo(map).bindPopup('यात्रा सुरु: '+district.ne+' ('+district.hq+')');markers.push(start);
       const end=L.marker([KATHMANDU.lat,KATHMANDU.lon]).addTo(map).bindPopup('गन्तव्य: काठमाडौं');markers.push(end);
       places.slice(0,45).forEach(p=>{const m=L.circleMarker([p.lat,p.lon],{radius:5,color:'#fff',weight:1,fillColor:'#16a34a',fillOpacity:1}).addTo(map).bindPopup(p.name+' · '+p.type);markers.push(m);});
+      const active=checkpoints[checkpointIndex(level,checkpoints.length)];if(active){const here=L.circleMarker([active.lat,active.lon],{radius:9,color:'#fff',weight:3,fillColor:'#f59e0b',fillOpacity:1}).addTo(map).bindPopup('तपाईंको हालको चौतारी: '+active.name);markers.push(here);}
       mapRef.current={map,markers};
       setTimeout(()=>map.invalidateSize(),150);
     }).catch(()=>setMapStatus('नक्सा लोड भएन; इन्टरनेट जडान जाँच गर्नुहोस्।'));
     return()=>{cancelled=true;};
-  },[district,route,checkpoints,mapExpanded]);
+  },[district,route,checkpoints,places,level,mapExpanded,routeIsApproximate]);
 
   const resetLevel=useCallback((n:number)=>{
     const b=cleanBoard();setBoard(b);setScore(0);setMoves(Math.max(14,26-Math.floor(n/12)));setGoal(420+Math.floor(n/4)*75);setSelected(null);setWon(false);setLost(false);setBooster(null);
@@ -230,8 +232,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}doSwap(selected,i);
   };
   const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
-  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(Math.min(n-1,119));if(checkpoints.length){const cp=checkpoints[Math.min(n-1,checkpoints.length-1)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
-  const currentCp=checkpoints[Math.min(level-1,Math.max(0,checkpoints.length-1))];
+  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(Math.min(n-1,119));if(checkpoints.length){const cp=checkpoints[checkpointIndex(n,checkpoints.length)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
+  const currentCp=checkpoints[checkpointIndex(level,checkpoints.length)];
   const difficulty=level<21?'सजिलो बाटो':level<61?'मध्यम बाटो':'अप्ठ्यारो बाटो';
   const diffColor=level<21?'text-emerald-300':level<61?'text-amber-300':'text-rose-300';
 
@@ -242,7 +244,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-2 min-w-0"><button onClick={onExit} className="p-2 rounded-xl bg-white/10"><ArrowLeft size={18}/></button><div className="min-w-0"><div className="font-black leading-tight">यात्रा <span className="text-xs text-emerald-200 font-normal">· {district.ne} → काठमाडौं</span></div><div className={'text-[10px] font-bold '+diffColor}>{difficulty} · चरण {level}/100</div></div></div>
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
-    <div className="shrink-0 px-3 py-2 bg-[#18352a] flex items-center justify-between gap-2 text-[11px]"><span className="truncate">📍 {currentCp?.name||district.hq}</span><button onClick={()=>setMapExpanded(v=>!v)} className="shrink-0 rounded-lg bg-white/10 px-2 py-1">{mapExpanded?'नक्सा सानो':'नक्सा खोल्नुहोस्'}</button></div>
+    <div className="shrink-0 px-3 py-2 bg-[#18352a] flex items-center justify-between gap-2 text-[11px]"><span className="truncate">📍 {currentCp?.name||district.hq} · {currentCp?.real?'वास्तविक नक्सा स्थान':'यात्राको खेल चौतारी'}</span><button onClick={()=>setMapExpanded(v=>!v)} className="shrink-0 rounded-lg bg-white/10 px-2 py-1">{mapExpanded?'नक्सा सानो':'नक्सा खोल्नुहोस्'}</button></div>
     {mapExpanded&&<div className="relative shrink-0 h-[23vh] min-h-[145px] max-h-[220px] bg-[#dbe7dc]"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute top-2 left-2 z-[400] rounded-lg bg-[#10231e]/90 px-2 py-1 text-[10px]">🟢 वास्तविक स्थान · 🟡 खेल चौतारी · {routeIsApproximate?'धुस्रो रेखा = अनुमानित दिशा':'पहेंलो रेखा = सडक रुट'}</div></div>}
     <div className="shrink-0 px-3 py-2 bg-[#142b23]">
       <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>
