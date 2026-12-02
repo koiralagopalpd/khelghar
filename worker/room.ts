@@ -18,8 +18,13 @@ export class GameRoomHub {
       if (room.status !== "waiting" || room.maxPlayers <= 2) return Response.json({error:"Khelghar लाई Group Room को Waiting अवस्थामा मात्र बोलाउन सकिन्छ।"},{status:409});
       if (room.playerUids.includes("khelghar-ai")) return Response.json({room});
       if (room.players.length >= room.maxPlayers) return Response.json({error:"यो रुम भरिइसकेको छ।"},{status:409});
-      const player = {uid:"khelghar-ai",username:"khelghar",displayName:"Khelghar",avatarColor:"#8B5CF6",seatIndex:room.players.length};
-      const next = {...room,playerUids:[...room.playerUids,player.uid],players:[...room.players,player],updatedAt:Date.now()};
+      const players=[...room.players];
+      while(players.length<room.maxPlayers){
+        const index=players.length;
+        const player={uid:index===room.players.length?"khelghar-ai":`khelghar-ai-${index}`,username:"khelghar",displayName:index===room.players.length?"Khelghar":`Khelghar ${index+1}`,avatarColor:"#8B5CF6",seatIndex:index};
+        players.push(player);
+      }
+      const next = {...room,playerUids:players.map((p:any)=>p.uid),players,updatedAt:Date.now()};
       await this.state.storage.put("room",next);
       const packet=JSON.stringify({type:"room:state",room:next,serverAt:Date.now()});
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
@@ -105,7 +110,7 @@ export class GameRoomHub {
                   return new Response("Invalid Tayal Chal turn state",{status:409});
                 }
               }
-            } else if (active.uid!==actor && !(active.uid==="khelghar-ai" && actor===existing.hostUid)) {
+            } else if (active.uid!==actor && !(active.uid.startsWith("khelghar-ai") && actor===existing.hostUid)) {
               return new Response("अहिले तपाईंको पालो होइन।",{status:403});
             }
           }
