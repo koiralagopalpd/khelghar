@@ -966,7 +966,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   )}
 
                   {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (
-                    <PrivateRoomMusic key={[currentUser.uid, activeFriend.uid].sort().join('_')} chatId={[currentUser.uid, activeFriend.uid].sort().join('_')} />
+                    <PrivateRoomMusic key={[currentUser.uid, activeFriend.uid].sort().join('_')} chatId={[currentUser.uid, activeFriend.uid].sort().join('_')} currentUserUid={currentUser.uid} />
                   )}
 
                   {/* Messages Feed */}
