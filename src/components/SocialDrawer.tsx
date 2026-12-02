@@ -974,7 +974,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
                       {showInvitePicker && (
                         <div className="grid grid-cols-2 gap-2 p-2 rounded-xl bg-black/40 border border-white/10">
-                          {GAMES_CATALOG.map((g) => (
+                          {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
                             <button
                               key={g.id}
                               type="button"
