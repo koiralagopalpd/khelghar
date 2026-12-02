@@ -648,9 +648,18 @@ export const CarromGame: React.FC<Props> = ({
     }
   }, [mode, state.lastShot, mySeat, executeShot]);
 
-  // AI Turn for non-human seats in AI mode
+  // Khelghar takes bot seats in Group Rooms; only the host simulates and commits bot shots.
   useEffect(() => {
-    if (mode !== 'ai' || isSimulating || state.winnerSeat !== null || state.turnSeat === 0) return;
+    const isLocalAiTurn = mode === 'ai' && state.turnSeat !== 0;
+    const activeRoomPlayer = mode === 'online' && room
+      ? room.players.find((player) => player.seatIndex === state.turnSeat)
+      : null;
+    const isGroupKhelgharTurn = Boolean(
+      mode === 'online' && room?.status === 'playing' &&
+      room.hostUid === currentUser?.uid &&
+      activeRoomPlayer?.uid.startsWith('khelghar-ai')
+    );
+    if ((!isLocalAiTurn && !isGroupKhelgharTurn) || isSimulating || state.winnerSeat !== null) return;
     const aiSeat = state.turnSeat;
     const aiSide = seatToSide(aiSeat, playerCount);
     const aiType: 'W' | 'B' = aiSeat % 2 === 0 ? 'W' : 'B';
