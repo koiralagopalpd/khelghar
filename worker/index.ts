@@ -76,6 +76,14 @@ export default {
       const hubParts=path.slice("/api/room-hub/".length).split("/");const roomId=decodeURIComponent(hubParts[0]||"");const action=hubParts[1]||"";
       if(!roomId||roomId.length>64)return json({error:"Invalid room id"},400);
       const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(roomId));
+      if(action==="add-khelghar"&&req.method==="POST"){
+        const result=await stub.fetch("https://room.internal/add-khelghar",{method:"POST",headers:{"content-type":"application/json","x-user-id":user.uid},body:"{}"});
+        const payload=await result.json() as any;
+        if(!result.ok)return json(payload,result.status);
+        const room=payload.room;
+        await env.DB.prepare("UPDATE game_rooms SET data=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),Date.now(),roomId).run();
+        return json({item:room});
+      }
       if(action==="join"&&req.method==="POST"){
         const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
