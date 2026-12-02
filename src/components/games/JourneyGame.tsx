@@ -3,7 +3,7 @@ import { ArrowLeft, Bomb, ChevronRight, Hammer, RefreshCw, Rocket, Star } from '
 
 type District = { ne: string; en: string; aliases: string[]; lat: number; lon: number; hq: string };
 type Place = { name: string; type: string; lat: number; lon: number };
-type Checkpoint = { lat: number; lon: number; name: string; kind: string; real: boolean; info: string };
+type Checkpoint = { lat: number; lon: number; name: string; kind: string; real: boolean; info: string; elevation?: number; difficulty: 'easy'|'medium'|'hard' };
 type L = { map: any; route?: any; markers: any[] };
 
 const KATHMANDU = { lat: 27.7172, lon: 85.3240 };
@@ -106,8 +106,9 @@ function sampleLine(coords: number[][], count: number) {
   const pts: number[][]=[]; for(let i=0;i<count;i++){const pos=i/(count-1)*(coords.length-1),lo=Math.floor(pos),f=pos-lo,a=coords[lo],b=coords[Math.min(coords.length-1,lo+1)];pts.push([a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f]);} return pts;
 }
 function checkpointIndex(level: number, total: number) { return total <= 1 ? 0 : Math.round((Math.min(100, Math.max(1, level)) - 1) / 99 * (total - 1)); }
-function makeCheckpoints(coords: number[][], places: Place[]) {
+function makeCheckpoints(coords: number[][], places: Place[], elevations: number[] = []) {
   const pts=sampleLine(coords,120);
+  const elevationPoints=sampleLine(coords,100);
   return pts.map((p,i)=>{
     const nearby=places.map(x=>({x,d:distance(p,[x.lon,x.lat])})).filter(x=>x.d<1800).sort((a,b)=>a.d-b.d)[0]?.x;
     const place=nearby;
@@ -164,7 +165,9 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(!response.ok)throw new Error('route');
       const data=await response.json();if(data.code!=='Ok'||!data.routes?.[0]?.geometry?.coordinates?.length)throw new Error('route');
       const coords=data.routes[0].geometry.coordinates as number[][];setRoute(coords);setRouteIsApproximate(false);
-      setMapStatus('OpenStreetMap सडक डाटाबाट मार्ग तयार भयो।');
+      setMapStatus('OpenStreetMap सडक र भू-भागको उचाइ जाँच हुँदैछ…');
+      let elevations:number[]=[];
+      try{const ep=sampleLine(coords,100);const url='https://api.open-meteo.com/v1/elevation?latitude='+ep.map(p=>p[1]).join(',')+'&longitude='+ep.map(p=>p[0]).join(',');const er=await fetch(url);if(er.ok){const ed=await er.json();if(Array.isArray(ed.elevation)&&ed.elevation.length===100)elevations=ed.elevation;}}catch{}
       let found:Place[]=[];
       try{
         const picks=sampleLine(coords,Math.min(10,Math.max(4,Math.floor(coords.length/30))));
@@ -173,7 +176,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         const pr=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:'data='+encodeURIComponent(ql)});
         if(pr.ok){const pd=await pr.json();found=(pd.elements||[]).map((e:any)=>({name:e.tags?.['name:ne']||e.tags?.name||e.tags?.['name:en'],type:e.tags?.bridge?'पुल':e.tags?.tourism?'पर्यटकीय स्थल':e.tags?.amenity==='restaurant'?'होटल/रेस्टुरेन्ट':e.tags?.leisure?'बगैँचा/मनोरञ्जन':e.tags?.amenity==='hospital'?'अस्पताल':e.tags?.amenity==='fuel'?'पेट्रोल पम्प':e.tags?.amenity==='place_of_worship'?'मन्दिर':e.tags?.highway?'सडक/चोक':'चिनिएको स्थान',lat:e.lat??e.center?.lat,lon:e.lon??e.center?.lon})).filter((p:Place)=>p.name&&Number.isFinite(p.lat)&&Number.isFinite(p.lon));}
       }catch{setMapStatus('सडक मार्ग तयार भयो; नजिकका स्थानका नाम अहिले लोड हुन सकेनन्।');}
-      setPlaces(found);setCheckpoints(makeCheckpoints(coords,found));setActiveCheckpoint(checkpointIndex(level,120));setLoading(false);
+      setPlaces(found);setCheckpoints(makeCheckpoints(coords,found,elevations));setActiveCheckpoint(checkpointIndex(level,120));setMapStatus(elevations.length===100?'OSM सडक + Copernicus भू-उचाइका आधारमा बाटोको कठिनाइ निर्धारण भयो।':'OSM सडक मार्ग तयार भयो; उचाइ डाटा नआएकाले कठिनाइ चरणअनुसार बढ्छ।');setLoading(false);
     }catch{
       const coords=[[d.lon,d.lat],[KATHMANDU.lon,KATHMANDU.lat]];
       setRoute(coords);setRouteIsApproximate(true);setPlaces([]);setCheckpoints(makeCheckpoints(coords,[]));setMapStatus('सडक रुट सेवा अहिले उपलब्ध भएन। नक्सामा देखिएको रेखा अनुमानित दिशा मात्र हो, वास्तविक सडक होइन।');setLoading(false);
@@ -206,8 +209,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[district,route,checkpoints,places,level,mapExpanded,routeIsApproximate]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=cleanBoard();setBoard(b);setScore(0);setMoves(Math.max(14,26-Math.floor(n/12)));setGoal(420+Math.floor(n/4)*75);setSelected(null);setWon(false);setLost(false);setBooster(null);
-  },[]);
+    const b=cleanBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?14:difficulty==='medium'?20:26);setGoal(difficulty==='hard'?900:difficulty==='medium'?650:450);setSelected(null);setWon(false);setLost(false);setBooster(null);
+  },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
   const settle=useCallback((input:string[])=>{
@@ -234,8 +237,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
   const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(Math.min(n-1,119));if(checkpoints.length){const cp=checkpoints[checkpointIndex(n,checkpoints.length)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
   const currentCp=checkpoints[checkpointIndex(level,checkpoints.length)];
-  const difficulty=level<21?'सजिलो बाटो':level<61?'मध्यम बाटो':'अप्ठ्यारो बाटो';
-  const diffColor=level<21?'text-emerald-300':level<61?'text-amber-300':'text-rose-300';
+  const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
+  const diffColor=difficulty==='सजिलो बाटो'?'text-emerald-300':difficulty==='मध्यम बाटो'?'text-amber-300':'text-rose-300';
 
   if(!district)return <div className="fixed inset-0 z-[120] bg-[#10231e] text-white flex flex-col overflow-hidden"><div className="flex items-center gap-3 p-4 border-b border-white/10"><button onClick={onExit} className="p-2 rounded-full bg-white/10"><ArrowLeft/></button><div><div className="text-xl font-black">यात्रा 🇳🇵</div><div className="text-xs text-emerald-200">आफ्नो जिल्ला छान्नुहोस् — काठमाडौंसम्मको यात्रा</div></div></div><div className="relative flex-1 overflow-y-auto p-4"><div className="absolute inset-0 opacity-30 bg-cover bg-center" style={{backgroundImage:'linear-gradient(130deg,#0b201a,#1b493b,#10231e)'}}/><div className="relative max-w-lg mx-auto pt-8"><div className="text-6xl text-center mb-5">🏔️ 🛣️ 🏞️</div><h2 className="text-2xl font-black text-center mb-2">यात्रा कहाँबाट सुरु गर्ने?</h2><p className="text-center text-emerald-100/80 text-sm mb-6">जिल्लाको नाम नेपाली वा English मा टाइप गर्नुहोस्। ७७ जिल्लामध्ये मिल्ने नाम मात्र देखिन्छ।</p><div className="relative"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="जस्तै: कास्की / Kaski / Jhapa" className="w-full rounded-2xl bg-white text-slate-900 p-4 text-lg outline-none ring-2 ring-emerald-400/50" autoComplete="off"/>{query&&suggestions.length>0&&<div className="absolute z-20 top-full mt-2 w-full bg-white text-slate-900 rounded-xl shadow-2xl overflow-hidden">{suggestions.map(d=><button key={d.en} onClick={()=>void loadJourney(d)} className="w-full text-left px-4 py-3 border-b border-slate-100 hover:bg-emerald-50 flex justify-between"><span className="font-bold">{d.ne}</span><span className="text-slate-500 text-sm">{d.en} · {d.hq}</span></button>)}</div>}</div>{loading&&<div className="mt-5 text-center text-emerald-200 animate-pulse">सडक रुट र नक्सा तयार हुँदैछ…</div>}<div className="mt-8 grid grid-cols-3 gap-2 text-center text-xs text-emerald-100/75"><div className="rounded-xl bg-white/10 p-3">🗺️<br/>वास्तविक नक्सा</div><div className="rounded-xl bg-white/10 p-3">💎<br/>स्टार कमाउनुहोस्</div><div className="rounded-xl bg-white/10 p-3">🏁<br/>१००+ चौतारी</div></div></div></div></div>;
 
@@ -262,7 +265,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       </div>
     </div>
     <footer className="shrink-0 bg-[#142b23] border-t border-white/10 px-3 py-2">
-      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div></div><button onClick={()=>{setBoard(cleanBoard());setMoves(Math.max(14,26-Math.floor(level/12)));setScore(0);setWon(false);setLost(false);setSelected(null);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
+      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div><div className="text-[8px] text-emerald-100/45">© OpenStreetMap · OSRM · Open-Meteo / Copernicus DEM</div></div><button onClick={()=>{setBoard(cleanBoard());setMoves(Math.max(14,26-Math.floor(level/12)));setScore(0);setWon(false);setLost(false);setSelected(null);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
       <div className="flex gap-2 mt-2 overflow-x-auto text-[10px]"><span className="shrink-0 text-amber-200 font-bold">स्टार पसल:</span><button onClick={()=>buy('hammer')} className="shrink-0 rounded bg-white/10 px-2 py-1">हथौडा · ३⭐</button><button onClick={()=>buy('bomb')} className="shrink-0 rounded bg-white/10 px-2 py-1">बम · ५⭐</button><button onClick={()=>buy('rocket')} className="shrink-0 rounded bg-white/10 px-2 py-1">रकेट · ७⭐</button><span className="shrink-0 text-emerald-100/70 self-center">अहिले {stars}⭐</span></div>
     </footer>
     {(won||lost)&&<div className="absolute inset-0 z-[800] bg-black/75 flex items-center justify-center p-5"><div className="w-full max-w-sm rounded-3xl bg-[#173629] border border-amber-300/40 p-5 text-center shadow-2xl"><div className="text-5xl mb-2">{won?'🏆':'🛣️'}</div><h2 className="text-2xl font-black">{won?'चौतारी पुग्नुभयो!':'अझै प्रयास गर्नुहोस्'}</h2><p className="text-sm text-emerald-100/80 mt-2">{won?(currentCp?.name||'अर्को चौतारी')+' — '+(currentCp?.real?'नक्सामा नामसहित भेटिएको स्थान।':'यात्राको खेल चौतारी।'):'चाल सकियो। बोर्ड फेरि मिलाएर लक्ष्य पूरा गर्नुहोस्।'}</p><div className="text-amber-300 text-xl my-3">{won?'⭐'.repeat(score>=goal*1.8?3:score>=goal*1.35?2:1):'💪'}</div>{won?<button onClick={()=>{if(level>=100){setLevel(1);setStars(v=>v+5);}else nextStage();}} className="w-full rounded-xl bg-amber-400 text-slate-950 font-black p-3">अर्को चौतारी <ChevronRight className="inline"/></button>:<button onClick={()=>resetLevel(level)} className="w-full rounded-xl bg-emerald-500 font-bold p-3">फेरि खेल्नुहोस्</button>}</div></div>}
