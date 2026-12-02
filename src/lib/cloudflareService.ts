@@ -48,27 +48,7 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
   const local=await getPrivateChatItems(chatId,uid);
   append(local.map(x=>({...x,inviteRoomId:x.inviteRoomId||'',inviteGameType:x.inviteGameType||''})));
  };
- const syncR2=async()=>{
-  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
-  if(!res.ok)throw new Error('Private Chat queue sync failed');
-  const data=await res.json() as {items:any[]};
-  for(const item of data.items||[]){
-   if(item.chatId!==chatId||item.recipientUid!==uid)continue;
-   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
-   if(!content.ok)continue;
-   const blob=await content.blob();
-   const isText=!item.fileName&&String(item.contentType||'').toLowerCase().startsWith('text/plain');
-   const text=isText?await blob.text():(item.fileName||'फाइल');
-   await savePrivateChatItem({
-    id:item.id,chatId,senderUid:item.senderUid,senderName:item.senderUid===uid?'तपाईं':'साथी',
-    participants:[item.senderUid,item.recipientUid],text,
-    inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,
-    localUserUid:uid,payloadKind:isText?'text':'file',fileName:item.fileName||undefined,contentType:item.contentType,blob
-   } as any);
-   await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
-  }
-  await syncLocal();
- };
+ const syncR2=async()=>{await syncPendingPrivateChat(uid);await syncLocal();};
  const sync=async()=>{
   if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
   else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
@@ -87,7 +67,30 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  syncTimer=setInterval(()=>{void sync().catch(()=>{});},5000);
  return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);socket?.close();};
 }
-export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:any[]}>('/data/chats');cb(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));},undefined,4000);}
+let privateQueueSyncAt=0;
+let privateQueueSyncPromise:Promise<void>|null=null;
+export async function syncPendingPrivateChat(uid:string):Promise<void>{
+ if(Date.now()-privateQueueSyncAt<10000)return;
+ if(privateQueueSyncPromise)return privateQueueSyncPromise;
+ privateQueueSyncPromise=(async()=>{
+  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
+  if(!res.ok)throw new Error('Private Chat queue sync failed');
+  const data=await res.json() as {items:any[]};
+  for(const item of data.items||[]){
+   if(item.recipientUid!==uid)continue;
+   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
+   if(!content.ok)continue;
+   const blob=await content.blob();
+   const isText=!item.fileName&&String(item.contentType||'').toLowerCase().startsWith('text/plain');
+   const text=isText?await blob.text():(item.fileName||'फाइल');
+   await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text,inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:isText?'text':'file',fileName:item.fileName||undefined,contentType:item.contentType,blob} as any);
+   await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
+  }
+  privateQueueSyncAt=Date.now();
+ })();
+ try{await privateQueueSyncPromise;}finally{privateQueueSyncPromise=null;}
+}
+export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{return poll(async()=>{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');cb(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));},undefined,4000);}
 export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string}):Promise<void>{const text=p.text.trim().slice(0,500);if(!text)return;const chatId=await ensureChatThread(p.sender.uid,p.recipientUid);if(p.inviteRoomId||p.inviteGameType){const saved=await api<{id:string;createdAt:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages','POST',{senderName:p.sender.displayName,text,inviteRoomId:p.inviteRoomId,inviteGameType:p.inviteGameType});const message={id:saved.id,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:p.inviteRoomId||'',inviteGameType:p.inviteGameType||'',createdAt:saved.createdAt||Date.now()};await api('/chat-hub/'+encodeURIComponent(chatId)+'/broadcast','POST',{message}).catch(()=>{});return;}const id=crypto.randomUUID(),createdAt=Date.now();const local={id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind:'text' as const,contentType:'text/plain; charset=utf-8'};await savePrivateChatItem(local);const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':chatId,'x-recipient-uid':p.recipientUid,'x-message-id':id,'content-type':'text/plain; charset=utf-8'},body:text});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');}
 export async function sendPrivateChatFile(p:{sender:UserProfile;recipientUid:string;file:File}):Promise<void>{
  const file=p.file;if(!file.size)throw new Error('खाली फाइल पठाउन मिल्दैन।');if(file.size>50*1024*1024)throw new Error('फाइलको अधिकतम आकार ५० MB हो।');
