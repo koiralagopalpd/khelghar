@@ -45,6 +45,8 @@ import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
 
+const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'khelghar', usernameLower: 'khelghar', displayName: 'Khelghar', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
+
 const VoicePreviewPlayer: React.FC<{ file: File }> = ({ file }) => {
   const [url, setUrl] = useState('');
   useEffect(() => {
@@ -192,7 +194,7 @@ export const SocialDrawer: React.FC<Props> = ({
               savedUid = raw ? (JSON.parse(raw) as UserProfile).uid : '';
             } catch {}
             const wantedUid = prev?.uid || savedUid;
-            return wantedUid ? (list.find((f) => f.uid === wantedUid) ?? null) : null;
+            return wantedUid === KHELGHAR_CONTACT.uid ? KHELGHAR_CONTACT : (wantedUid ? (list.find((f) => f.uid === wantedUid) ?? null) : null);
           });
           setNowTick(getServerNowMs());
         })
@@ -220,6 +222,7 @@ export const SocialDrawer: React.FC<Props> = ({
   // Subscribe to 1-on-1 chat messages
   useEffect(() => {
     if (!currentUser || !activeFriend || tab !== 'chat') return;
+    if (activeFriend.uid === KHELGHAR_CONTACT.uid) { setMessages([]); return; }
     const [a, b] =
       currentUser.uid < activeFriend.uid
         ? [currentUser.uid, activeFriend.uid]
@@ -765,8 +768,8 @@ export const SocialDrawer: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Khelghar is a built-in friend for every account */}
-              <div className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center justify-between gap-3">
+              {/* Khelghar is a built-in friend; selecting it opens the same Private Room view. */}
+              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setTab('chat'); } }} className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-lg">🤖</div>
                   <div className="min-w-0">
@@ -778,13 +781,13 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
                 </div>
                 {activeRoom?.status === 'waiting' && activeRoom.maxPlayers > 2 ? (
-                  <button type="button" onClick={() => void handleAddKhelgharToCurrentGroup()}
+                  <button type="button" onClick={(event) => { event.stopPropagation(); void handleAddKhelgharToCurrentGroup(); }}
                     disabled={inviting || activeRoom.playerUids.includes('khelghar-ai') || activeRoom.players.length >= activeRoom.maxPlayers}
                     className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-2 text-[10px] font-bold text-white disabled:opacity-40">
                     {activeRoom.playerUids.includes('khelghar-ai') ? 'जोडिएको' : inviting ? '…' : 'Group मा थप्नुहोस्'}
                   </button>
                 ) : (
-                  <button type="button" onClick={() => {
+                  <button type="button" onClick={(event) => { event.stopPropagation();
                     if (selectedGame) {
                       onStartAiGame(selectedGame);
                       onClose();
@@ -893,15 +896,15 @@ export const SocialDrawer: React.FC<Props> = ({
             </>
           ) : tab === 'chat' ? (
             <div className="flex flex-col flex-1 min-w-0 min-h-0 w-full h-full overflow-hidden">
-              {friends.length === 0 ? (
+              {!activeFriend ? (
                 <div className="p-4 rounded-xl bg-black/25 border border-white/10 text-xs text-[#A89682]">
-                  च्याट र खेल चुनौतीका लागि पहिले कम्तिमा एकजना साथी बनाउनुहोस्।
+                  साथी छानेर Private Room खोल्नुहोस्।
                 </div>
               ) : (
                 <>
 
                   {/* Direct Game Challenge Launcher */}
-                  {activeFriend && (
+                  {activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
                     <div className="mb-3 space-y-2">
                       <button
                         type="button"
@@ -952,6 +955,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   )}
 
                   {/* Messages Feed */}
+                  {activeFriend.uid === KHELGHAR_CONTACT.uid && <div className="mb-2 rounded-xl border border-violet-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">🤖 नमस्ते! Khelghar को Private Room खुल्यो। यहाँ सन्देश पठाउने र AI बाट जवाफ पाउने सुविधा अर्को चरणमा जोडिनेछ।</div>}
                   <div className="flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain space-y-2.5 pr-1">
                     {messages.length === 0 ? (
                       <div className="text-center text-xs text-[#8C7A68] py-8">
@@ -1038,7 +1042,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
 
                   {/* Message Input */}
-                  <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
+                  {activeFriend.uid === KHELGHAR_CONTACT.uid ? null : <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
                     {voicePreview ? (
                       <>
@@ -1074,7 +1078,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         </button>
                       </>
                     )}
-                  </form>
+                  </form>}
                 </>
               )}
             </div>
