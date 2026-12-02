@@ -4,6 +4,7 @@ import {
   Check,
   Gamepad2,
   MessageSquare,
+  Paperclip,
   Search,
   Send,
   UserPlus,
@@ -30,6 +31,7 @@ import {
   removeFriendRequest,
   respondFriendRequest,
   sendChatMessage,
+  sendPrivateChatFile,
   sendFriendRequest,
   subscribeChatMessages,
   updateGameRoom,
@@ -39,6 +41,22 @@ import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
+
+const PrivateAttachment: React.FC<{ item: any }> = ({ item }) => {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!(item.blob instanceof Blob)) return;
+    const next = URL.createObjectURL(item.blob);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [item.blob]);
+  if (!url) return <span className="text-xs opacity-70">{item.fileName || 'फाइल'}</span>;
+  const type = String(item.contentType || '');
+  if (type.startsWith('image/')) return <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={item.fileName || 'फोटो'} className="max-w-full max-h-56 rounded-lg object-contain" /></a>;
+  if (type.startsWith('video/')) return <video src={url} controls playsInline className="max-w-full max-h-56 rounded-lg" />;
+  if (type.startsWith('audio/')) return <audio src={url} controls className="max-w-full" />;
+  return <a href={url} download={item.fileName || 'khelghar-file'} className="text-xs underline break-all">⬇️ {item.fileName || 'फाइल डाउनलोड गर्नुहोस्'}</a>;
+};
 
 function buildInitialGameState(gameType: GameType): Record<string, unknown> {
   if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
@@ -103,6 +121,8 @@ export const SocialDrawer: React.FC<Props> = ({
   });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
+  const [sendingFile, setSendingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +271,22 @@ export const SocialDrawer: React.FC<Props> = ({
       });
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'सन्देश पठाउन सकिएन।');
+    }
+  };
+
+  const handleSendChatFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !currentUser || !activeFriend || sendingFile) return;
+    if (file.size > 50 * 1024 * 1024) { setInviteError('फाइलको अधिकतम आकार ५० MB हो।'); return; }
+    setSendingFile(true);
+    setInviteError('');
+    try {
+      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file });
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'फाइल पठाउन सकिएन।');
+    } finally {
+      setSendingFile(false);
     }
   };
 
@@ -920,6 +956,8 @@ export const SocialDrawer: React.FC<Props> = ({
                                   <span className="font-semibold">{shortSignal.game}</span>
                                   <span className="text-xs opacity-90">· {shortSignal.label}</span>
                                 </div>
+                              ) : (m as any).payloadKind === 'file' ? (
+                                <PrivateAttachment item={m as any} />
                               ) : (
                                 <p className="break-words">{m.text}</p>
                               )}
@@ -942,6 +980,10 @@ export const SocialDrawer: React.FC<Props> = ({
 
                   {/* Message Input */}
                   <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2">
+                    <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
+                    <button type="button" disabled={sendingFile} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
+                      <Paperclip className="w-4 h-4" />
+                    </button>
                     <input
                       type="text"
                       maxLength={500}
