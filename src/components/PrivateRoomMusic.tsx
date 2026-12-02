@@ -1,9 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Music2, Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-react';
 
-declare global {
-  interface Window { SC?: any; }
-}
+declare global { interface Window { SC?: any; } }
 
 type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track' | 'volume';
 const PLAYLIST_URL = 'https://api.soundcloud.com/playlists/soundcloud%3Aplaylists%3A2338564695';
@@ -38,12 +36,14 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       const done = () => window.setTimeout(() => { applyingRemoteRef.current = false; }, 1900);
       const position = Math.max(0, Number(event.positionMs) || 0);
       const action = event.action as MusicAction;
-      if (action === 'volume') { const value = Math.max(0, Math.min(100, Number(event.volume) || 0)); w.setVolume(value); setVolume(value); done(); return; }
+      if (action === 'volume') {
+        const value = Math.max(0, Math.min(100, Number(event.volume) || 0));
+        w.setVolume(value); setVolume(value); done(); return;
+      }
       if (action === 'next') { w.next(); done(); return; }
       if (action === 'prev') { w.prev(); done(); return; }
       if (action === 'track') {
-        const index = Math.max(0, Number(event.trackIndex) || 0);
-        w.skip(index);
+        w.skip(Math.max(0, Number(event.trackIndex) || 0));
         window.setTimeout(() => {
           if (position > 0) w.seekTo(position);
           if (event.playing) w.play(); else w.pause();
@@ -53,12 +53,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       }
       if (action === 'seek') { w.seekTo(position); done(); return; }
       if (action === 'pause') { w.pause(); done(); return; }
-      if (action === 'play') {
-        if (position > 0) w.seekTo(position);
-        w.play();
-        done();
-        return;
-      }
+      if (action === 'play') { if (position > 0) w.seekTo(position); w.play(); done(); return; }
       done();
     };
 
@@ -79,8 +74,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         setReady(true);
         setConnection('जोडियो');
         widget.setVolume(65);
-        const pending = pendingRef.current;
-        if (pending) { pendingRef.current = null; applyRemote(pending); }
+        if (pendingRef.current) { const pending = pendingRef.current; pendingRef.current = null; applyRemote(pending); }
       });
       widget.bind(events.PLAY, () => {
         setPlaying(true);
@@ -111,9 +105,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       const existing = document.querySelector<HTMLScriptElement>('script[data-soundcloud-widget-api]');
       if (existing) {
         existing.addEventListener('load', bindWidget, { once: true });
-        const check = window.setInterval(() => {
-          if (window.SC?.Widget) { window.clearInterval(check); bindWidget(); }
-        }, 150);
+        const check = window.setInterval(() => { if (window.SC?.Widget) { window.clearInterval(check); bindWidget(); } }, 150);
         window.setTimeout(() => window.clearInterval(check), 10000);
         return;
       }
@@ -132,7 +124,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(protocol + '//' + location.host + '/ws/chat/' + encodeURIComponent(chatId));
       socketRef.current = socket;
-      socket.onopen = () => setConnection('दुवैको संगीत नियन्त्रण जोडियो');
+      socket.onopen = () => setConnection('जोडियो');
       socket.onmessage = (message) => {
         try {
           const packet = JSON.parse(String(message.data));
@@ -148,7 +140,18 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
     };
     connect();
 
-    const changeVolume = (value: number) => {
+    return () => {
+      alive = false;
+      if (retry) clearTimeout(retry);
+      socketRef.current?.close();
+      socketRef.current = null;
+      if (widget) { try { widget.unbind(); } catch {} }
+      widgetRef.current = null;
+      readyRef.current = false;
+    };
+  }, [chatId]);
+
+  const changeVolume = (value: number) => {
     const next = Math.max(0, Math.min(100, value));
     setVolume(next);
     if (!readyRef.current || !widgetRef.current) return;
@@ -158,34 +161,17 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   };
 
   return (
-    <section className="relative z-10 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1.5 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
+    <section className="relative z-10 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
       <Music2 className="h-3.5 w-3.5 shrink-0 text-orange-300" />
       <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music</span>
-      <span className="max-w-[72px] truncate text-[8px] text-[#A89682]">{ready ? 'जोडियो' : 'लोड…'}</span>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40">
-        <SkipBack className="h-3.5 w-3.5" />
-      </button>
-      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-orange-600/30 text-orange-100 disabled:opacity-40">
-        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-      </button>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40">
-        <SkipForward className="h-3.5 w-3.5" />
-      </button>
-      <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C9B9A6]" />
-      <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-[54px] shrink-0 accent-orange-500 disabled:opacity-40" />
-      <iframe
-        ref={iframeRef}
-        title="Khelghar shared SoundCloud playlist audio"
-        src={PLAYER_URL}
-        width="1"
-        height="1"
-        scrolling="no"
-        frameBorder="0"
-        allow="autoplay"
-        tabIndex={-1}
-        aria-hidden="true"
-        className="pointer-events-none absolute -left-[2px] top-0 h-px w-px opacity-0"
-      />
+      <span className="max-w-[40px] shrink-0 truncate text-[8px] text-[#A89682]">{ready ? 'जोडियो' : 'लोड…'}</span>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40"><SkipBack className="h-3.5 w-3.5" /></button>
+      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-orange-600/30 text-orange-100 disabled:opacity-40">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40"><SkipForward className="h-3.5 w-3.5" /></button>
+      <Volume2 className="h-3 w-3 shrink-0 text-[#C9B9A6]" />
+      <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-12 shrink-0 accent-orange-500 disabled:opacity-40" />
+      <iframe ref={iframeRef} title="Khelghar shared SoundCloud playlist audio" src={PLAYER_URL} width="1" height="1" scrolling="no" frameBorder="0" allow="autoplay" tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute -left-[2px] top-0 h-px w-px opacity-0" />
+      <span className="sr-only">{PLAYLIST_URL}</span>
     </section>
   );
 };
