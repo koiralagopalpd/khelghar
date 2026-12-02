@@ -571,7 +571,7 @@ export const SocialDrawer: React.FC<Props> = ({
               </h2>
             {tab === 'chat' && activeFriend && (
               <p className="text-[10px] text-[#A89682] truncate">
-                {activeFriend.displayName} · {isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
+                {activeFriend.displayName} · {activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
               </p>
             )}
             </div>
@@ -598,7 +598,7 @@ export const SocialDrawer: React.FC<Props> = ({
             }`}
           >
             <Users className="w-5 h-5" />
-            <span className="text-[10px]">{friends.length}</span>
+            <span className="text-[10px]">{friends.length + 1}</span>
             {incomingRequests.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px]">
                 {incomingRequests.length}
@@ -819,7 +819,7 @@ export const SocialDrawer: React.FC<Props> = ({
               {/* Accepted Friends List */}
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold text-[#CBBBA6]">
-                  मेरा साथीहरू ({friends.length})
+                  मेरा साथीहरू ({friends.length + 1})
                 </h3>
                 {friends.length === 0 ? (
                   <p className="text-xs text-[#8C7A68] py-3">
