@@ -2,7 +2,11 @@ import { GameRoomHub } from "./room";
 export { GameRoomHub };
 interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
-async function ensureChatHides(db:D1Database){await db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();}
+let chatHidesReady:Promise<void>|null=null;
+async function ensureChatHides(db:D1Database){
+ if(!chatHidesReady)chatHidesReady=db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run().then(()=>undefined).catch(error=>{chatHidesReady=null;throw error;});
+ await chatHidesReady;
+}
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function derive(password:string,salt:Uint8Array){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const saltBuffer=new Uint8Array(salt.byteLength);saltBuffer.set(salt);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:saltBuffer.buffer,iterations:20000,hash:"SHA-256"},key,256);return btoa(String.fromCharCode(...new Uint8Array(bits)));}
