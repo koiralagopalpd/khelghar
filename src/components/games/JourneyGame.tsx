@@ -125,6 +125,7 @@ function loadLeaflet(): Promise<any> {
 export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [query,setQuery]=useState('');
   const [district,setDistrict]=useState<District|null>(null);
+  const [restoreDistrict,setRestoreDistrict]=useState<string|null>(null);
   const [route,setRoute]=useState<number[][]>([]);
   const [checkpoints,setCheckpoints]=useState<Checkpoint[]>([]);
   const [places,setPlaces]=useState<Place[]>([]);
@@ -147,7 +148,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const mapRef=useRef<L|null>(null);
   const leafletRef=useRef<any>(null);
 
-  useEffect(()=>{try{const raw=localStorage.getItem(STORE_KEY);if(raw){const p=JSON.parse(raw);setLevel(Math.max(1,Math.min(100,p.level||1)));setStars(p.stars||0);setInventory(p.inventory||{hammer:2,bomb:1,rocket:0});if(p.district){const d=DISTRICTS.find(x=>x.en===p.district);if(d)setDistrict(d);}}}catch{}},[]);
+  useEffect(()=>{try{const raw=localStorage.getItem(STORE_KEY);if(raw){const p=JSON.parse(raw);setLevel(Math.max(1,Math.min(100,p.level||1)));setStars(p.stars||0);setInventory(p.inventory||{hammer:2,bomb:1,rocket:0});if(p.district)setRestoreDistrict(p.district);}}catch{}},[]);
   useEffect(()=>{try{localStorage.setItem(STORE_KEY,JSON.stringify({level,stars,inventory,district:district?.en||null}));}catch{}},[level,stars,inventory,district]);
   const suggestions=useMemo(()=>{const q=norm(query.trim());if(!q)return [];return DISTRICTS.filter(d=>[d.ne,d.en,d.hq,...d.aliases].some(x=>norm(x).includes(q))).slice(0,8);},[query]);
 
@@ -174,6 +175,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     }
   },[level]);
 
+  useEffect(()=>{if(!restoreDistrict)return;const d=DISTRICTS.find(x=>x.en===restoreDistrict);if(d)void loadJourney(d);setRestoreDistrict(null);},[restoreDistrict,loadJourney]);
+
   useEffect(()=>{
     if(!district||!mapDiv.current)return;
     let cancelled=false;
@@ -182,7 +185,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       leafletRef.current=L;
       if(mapRef.current){mapRef.current.map.remove();mapRef.current=null;}
       const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false}).setView([district.lat,district.lon],7);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>'}).addTo(map);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Routing by OSRM'}).addTo(map);
       L.control.zoom({position:'bottomright'}).addTo(map);
       const markers:any[]=[];
       if(route.length>1){const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:'#f59e0b',weight:5,opacity:.9}).addTo(map);markers.push(line);map.fitBounds(line.getBounds(),{padding:[22,22]});}
@@ -248,7 +251,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       </div>
     </div>
     <div className="flex-1 min-h-0 flex items-center justify-center p-2 bg-gradient-to-b from-[#18352a] to-[#0d1b16]">
-      <div className="w-full max-w-[min(94vw,440px)] aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#274b3c] border border-emerald-200/20 shadow-2xl">
+      <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#274b3c] border border-emerald-200/20 shadow-2xl">
         {board.map((c,i)=><button key={i} onClick={()=>chooseCell(i)} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc] to-[#c6d6c5] shadow-[inset_0_1px_2px_#fff] transition-transform '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
       </div>
     </div>
