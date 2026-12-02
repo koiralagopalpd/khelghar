@@ -20,6 +20,7 @@ import {
 } from '../types/game';
 import {
   createGameRoom,
+  addKhelgharToGroupRoom,
   findUserByUsername,
   getFriendsProfiles,
   getServerNowMs,
@@ -352,6 +353,29 @@ export const SocialDrawer: React.FC<Props> = ({
     }
   };
 
+  const handleAddKhelgharToCurrentGroup = async () => {
+    if (!activeRoom || activeRoom.status !== 'waiting' || activeRoom.maxPlayers <= 2 || inviting) return;
+    if (activeRoom.players.some((player) => player.uid === 'khelghar-ai')) {
+      setStatusMsg('Khelghar पहिले नै Group Room मा छ।');
+      return;
+    }
+    if (activeRoom.players.length >= activeRoom.maxPlayers) {
+      setInviteError('Group Room का सबै सिट भरिएका छन्।');
+      return;
+    }
+    setInviting(true);
+    setInviteError('');
+    try {
+      const updated = await addKhelgharToGroupRoom(activeRoom.id);
+      setStatusMsg('Khelghar Group Room मा जोडियो।');
+      onEnterRoom(updated);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Khelghar जोड्न सकिएन।');
+    } finally {
+      setInviting(false);
+    }
+  };
+
   const handleInviteFriendToCurrentGroup = async (friend: UserProfile) => {
     if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || inviting) return;
     if (!isUserOnline(friend, nowTick)) {
@@ -634,6 +658,32 @@ export const SocialDrawer: React.FC<Props> = ({
                   ))}
                 </div>
               )}
+
+              {/* Khelghar is a built-in friend for every account */}
+              <div className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-lg">🤖</div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-bold text-violet-100">Khelghar</span>
+                      <span className="text-[10px] text-emerald-300">सधैँ उपलब्ध</span>
+                    </div>
+                    <div className="text-[10px] text-violet-200/70">तपाईंको खेल्ने साथी</div>
+                  </div>
+                </div>
+                {activeRoom?.status === 'waiting' && activeRoom.maxPlayers > 2 ? (
+                  <button type="button" onClick={() => void handleAddKhelgharToCurrentGroup()}
+                    disabled={inviting || activeRoom.playerUids.includes('khelghar-ai') || activeRoom.players.length >= activeRoom.maxPlayers}
+                    className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-2 text-[10px] font-bold text-white disabled:opacity-40">
+                    {activeRoom.playerUids.includes('khelghar-ai') ? 'जोडिएको' : inviting ? '…' : 'Group मा थप्नुहोस्'}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setTab('ai')}
+                    className="shrink-0 rounded-lg bg-violet-600/30 px-2.5 py-2 text-[10px] font-bold text-violet-100">
+                    खेल्नुहोस्
+                  </button>
+                )}
+              </div>
 
               {/* Accepted Friends List */}
               <div className="space-y-2">
