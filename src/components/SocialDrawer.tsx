@@ -129,6 +129,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const recorderStreamRef = useRef<MediaStream | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voicePreview, setVoicePreview] = useState<File | null>(null);
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -317,10 +318,8 @@ export const SocialDrawer: React.FC<Props> = ({
           if (!blob.size || !currentUser || !activeFriend) return;
           const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
           const voiceFile = new File([blob], 'voice-message-' + Date.now() + '.' + extension, { type: blob.type || 'audio/webm' });
-          setSendingFile(true);
-          try { await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file: voiceFile }); }
-          catch (err) { setInviteError(err instanceof Error ? err.message : 'Voice Message पठाउन सकिएन।'); }
-          finally { setSendingFile(false); }
+          setVoicePreview(voiceFile);
+          setInviteError('');
         };
         recorder.start();
         setInviteError('');
@@ -333,6 +332,20 @@ export const SocialDrawer: React.FC<Props> = ({
       return;
     }
     recorderRef.current?.stop();
+  };
+
+  const handleSendVoicePreview = async () => {
+    if (!voicePreview || !currentUser || !activeFriend || sendingFile) return;
+    setSendingFile(true);
+    setInviteError('');
+    try {
+      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file: voicePreview });
+      setVoicePreview(null);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Voice Message पठाउन सकिएन।');
+    } finally {
+      setSendingFile(false);
+    }
   };
 
   const handleInviteFriendToGame = async (gameType: GameType) => {
@@ -1024,28 +1037,42 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
 
                   {/* Message Input */}
-                  <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2">
+                  <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
-                    <button type="button" disabled={sendingFile} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
-                      <Paperclip className="w-4 h-4" />
-                    </button>
-                    <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस् र पठाउनुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रोक्नुहोस् र पठाउनुहोस्' : 'Voice Message'}>
-                      {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                    </button>
-                    <input
-                      type="text"
-                      maxLength={500}
-                      value={chatText}
-                      onChange={(e) => setChatText(e.target.value)}
-                      placeholder="सन्देश लेख्नुहोस्..."
-                      className="flex-1 min-w-0 w-0 px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
-                    />
-                    <button
-                      type="submit"
-                      className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
+                    {voicePreview ? (
+                      <>
+                        <audio controls src={URL.createObjectURL(voicePreview)} className="flex-1 min-w-0 h-10" />
+                        <button type="button" disabled={sendingFile} onClick={() => setVoicePreview(null)} className="p-2.5 rounded-xl bg-white/10 text-[#F5EFE6] disabled:opacity-50" aria-label="रेकर्डिङ हटाउनुहोस्" title="रद्द गर्नुहोस्">
+                          <X className="w-4 h-4" />
+                        </button>
+                        <button type="button" disabled={sendingFile} onClick={() => void handleSendVoicePreview()} className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50" aria-label="Voice Message पठाउनुहोस्" title="Send">
+                          {sendingFile ? '…' : <Send className="w-4 h-4" />}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" disabled={sendingFile || isRecordingVoice} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
+                          <Paperclip className="w-4 h-4" />
+                        </button>
+                        <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message'}>
+                          {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                        </button>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={chatText}
+                          onChange={(e) => setChatText(e.target.value)}
+                          placeholder="सन्देश लेख्नुहोस्..."
+                          className="flex-1 min-w-0 w-0 px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="submit"
+                          className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
                   </form>
                 </>
               )}
