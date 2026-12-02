@@ -4,7 +4,9 @@ import {
   Check,
   Gamepad2,
   MessageSquare,
+  Mic,
   Paperclip,
+  Square,
   Search,
   Send,
   UserPlus,
@@ -123,6 +125,10 @@ export const SocialDrawer: React.FC<Props> = ({
   const [chatText, setChatText] = useState('');
   const [sendingFile, setSendingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recorderStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -288,6 +294,45 @@ export const SocialDrawer: React.FC<Props> = ({
     } finally {
       setSendingFile(false);
     }
+  };
+
+  const handleVoiceMessage = async () => {
+    if (!isRecordingVoice) {
+      if (!currentUser || !activeFriend || sendingFile) return;
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('यो ब्राउजरमा Voice Message सुविधा उपलब्ध छैन।');
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type));
+        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        voiceChunksRef.current = [];
+        recorderStreamRef.current = stream;
+        recorderRef.current = recorder;
+        recorder.ondataavailable = (event) => { if (event.data.size) voiceChunksRef.current.push(event.data); };
+        recorder.onstop = async () => {
+          const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          stream.getTracks().forEach((track) => track.stop());
+          recorderStreamRef.current = null;
+          recorderRef.current = null;
+          setIsRecordingVoice(false);
+          if (!blob.size || !currentUser || !activeFriend) return;
+          const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
+          const voiceFile = new File([blob], 'voice-message-' + Date.now() + '.' + extension, { type: blob.type || 'audio/webm' });
+          setSendingFile(true);
+          try { await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file: voiceFile }); }
+          catch (err) { setInviteError(err instanceof Error ? err.message : 'Voice Message पठाउन सकिएन।'); }
+          finally { setSendingFile(false); }
+        };
+        recorder.start();
+        setInviteError('');
+        setIsRecordingVoice(true);
+      } catch (err) {
+        recorderStreamRef.current?.getTracks().forEach((track) => track.stop());
+        recorderStreamRef.current = null;
+        setInviteError(err instanceof Error ? err.message : 'माइक्रोफोन खोल्न अनुमति दिनुहोस्।');
+      }
+      return;
+    }
+    recorderRef.current?.stop();
   };
 
   const handleInviteFriendToGame = async (gameType: GameType) => {
@@ -983,6 +1028,9 @@ export const SocialDrawer: React.FC<Props> = ({
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
                     <button type="button" disabled={sendingFile} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
                       <Paperclip className="w-4 h-4" />
+                    </button>
+                    <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस् र पठाउनुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रोक्नुहोस् र पठाउनुहोस्' : 'Voice Message'}>
+                      {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                     </button>
                     <input
                       type="text"
