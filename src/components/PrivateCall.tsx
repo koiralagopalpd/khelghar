@@ -365,6 +365,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setCameraOff(next);
   };
   const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+  // Read the active call mode from the call record so JSX narrowing in the video branch does not hide it.
+  const displayMode: Mode = callRef.current?.mode ?? mode;
 
   return (
     <div className="flex shrink-0 items-center gap-1">
@@ -387,7 +389,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#30251C] to-[#100D0A] text-white">
                 <div className="flex h-28 w-28 items-center justify-center rounded-full border border-emerald-300/30 bg-emerald-700/30 text-4xl">{(phase === "incoming" ? callerName : friend.displayName).slice(0, 1).toUpperCase()}</div>
-                <div className="text-center"><div className="text-xl font-semibold">{phase === "incoming" ? callerName : friend.displayName}</div><div className="mt-1 text-xs text-white/65">{mode === "video" ? "भिडियो कल" : "आवाज कल"} {phase === "incoming" ? "आउँदैछ" : phase === "outgoing" ? "गरिँदैछ…" : phase === "connected" ? "जडान भयो" : "जडान हुँदैछ…"}</div></div>
+                <div className="text-center"><div className="text-xl font-semibold">{phase === "incoming" ? callerName : friend.displayName}</div><div className="mt-1 text-xs text-white/65">{displayMode === "video" ? "भिडियो कल" : "आवाज कल"} {phase === "incoming" ? "आउँदैछ" : phase === "outgoing" ? "गरिँदैछ…" : phase === "connected" ? "जडान भयो" : "जडान हुँदैछ…"}</div></div>
                 <span className="text-sm tabular-nums text-emerald-200">{phase === "connected" ? formatTime(elapsed) : ""}</span>
               </div>
             )}
