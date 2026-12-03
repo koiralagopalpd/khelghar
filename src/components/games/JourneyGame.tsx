@@ -111,11 +111,28 @@ function CandyPiece({kind}:{kind:string}) {
     '🍏':{shell:'from-lime-200 via-green-500 to-emerald-800',shape:'rounded-[48%_48%_38%_38%] rotate-[-12deg]',shine:'bg-lime-50'},
     '🫐':{shell:'from-sky-200 via-blue-500 to-indigo-900',shape:'rounded-full',shine:'bg-sky-50'}
   };
-  if(kind==='🚀'||kind==='🛰️')return <span className={'relative block w-[86%] h-[48%] rounded-full border-2 border-white/90 shadow-[0_3px_5px_#25123c] bg-gradient-to-r '+(kind==='🚀'?'from-pink-300 via-red-500 to-pink-800':'from-cyan-200 via-blue-500 to-indigo-800')}><span className="absolute inset-y-0 left-[22%] w-[13%] bg-white/80"/><span className="absolute inset-y-0 left-[48%] w-[13%] bg-white/80"/><span className="absolute inset-y-0 left-[74%] w-[13%] bg-white/80"/></span>;
+  if(kind==='🚀'||kind==='🛰️')return <span className={'relative block rounded-full border-2 border-white/90 shadow-[0_3px_5px_#25123c] bg-gradient-to-r '+(kind==='🚀'?'w-[86%] h-[48%] from-pink-300 via-red-500 to-pink-800':'w-[48%] h-[86%] from-cyan-200 via-blue-500 to-indigo-800')}><span className={kind==='🚀'?"absolute inset-y-0 left-[22%] w-[13%] bg-white/80":"absolute inset-x-0 top-[22%] h-[13%] bg-white/80"}/><span className={kind==='🚀'?"absolute inset-y-0 left-[48%] w-[13%] bg-white/80":"absolute inset-x-0 top-[48%] h-[13%] bg-white/80"}/><span className={kind==='🚀'?"absolute inset-y-0 left-[74%] w-[13%] bg-white/80":"absolute inset-x-0 top-[74%] h-[13%] bg-white/80"}/></span>;
   if(kind==='💣')return <span className="relative block w-[76%] aspect-square rounded-[35%] rotate-[-12deg] border-[3px] border-white/90 bg-gradient-to-br from-amber-100 via-pink-400 to-fuchsia-800 shadow-[0_4px_7px_#21102f]"><span className="absolute inset-[18%] rounded-full border-2 border-white/80"/><span className="absolute -top-1 -right-1 text-[10px]">✨</span></span>;
   if(kind==='🌈')return <span className="relative block w-[82%] aspect-square rounded-full border-[3px] border-amber-100 bg-[radial-gradient(circle_at_30%_25%,white,#f9c5ff_22%,#8d4de5_55%,#27134f)] shadow-[0_4px_8px_#160b2b]"><span className="absolute inset-[13%] rounded-full border-2 border-dashed border-yellow-200"/><span className="absolute inset-[30%] rounded-full bg-white/80"/></span>;
   const skin=skins[kind]||skins['🍓'];
   return <span className={'relative block w-[76%] h-[78%] border-[2px] border-white/85 bg-gradient-to-br '+skin.shell+' '+skin.shape+' shadow-[0_4px_6px_rgba(20,10,40,.5),inset_0_2px_3px_rgba(255,255,255,.75),inset_0_-4px_5px_rgba(0,0,0,.24)]'}><span className={'absolute left-[17%] top-[12%] w-[34%] h-[20%] rounded-full blur-[.5px] '+skin.shine+' opacity-90'/><span className="absolute right-[17%] bottom-[14%] w-[15%] h-[12%] rounded-full bg-white/35"/></span>;
+}
+function specialFromMatch(board:string[], matched:number[], pivot:number) {
+  const set=new Set(matched);
+  let best:{kind:string;at:number;rank:number}|null=null;
+  for(const i of matched){
+    const color=board[i],r=Math.floor(i/8),c=i%8;
+    let left=c,right=c,up=r,down=r;
+    while(left>0&&board[r*8+left-1]===color&&set.has(r*8+left-1))left--;
+    while(right<7&&board[r*8+right+1]===color&&set.has(r*8+right+1))right++;
+    while(up>0&&board[(up-1)*8+c]===color&&set.has((up-1)*8+c))up--;
+    while(down<7&&board[(down+1)*8+c]===color&&set.has((down+1)*8+c))down++;
+    const h=right-left+1,v=down-up+1;
+    const kind=h>=5||v>=5?'🌈':h>=4?'🚀':v>=4?'🛰️':h>=3&&v>=3?'💣':'';
+    const rank=kind==='🌈'?4:kind==='💣'?3:kind?2:0;
+    if(rank&&(!best||rank>best.rank||i===pivot))best={kind,at:(i===pivot?i:Math.floor((left+right)/2)+8*Math.floor((up+down)/2)),rank};
+  }
+  return best;
 }
 function cleanBoard() { let b=randBoard(); for(let n=0;n<12;n++){const m=matches(b); if(!m.length)break; m.forEach(i=>b[i]=CANDIES[Math.floor(Math.random()*6)]);} return b; }
 function distance(a: any,b: any) { const R=6371000, p1=a[1]*Math.PI/180,p2=b[1]*Math.PI/180,dp=(b[1]-a[1])*Math.PI/180,dl=(b[0]-a[0])*Math.PI/180; const x=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
@@ -167,7 +184,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [inventory,setInventory]=useState({hammer:2,bomb:1,rocket:0});
   const [board,setBoard]=useState<string[]>(makePlayableBoard);
   const [score,setScore]=useState(0);
-  const [collected,setCollected]=useState(0);
+  const [collected,setCollected]=useState(0);\n  const [jelly,setJelly]=useState<number[]>([]);
   const [moves,setMoves]=useState(24);
   const [selected,setSelected]=useState<number|null>(null);
   const [goal,setGoal]=useState(450);
@@ -259,7 +276,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[district,route,checkpoints,places,journeyProgress,routeIsApproximate,won,level]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setCollected(0);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
+    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setCollected(0);setJelly(n>=4&&n%4===0?[18,19,20,21,26,27,28,29,34,35,36,37].slice(0,Math.min(18,12+Math.floor(n/20)*2)):[]);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
@@ -281,15 +298,9 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       cascade++;
       if(m.length){
         total+=m.length*(cascade===1?35:50+cascade*15);
-        const rowCounts=new Map<number,number>(),colCounts=new Map<number,number>();
-        m.forEach(i=>{const r=Math.floor(i/8),c=i%8;rowCounts.set(r,(rowCounts.get(r)||0)+1);colCounts.set(c,(colCounts.get(c)||0)+1);});
-        const cross=[...rowCounts.values()].some(v=>v>=3)&&[...colCounts.values()].some(v=>v>=3);
-        let special='',keep=-1;
-        const maxRun=Math.max(...[...rowCounts.values(),...colCounts.values()]);
-        if(cross){special='💣';}
-        else if(maxRun>=5){special='🌈';}
-        else if(maxRun===4){const row4=[...rowCounts.entries()].find(([,v])=>v===4);special=row4?'🚀':'🛰️';}
-        if(special){keep=m.includes(pivot)?pivot:m[Math.floor(m.length/2)];}
+        const created=specialFromMatch(b,m,pivot);
+        let special=created?.kind||'',keep=created?.at??-1;
+        if(special&&!m.includes(keep))keep=m.includes(pivot)?pivot:m[Math.floor(m.length/2)];
         const cleared=new Set<number>(m.filter(i=>i!==keep));
         const queue:number[]=[];
         m.forEach(i=>{if(['🚀','🛰️','💣','🌈'].includes(b[i]))queue.push(i);});
@@ -316,7 +327,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(objectiveDone){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
     else if(moves<=1)setLost(true);
     window.setTimeout(()=>setComboLabel(''),1100);setResolving(false);
-  },[goal,moves,score,level,collected]);
+  },[goal,moves,score,level,collected,jelly]);
 
   const doSwap=useCallback((a:number,b:number)=>{
     if(won||lost||booster||resolving)return;
@@ -384,7 +395,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
     {!won&&<div className="relative z-10 shrink-0 px-3 py-2 bg-gradient-to-r from-[#562779]/95 via-[#85377f]/95 to-[#562779]/95 backdrop-blur-md border-y border-pink-200/30 shadow-md">
-      <div className="flex justify-between text-[12px] font-black mb-1"><span>🎯 {level%3===0?'🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):level%3===2?'⭐ '+goal+' अंक + 🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):'⭐ '+goal+' अंक'}</span><span>⭐ {score} · 🍬 {collected} · चाल {moves}</span></div>{comboLabel&&<div className="text-center text-amber-200 font-black text-sm animate-bounce">{comboLabel}</div>}
+      <div className="flex justify-between text-[12px] font-black mb-1"><span>🎯 {level>=4&&level%4===0?'💎 जेली '+(12+Math.floor(level/20)*2)+' हटाउनुहोस्':level%3===0?'🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):level%3===2?'⭐ '+goal+' अंक + 🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):'⭐ '+goal+' अंक'}</span><span>⭐ {score} · 🍬 {collected} · चाल {moves}</span></div>{comboLabel&&<div className="text-center text-amber-200 font-black text-sm animate-bounce">{comboLabel}</div>}
       <div className="h-3 rounded-full bg-[#32194e] overflow-hidden border border-white/30"><div className="h-full bg-gradient-to-r from-yellow-300 via-pink-400 to-cyan-300 transition-all duration-300" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
       <div className="flex gap-2 mt-2 overflow-x-auto">
         <button onClick={()=>setBooster(booster==='hammer'?null:'hammer')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='hammer'?'bg-amber-500 text-black':'bg-white/10')}><Hammer size={13} className="inline"/> हथौडा {inventory.hammer}</button>
@@ -395,7 +406,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     </div>}
     {!won&&<div className="relative z-10 flex-1 min-h-0 flex items-center justify-center p-2">
       <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-[24px] bg-gradient-to-br from-[#69359a] via-[#392064] to-[#253e86] border-[4px] border-[#ffda72] shadow-[0_12px_35px_rgba(0,0,0,.55),inset_0_2px_8px_rgba(255,255,255,.25)]">
-        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{if(resolving||won||lost)return;e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'relative rounded-xl flex items-center justify-center text-[clamp(18px,5.2vw,29px)] bg-gradient-to-br from-[#a88bd1]/80 to-[#62448f]/90 border border-white/30 shadow-[inset_0_1px_4px_rgba(255,255,255,.3),0_2px_4px_rgba(0,0,0,.35)] transition-all duration-150 touch-none select-none '+(selected===i?'ring-4 ring-yellow-300 scale-90 brightness-125':'')+(resolving?' pointer-events-none':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c?<CandyPiece kind={c}/>:<span className="text-white/40">✦</span>}</button>)}
+        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{if(resolving||won||lost)return;e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'relative rounded-xl flex items-center justify-center text-[clamp(18px,5.2vw,29px)] bg-gradient-to-br from-[#a88bd1]/80 to-[#62448f]/90 border border-white/30 shadow-[inset_0_1px_4px_rgba(255,255,255,.3),0_2px_4px_rgba(0,0,0,.35)] transition-all duration-150 touch-none select-none '+(selected===i?'ring-4 ring-yellow-300 scale-90 brightness-125':'')+(resolving?' pointer-events-none':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{jelly.includes(i)&&<span className="absolute inset-[2px] rounded-lg border-2 border-cyan-100/80 bg-cyan-200/30 shadow-[inset_0_0_8px_rgba(255,255,255,.9)]"/>}{c?<CandyPiece kind={c}/>:<span className="text-white/40">✦</span>}</button>)}
       </div>
     </div>}
     {!won&&<footer className="relative z-10 shrink-0 bg-gradient-to-r from-[#4b236d]/95 via-[#7e337d]/95 to-[#4b236d]/95 backdrop-blur-md border-t-2 border-[#f6cf72] px-3 py-2">
