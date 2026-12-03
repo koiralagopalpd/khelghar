@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 let chatHidesReady:Promise<void>|null=null;
 async function ensureChatHides(db:D1Database){
@@ -53,6 +53,14 @@ export default {
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
+    if(path==="/api/turn-credentials"&&req.method==="GET"){
+      if(!env.TURN_KEY_ID||!env.TURN_KEY_API_TOKEN)return json({error:"TURN सेवा सेटअप बाँकी छ।"},503);
+      const turnResponse=await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/"+encodeURIComponent(env.TURN_KEY_ID)+"/credentials/generate-ice-servers",{method:"POST",headers:{authorization:"Bearer "+env.TURN_KEY_API_TOKEN,"content-type":"application/json"},body:JSON.stringify({ttl:86400})});
+      if(!turnResponse.ok)return json({error:"TURN credentials बनाउन सकिएन।"},502);
+      const turnData=await turnResponse.json() as any;
+      if(!Array.isArray(turnData.iceServers)||!turnData.iceServers.length)return json({error:"TURN server ले सही configuration दिएन।"},502);
+      return json({iceServers:turnData.iceServers,expiresIn:86400});
+    }
     if(path.startsWith("/api/private-chat")){
       await ensureChatHides(env.DB);
       if(!env.CHAT_MEDIA)return json({error:"Private Chat R2 binding CHAT_MEDIA उपलब्ध छैन।"},503);

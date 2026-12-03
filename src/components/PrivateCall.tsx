@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff } from "lucide-react";
+import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 
@@ -54,6 +54,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
   const loggedCallsRef = useRef<Set<string>>(new Set());
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
     if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
@@ -141,10 +142,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const makePeer = (callId: string, callMode: Mode, remoteUid: string) => {
     if (peerRef.current) return peerRef.current;
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: "stun:stun.cloudflare.com:3478" },
-        { urls: "stun:stun.l.google.com:19302" },
-      ],
+      iceServers: iceServersRef.current,
       iceCandidatePoolSize: 4,
     });
     peerRef.current = pc;
@@ -279,6 +277,15 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const loadIceServers = async () => {
+    try {
+      const response = await fetch("/api/turn-credentials", { credentials: "include", cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
+    } catch { /* STUN remains as a fallback. */ }
+  };
+
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
     try {
@@ -288,6 +295,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const callId = crypto.randomUUID();
       callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: friend.uid, startedAt: 0 };
       setMode(callMode);
+      await loadIceServers();
       const pc = makePeer(callId, callMode, friend.uid);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await pc.setLocalDescription(offer);
@@ -320,6 +328,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const stream = await getCallMedia(active.mode);
       localRef.current = stream;
       setLocalStream(stream);
+      await loadIceServers();
       const pc = makePeer(active.id, active.mode, active.remoteUid);
       await pc.setRemoteDescription(offer);
       await flushIce();
@@ -364,6 +373,23 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     localRef.current?.getVideoTracks().forEach((track) => { track.enabled = !next; });
     setCameraOff(next);
   };
+  const switchCamera = async () => {
+    const currentStream = localRef.current;
+    const currentTrack = currentStream?.getVideoTracks()[0];
+    const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
+    if (!currentTrack || !sender || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const nextFacing = currentTrack.getSettings().facingMode === "environment" ? "user" : "environment";
+      const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacing } }, audio: false });
+      const replacementTrack = replacementStream.getVideoTracks()[0];
+      if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
+      await sender.replaceTrack(replacementTrack);
+      currentStream.removeTrack(currentTrack);
+      currentTrack.stop();
+      currentStream.addTrack(replacementTrack);
+      setLocalStream(new MediaStream(currentStream.getTracks()));
+    } catch (error) { setNotice(error instanceof Error ? error.message : "क्यामेरा बदल्न सकिएन।"); }
+  };
   const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   // Read the active call mode from the call record so JSX narrowing in the video branch does not hide it.
   const displayMode: Mode = callRef.current?.mode ?? mode;
@@ -404,6 +430,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
               ) : (
                 <>
                   <button type="button" onClick={toggleMute} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button>
+                  {mode === "video" && localRef.current?.getVideoTracks().length ? <button type="button" onClick={() => void switchCamera()} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="क्यामेरा बदल्नुहोस्" title="अगाडि/पछाडिको क्यामेरा"><SwitchCamera /></button> : null}
                   {mode === "video" && <button type="button" onClick={toggleCamera} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Camera">{cameraOff ? <CameraOff /> : <Camera />}</button>}
                   <button type="button" onClick={hangUp} className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white" aria-label="End call"><PhoneOff /></button>
                 </>
