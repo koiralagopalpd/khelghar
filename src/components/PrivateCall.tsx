@@ -16,6 +16,18 @@ function mediaErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "माइक्रोफोन वा क्यामेरा खोल्न सकिएन।";
 }
 
+async function getCallMedia(mode: Mode): Promise<MediaStream> {
+  if (!window.isSecureContext) {
+    throw new Error("यो Browser ले सुरक्षित HTTPS जडानमा मात्र माइक्रोफोन/क्यामेरा चलाउन सक्छ। Khelghar को HTTPS ठेगाना खोल्नुहोस्।");
+  }
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    throw new Error("यो मोबाइल Browser ले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन। Browser अपडेट गर्नुहोस् वा Chrome प्रयोग गर्नुहोस्।");
+  }
+  // Keep constraints basic for compatibility with Xiaomi/Android built-in browsers.
+  // Calling getUserMedia directly from the user's call/accept tap triggers the native permission prompt.
+  return navigator.mediaDevices.getUserMedia({ audio: true, video: mode === "video" });
+}
+
 export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile }> = ({ currentUser, friend }) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
   const [phase, setPhase] = useState<CallPhase>("idle");
@@ -270,7 +282,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: callMode === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } : false });
+      const stream = await getCallMedia(callMode);
       localRef.current = stream;
       setLocalStream(stream);
       const callId = crypto.randomUUID();
@@ -305,7 +317,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (!active || active.role !== "callee" || !offer) return;
     try {
       clearTimer();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: active.mode === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } : false });
+      const stream = await getCallMedia(active.mode);
       localRef.current = stream;
       setLocalStream(stream);
       const pc = makePeer(active.id, active.mode, active.remoteUid);
@@ -382,7 +394,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 <span className="text-sm tabular-nums text-emerald-200">{phase === "connected" ? formatTime(elapsed) : ""}</span>
               </div>
             )}
-            <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />\n            {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
+            <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+            {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
             <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-[#211A14] px-4 py-5">
               {phase === "incoming" ? (
                 <>
