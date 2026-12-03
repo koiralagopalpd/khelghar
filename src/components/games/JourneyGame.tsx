@@ -247,52 +247,109 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
-  const settle=useCallback(async(input:string[], bonus=0)=>{
-    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0;
-    while(loops++<12){
-      const m=matches(b);if(!m.length)break;cascade++;
-      total+=m.length*(cascade===1?35:50+cascade*10);
-      const rows=new Map<number,number>(),cols=new Map<number,number>();
-      m.forEach(i=>{rows.set(Math.floor(i/8),(rows.get(Math.floor(i/8))||0)+1);cols.set(i%8,(cols.get(i%8)||0)+1);});
-      const cross=[...rows.values()].some(v=>v>=3)&&[...cols.values()].some(v=>v>=3);
-      const special=m.length>=5?(cross?'💣':'🌈'):m.length===4?'🚀':'';
-      const keep=special?m[Math.floor(m.length/2)]:-1,cleared=new Set<number>(m);
-      m.forEach(i=>{const item=b[i],r=Math.floor(i/8),col=i%8;if(item==='🚀')for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}if(item==='💣')for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);});
-      if(special)cleared.delete(keep);cleared.forEach(i=>{if(i!==keep)b[i]='';});if(special)b[keep]=special;
-      setBoard([...b]);setComboLabel(cascade>1?['','मीठो!','स्वादिष्ट!!','वाह! शानदार!!!','अद्भुत!!!'][Math.min(4,cascade)]:'');await new Promise(resolve=>window.setTimeout(resolve,130));
-      for(let col=0;col<8;col++){const vals:string[]=[];for(let r=7;r>=0;r--)if(b[r*8+col])vals.push(b[r*8+col]);for(let r=7;r>=0;r--)b[r*8+col]=vals[7-r]||CANDIES[Math.floor(Math.random()*CANDIES.length)];}
-      setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,170));
+  const settle=useCallback(async(input:string[], bonus=0, pivot=-1, forceDrop=false)=>{
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop;
+    const blast=(index:number,kind:string,cleared:Set<number>)=>{
+      const r=Math.floor(index/8),c=index%8;
+      if(kind==='🚀')for(let x=0;x<8;x++)cleared.add(r*8+x);
+      else if(kind==='🛰️')for(let y=0;y<8;y++)cleared.add(y*8+c);
+      else if(kind==='💣')for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,c-1);x<=Math.min(7,c+1);x++)cleared.add(y*8+x);
+      else if(kind==='🌈'){const color=CANDIES.find(x=>b.includes(x));if(color)b.forEach((v,i)=>{if(v===color)cleared.add(i);});}
+    };
+    while(loops++<18){
+      const m=matches(b);
+      if(!m.length&&!dropFirst)break;
+      cascade++;
+      if(m.length){
+        total+=m.length*(cascade===1?35:50+cascade*15);
+        const rowCounts=new Map<number,number>(),colCounts=new Map<number,number>();
+        m.forEach(i=>{const r=Math.floor(i/8),c=i%8;rowCounts.set(r,(rowCounts.get(r)||0)+1);colCounts.set(c,(colCounts.get(c)||0)+1);});
+        const cross=[...rowCounts.values()].some(v=>v>=3)&&[...colCounts.values()].some(v=>v>=3);
+        let special='',keep=-1;
+        const horizontal=m.some(i=>m.includes(i+1)&&Math.floor(i/8)===Math.floor((i+1)/8));
+        const maxRun=Math.max(...[...rowCounts.values(),...colCounts.values()]);
+        if(cross){special='💣';}
+        else if(maxRun>=5){special='🌈';}
+        else if(maxRun===4){const row4=[...rowCounts.entries()].find(([,v])=>v===4);special=row4?'🚀':'🛰️';}
+        if(special){keep=m.includes(pivot)?pivot:m[Math.floor(m.length/2)];}
+        const cleared=new Set<number>(m.filter(i=>i!==keep));
+        const queue:number[]=[];
+        m.forEach(i=>{if(['🚀','🛰️','💣','🌈'].includes(b[i]))queue.push(i);});
+        const activated=new Set<number>();
+        while(queue.length){const i=queue.shift()!;if(activated.has(i))continue;activated.add(i);blast(i,b[i],cleared);cleared.forEach(j=>{if(['🚀','🛰️','💣','🌈'].includes(b[j])&&!activated.has(j))queue.push(j);});}
+        if(special)cleared.delete(keep);
+        cleared.forEach(i=>{if(i!==keep)b[i]='';});
+        if(special)b[keep]=special;
+        total+=activated.size*90;
+        setBoard([...b]);
+        setComboLabel(cascade>1?['','मीठो!','स्वादिष्ट!!','वाह! शानदार!!!','अद्भुत!!!'][Math.min(4,cascade)]:'');
+        await new Promise(resolve=>window.setTimeout(resolve,150));
+      }
+      for(let col=0;col<8;col++){
+        const vals:string[]=[];for(let r=7;r>=0;r--)if(b[r*8+col])vals.push(b[r*8+col]);
+        for(let r=7;r>=0;r--)b[r*8+col]=vals[7-r]||CANDIES[Math.floor(Math.random()*CANDIES.length)];
+      }
+      dropFirst=false;setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,190));
     }
-    if(!hasPossibleMove(b)){b=makePlayableBoard();setComboLabel('नयाँ चाल मिलाइयो!');}
+    if(!hasPossibleMove(b)){b=makePlayableBoard();setComboLabel('चालहरू मिलाइयो!');}
     setBoard(b);setScore(v=>v+total);
-    if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}else if(moves<=1)setLost(true);
-    window.setTimeout(()=>setComboLabel(''),900);setResolving(false);
+    if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
+    else if(moves<=1)setLost(true);
+    window.setTimeout(()=>setComboLabel(''),1100);setResolving(false);
   },[goal,moves,score,level]);
+
   const doSwap=useCallback((a:number,b:number)=>{
     if(won||lost||booster||resolving)return;
     if(Math.abs(a-b)!==1&&Math.abs(a-b)!==8)return;
     if(Math.abs(a-b)===1&&Math.floor(a/8)!==Math.floor(b/8))return;
     const next=[...board];[next[a],next[b]]=[next[b],next[a]];
-    const specialA=next[b],specialB=next[a];const special=specialA==='🚀'||specialA==='💣'||specialA==='🌈'?specialA:(specialB==='🚀'||specialB==='💣'||specialB==='🌈'?specialB:'');
-    if(special){
-      const center=special===next[b]?b:a, r=Math.floor(center/8),col=center%8,cleared=new Set<number>();
-      if(special==='🚀'){for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}}
-      else if(special==='💣'){for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);}
-      else{const target=next[special===specialA?a:b];const color=CANDIES.includes(target)?target:CANDIES.find(x=>next.includes(x))||CANDIES[0];next.forEach((v,i)=>{if(v===color)cleared.add(i);});}
-      cleared.add(a);cleared.add(b);cleared.forEach(i=>next[i]='');
-      const bonus=cleared.size*35;
-      setMoves(v=>v-1);setSelected(null);settle(next,bonus);return;
+    const specialKinds=['🚀','🛰️','💣','🌈'];
+    const sa=next[a],sb=next[b],aSpecial=specialKinds.includes(sa),bSpecial=specialKinds.includes(sb);
+    if(aSpecial||bSpecial){
+      const cleared=new Set<number>();
+      const addLine=(index:number,kind:string)=>{const r=Math.floor(index/8),c=index%8;if(kind==='🚀')for(let x=0;x<8;x++)cleared.add(r*8+x);else if(kind==='🛰️')for(let y=0;y<8;y++)cleared.add(y*8+c);else if(kind==='💣')for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,c-1);x<=Math.min(7,c+1);x++)cleared.add(y*8+x);};
+      if(aSpecial&&bSpecial){
+        if(sa==='🌈'&&sb==='🌈'){for(let i=0;i<64;i++)cleared.add(i);}
+        else if(sa==='🌈'||sb==='🌈'){
+          const other=sa==='🌈'?sb:sa,color=CANDIES.find(v=>next.includes(v))||CANDIES[0];
+          next.forEach((v,i)=>{if(CANDIES.includes(v))cleared.add(i);});
+          const targetColor=CANDIES.find(v=>next.includes(v)&&v!==color)||color;
+          next.forEach((v,i)=>{if(v===targetColor)cleared.add(i);});
+          for(const i of [...cleared])if(other==='🚀'||other==='🛰️')addLine(i,other);else if(other==='💣')addLine(i,'💣');
+        }else if(sa==='💣'&&sb==='💣'){
+          const r=Math.floor(a/8),c=a%8;for(let y=Math.max(0,r-2);y<=Math.min(7,r+2);y++)for(let x=Math.max(0,c-2);x<=Math.min(7,c+2);x++)cleared.add(y*8+x);
+        }else if(sa==='💣'||sb==='💣'){
+          const r=Math.floor(a/8),c=a%8;for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=0;x<8;x++)cleared.add(y*8+x);for(let y=0;y<8;y++)for(let x=Math.max(0,c-1);x<=Math.min(7,c+1);x++)cleared.add(y*8+x);
+        }else{addLine(a,sa);addLine(b,sb);}
+      }else{
+        const index=aSpecial?a:b,kind=aSpecial?sa:sb,other=aSpecial?b:a;
+        if(kind==='🌈'){const color=CANDIES.includes(next[other])?next[other]:CANDIES[0];next.forEach((v,i)=>{if(v===color)cleared.add(i);});}
+        else addLine(index,kind);
+      }
+      cleared.add(a);cleared.add(b);const bonus=cleared.size*40;cleared.forEach(i=>next[i]='');
+      setMoves(v=>v-1);setSelected(null);settle(next,bonus,-1,true);return;
     }
-    if(!matches(next).length){setSelected(b);return;}
-    setMoves(v=>v-1);setSelected(null);settle(next);
+    if(!matches(next).length){setSelected(null);setComboLabel('त्यो चालले मिठाई मिलेन');window.setTimeout(()=>setComboLabel(''),650);return;}
+    setMoves(v=>v-1);setSelected(null);settle(next,0,b);
   },[board,booster,lost,resolving,settle,won]);
 
   const chooseCell=(i:number)=>{
     if(resolving||won||lost)return;
-    if(booster){if(inventory[booster]<=0)return;const next=[...board];if(booster==='hammer')next[i]='';else if(booster==='bomb'){for(let r=Math.max(0,Math.floor(i/8)-1);r<=Math.min(7,Math.floor(i/8)+1);r++)for(let c=Math.max(0,i%8-1);c<=Math.min(7,i%8+1);c++)next[r*8+c]='';}else for(let c=0;c<8;c++)next[Math.floor(i/8)*8+c]='';setInventory(v=>({...v,[booster]:v[booster]-1}));setBooster(null);setMoves(v=>Math.max(0,v-1));settle(next);return;}
-    if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}const adjacent=Math.abs(selected-i)===1&&Math.floor(selected/8)===Math.floor(i/8)||Math.abs(selected-i)===8;if(!adjacent){setSelected(i);return;}doSwap(selected,i);
+    if(booster){
+      if(inventory[booster]<=0){setBooster(null);return;}
+      const next=[...board];
+      if(booster==='hammer')next[i]='';
+      else if(booster==='bomb'){for(let r=Math.max(0,Math.floor(i/8)-1);r<=Math.min(7,Math.floor(i/8)+1);r++)for(let c=Math.max(0,i%8-1);c<=Math.min(7,i%8+1);c++)next[r*8+c]='';}
+      else for(let c=0;c<8;c++)next[Math.floor(i/8)*8+c]='';
+      setInventory(v=>({...v,[booster]:v[booster]-1}));setBooster(null);setMoves(v=>Math.max(0,v-1));setSelected(null);settle(next,0,-1,true);return;
+    }
+    if(selected===null){setSelected(i);return;}
+    if(selected===i){setSelected(null);return;}
+    const adjacent=(Math.abs(selected-i)===1&&Math.floor(selected/8)===Math.floor(i/8))||Math.abs(selected-i)===8;
+    if(!adjacent){setSelected(i);return;}
+    doSwap(selected,i);
   };
-  const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
+    const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
   const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);};
   const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;
   const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
