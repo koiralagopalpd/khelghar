@@ -3,7 +3,8 @@ import { getCurrentCloudflareUser } from './cloudflareAuth';
 import { deletePrivateChatItems, getPrivateChatItems, savePrivateChatItem } from './privateChatStorage';
 export type Unsubscribe = () => void;
 export const AVATAR_COLORS=['#D97706','#E11D48','#059669','#2563EB','#7C3AED','#EA580C'];
-export const ONLINE_THRESHOLD_MS=75_000;
+// Allow mobile browsers time to throttle background timers before showing Offline.
+export const ONLINE_THRESHOLD_MS=150_000;
 const api=async<T=any>(path:string,method='GET',body?:unknown):Promise<T>=>{
  const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
