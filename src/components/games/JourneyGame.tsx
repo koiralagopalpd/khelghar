@@ -276,7 +276,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[district,route,checkpoints,places,journeyProgress,routeIsApproximate,won,level]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setCollected(0);setJelly(n>=4&&n%4===0?[18,19,20,21,26,27,28,29,34,35,36,37].slice(0,Math.min(18,12+Math.floor(n/20)*2)):[]);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
+    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setCollected(0);setJelly(n>=4&&n%4===0?[17,18,19,20,21,22,25,26,27,28,29,30,33,34,35,36,37,38].slice(0,Math.min(18,12+Math.floor(n/20)*2)):[]);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
