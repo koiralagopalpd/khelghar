@@ -203,7 +203,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(cancelled||!mapDiv.current)return;
       leafletRef.current=L;
       if(mapRef.current){mapRef.current.map.remove();mapRef.current=null;}
-      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false,dragging:false,doubleClickZoom:false,touchZoom:false,boxZoom:false,keyboard:false,zoomAnimation:false,fadeAnimation:false}).setView([district.lat,district.lon],9);
+      const map=L.map(mapDiv.current,{zoomControl:true,scrollWheelZoom:true,dragging:true,doubleClickZoom:true,touchZoom:true,boxZoom:false,keyboard:true,zoomAnimation:false,fadeAnimation:false}).setView([district.lat,district.lon],9);
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Routing by OSRM'}).addTo(map);
       L.control.zoom({position:'bottomright'}).addTo(map);
       const markers:any[]=[];
@@ -222,6 +222,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         const previous=previousCheckpoint.current||{lat:district.lat,lon:district.lon};
         const player=L.marker([previous.lat,previous.lon],{icon:L.divIcon({className:'yatra-player',html:'<div style="font-size:27px;filter:drop-shadow(0 2px 3px #000)">🚙</div>',iconAnchor:[14,14]})}).addTo(map);
         markers.push(player);
+        if(won) player.on('click',()=>{if(level>=100){setLevel(1);setJourneyProgress(0);setStars(v=>v+5);}else setLevel(v=>Math.min(100,v+1));});
         map.setView([active.lat,active.lon],10,{animate:false});
         const from=previousCheckpoint.current?Math.floor(Math.max(0,cpIndex-1)/Math.max(1,checkpoints.length-1)*(route.length-1)):0;
         const to=Math.floor(Math.max(0,cpIndex)/Math.max(1,checkpoints.length-1)*(route.length-1));
@@ -229,13 +230,13 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         if(segment.length>1&&!routeIsApproximate){
           let step=0;const timer=window.setInterval(()=>{step++;const pos=Math.min(segment.length-1,Math.floor(step/18*(segment.length-1)));player.setLatLng([segment[pos][1],segment[pos][0]]);map.panTo([segment[pos][1],segment[pos][0]],{animate:true,duration:.12});if(step>=18){window.clearInterval(timer);player.setLatLng([active.lat,active.lon]);previousCheckpoint.current={lat:active.lat,lon:active.lon};}},55);
         }else{player.setLatLng([active.lat,active.lon]);previousCheckpoint.current={lat:active.lat,lon:active.lon};}
-        const here=L.marker([active.lat,active.lon],{icon:L.divIcon({className:'yatra-checkpoint-label',html:'<div style="background:#10231e;color:#fff;border:2px solid #fbbf24;border-radius:12px;padding:5px 8px;font-size:12px;font-weight:800;white-space:nowrap;box-shadow:0 2px 8px #0008">📍 '+active.name+'</div>',iconAnchor:[10,18]})}).addTo(map).bindPopup('हालको चौतारी: '+active.name);markers.push(here);
+        const here=L.marker([active.lat,active.lon],{icon:L.divIcon({className:'yatra-checkpoint-label',html:'<div style="background:#10231e;color:#fff;border:2px solid #fbbf24;border-radius:12px;padding:5px 8px;font-size:12px;font-weight:800;white-space:nowrap;box-shadow:0 2px 8px #0008">📍 '+active.name+'</div>',iconAnchor:[10,18]})}).addTo(map).bindPopup('हालको चौतारी: '+active.name);if(won)here.on('click',()=>{if(level>=100){setLevel(1);setJourneyProgress(0);setStars(v=>v+5);}else setLevel(v=>Math.min(100,v+1));});markers.push(here);
       }
       mapRef.current={map,markers};
       setTimeout(()=>map.invalidateSize(),150);
     }).catch(()=>setMapStatus('नक्सा लोड भएन; इन्टरनेट जडान जाँच गर्नुहोस्।'));
     return()=>{cancelled=true;};
-  },[district,route,checkpoints,places,journeyProgress,routeIsApproximate]);
+  },[district,route,checkpoints,places,journeyProgress,routeIsApproximate,won,level]);
 
   const resetLevel=useCallback((n:number)=>{
     const b=cleanBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?18:difficulty==='medium'?22:25);setGoal(difficulty==='hard'?2300:difficulty==='medium'?1900:1600);setSelected(null);setWon(false);setLost(false);setBooster(null);
@@ -287,13 +288,13 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       const bonus=cleared.size*35;
       setMoves(v=>v-1);setSelected(null);settle(next,bonus);return;
     }
-    if(!matches(next).length){setSelected(null);return;}
+    if(!matches(next).length){setSelected(b);return;}
     setMoves(v=>v-1);setSelected(null);settle(next);
   },[board,booster,lost,settle,won]);
 
   const chooseCell=(i:number)=>{
     if(booster){if(inventory[booster]<=0)return;const next=[...board];if(booster==='hammer')next[i]='';else if(booster==='bomb'){for(let r=Math.max(0,Math.floor(i/8)-1);r<=Math.min(7,Math.floor(i/8)+1);r++)for(let c=Math.max(0,i%8-1);c<=Math.min(7,i%8+1);c++)next[r*8+c]='';}else for(let c=0;c<8;c++)next[Math.floor(i/8)*8+c]='';setInventory(v=>({...v,[booster]:v[booster]-1}));setBooster(null);setMoves(v=>Math.max(0,v-1));settle(next);return;}
-    if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}doSwap(selected,i);
+    if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}const adjacent=Math.abs(selected-i)===1&&Math.floor(selected/8)===Math.floor(i/8)||Math.abs(selected-i)===8;if(!adjacent){setSelected(i);return;}doSwap(selected,i);
   };
   const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
   const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);};
@@ -304,7 +305,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   if(!district)return <div className="fixed inset-0 z-[120] bg-[#10231e] text-white flex flex-col overflow-hidden"><div className="flex items-center gap-3 p-4 border-b border-white/10"><button onClick={onExit} className="p-2 rounded-full bg-white/10"><ArrowLeft/></button><div><div className="text-xl font-black">यात्रा 🇳🇵</div><div className="text-xs text-emerald-200">आफ्नो जिल्ला छान्नुहोस् — काठमाडौंसम्मको यात्रा</div></div></div><div className="relative flex-1 overflow-y-auto p-4"><div className="absolute inset-0 opacity-30 bg-cover bg-center" style={{backgroundImage:'linear-gradient(130deg,#0b201a,#1b493b,#10231e)'}}/><div className="relative max-w-lg mx-auto pt-8"><div className="text-6xl text-center mb-5">🏔️ 🛣️ 🏞️</div><h2 className="text-2xl font-black text-center mb-2">यात्रा कहाँबाट सुरु गर्ने?</h2><p className="text-center text-emerald-100/80 text-sm mb-6">जिल्लाको नाम नेपाली वा English मा टाइप गर्नुहोस्। ७७ जिल्लामध्ये मिल्ने नाम मात्र देखिन्छ।</p><div className="relative"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="जस्तै: कास्की / Kaski / Jhapa" className="w-full rounded-2xl bg-white text-slate-900 p-4 text-lg outline-none ring-2 ring-emerald-400/50" autoComplete="off"/>{query&&suggestions.length>0&&<div className="absolute z-20 top-full mt-2 w-full bg-white text-slate-900 rounded-xl shadow-2xl overflow-hidden">{suggestions.map(d=><button key={d.en} onClick={()=>{setJourneyProgress(0);void loadJourney(d)}} className="w-full text-left px-4 py-3 border-b border-slate-100 hover:bg-emerald-50 flex justify-between"><span className="font-bold">{d.ne}</span><span className="text-slate-500 text-sm">{d.en} · {d.hq}</span></button>)}</div>}</div>{loading&&<div className="mt-5 text-center text-emerald-200 animate-pulse">सडक रुट र नक्सा तयार हुँदैछ…</div>}<div className="mt-8 grid grid-cols-3 gap-2 text-center text-xs text-emerald-100/75"><div className="rounded-xl bg-white/10 p-3">🗺️<br/>वास्तविक नक्सा</div><div className="rounded-xl bg-white/10 p-3">💎<br/>स्टार कमाउनुहोस्</div><div className="rounded-xl bg-white/10 p-3">🏁<br/>१००+ चौतारी</div></div></div></div></div>;
 
   return <div className="fixed inset-0 z-[120] bg-[#101c18] text-white flex flex-col overflow-hidden">
-    <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute inset-0 bg-gradient-to-b from-[#07130f]/65 via-[#0b211a]/45 to-[#07130f]/80"/><div className="absolute inset-0" style={{backgroundImage:"radial-gradient(ellipse at center, transparent 15%, rgba(3,12,9,.42) 100%)"}}/></div>
+    <div className="absolute inset-0 z-0 overflow-hidden pointer-events-auto"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#07130f]/65 via-[#0b211a]/45 to-[#07130f]/80"/><div className="absolute inset-0 pointer-events-none" style={{backgroundImage:"radial-gradient(ellipse at center, transparent 15%, rgba(3,12,9,.42) 100%)"}}/></div>
     <header className="relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2 bg-[#142b23] border-b border-emerald-300/15">
       <div className="flex items-center gap-2 min-w-0"><button onClick={onExit} className="p-2 rounded-xl bg-white/10"><ArrowLeft size={18}/></button><div className="min-w-0"><div className="font-black leading-tight">यात्रा <span className="text-xs text-emerald-200 font-normal">· {district.ne} → काठमाडौं</span></div><div className={'text-[10px] font-bold '+diffColor}>{difficulty} · चरण {level}/100</div></div></div>
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
