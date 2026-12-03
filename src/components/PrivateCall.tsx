@@ -130,7 +130,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       let packet: any;
       try { packet = JSON.parse(String(event.data)); } catch { return; }
       if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
-      const incoming = packet as Signal;
+      const incoming = { ...packet, type: packet.signalType } as Signal;
       if (incoming.type === "offer") {
         if (callRef.current && callRef.current.id !== incoming.callId) {
           void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
