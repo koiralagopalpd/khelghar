@@ -101,9 +101,9 @@ export default {
       return json({error:"Private Chat route not found"},404);
     }
     if(path.startsWith("/api/call-hub/")){
-      const match=path.match(/^\\/api\\/call-hub\\/([^/]+)\\/signal$/);
-      if(!match||req.method!=="POST")return json({error:"Not found"},404);
-      const chatId=decodeURIComponent(match[1]);
+      const callParts=path.slice("/api/call-hub/".length).split("/");
+      if(callParts[1]!=="signal"||req.method!=="POST")return json({error:"Not found"},404);
+      const chatId=decodeURIComponent(callParts[0]||"");
       const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
       if(!chat)return json({error:"Private chat not found"},404);
       const body=await req.json() as any;
