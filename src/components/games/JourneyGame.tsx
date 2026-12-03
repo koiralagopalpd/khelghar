@@ -296,7 +296,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}doSwap(selected,i);
   };
   const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
-  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);setActiveCheckpoint(checkpointIndex(n,checkpoints.length));if(checkpoints.length){const cp=checkpoints[checkpointIndex(n,checkpoints.length)];mapRef.current?.map.setView([cp.lat,cp.lon],10);} };
+  const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);};
   const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;
   const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
   const diffColor=difficulty==='सजिलो बाटो'?'text-emerald-300':difficulty==='मध्यम बाटो'?'text-amber-300':'text-rose-300';
