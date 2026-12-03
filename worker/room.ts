@@ -3,6 +3,32 @@ export class GameRoomHub {
   constructor(state: DurableObjectState) { this.state = state; }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/call/enqueue" && request.method === "POST") {
+      const event=await request.json() as any;
+      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
+      const now=Date.now();
+      if(event.signalType==="offer"){
+        const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
+        if(now-lastSeen>12000)return Response.json({ok:true,recipientOnline:false});
+      }
+      const key="callInbox:"+event.toUid;
+      const queue=await this.state.storage.get<any[]>(key)||[];
+      const fresh=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+      fresh.push(event);
+      await this.state.storage.put(key,fresh.slice(-40));
+      return Response.json({ok:true,recipientOnline:true});
+    }
+    if (url.pathname === "/call/poll" && request.method === "GET") {
+      const uid=new URL(request.url).searchParams.get("uid")||"";
+      if(!uid)return Response.json({error:"Missing uid"},{status:400});
+      const now=Date.now();
+      await this.state.storage.put("callPresence:"+uid,now);
+      const key="callInbox:"+uid;
+      const queue=await this.state.storage.get<any[]>(key)||[];
+      const events=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+      await this.state.storage.delete(key);
+      return Response.json({events});
+    }
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
       if (!event || !["chat:message","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});

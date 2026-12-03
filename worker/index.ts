@@ -102,10 +102,15 @@ export default {
     }
     if(path.startsWith("/api/call-hub/")){
       const callParts=path.slice("/api/call-hub/".length).split("/");
-      if(callParts[1]!=="signal"||req.method!=="POST")return json({error:"Not found"},404);
       const chatId=decodeURIComponent(callParts[0]||"");
       const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
       if(!chat)return json({error:"Private chat not found"},404);
+      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
+      if(callParts[1]==="poll"&&req.method==="GET"){
+        const response=await stub.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid));
+        return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store"}});
+      }
+      if(callParts[1]!=="signal"||req.method!=="POST")return json({error:"Not found"},404);
       const body=await req.json() as any;
       const toUid=String(body.toUid||"");
       const type=String(body.type||"");
@@ -116,11 +121,10 @@ export default {
       if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
       if((type==="offer"||type==="answer")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>2000))return json({error:"Invalid ICE candidate"},400);
-      const mode=body.mode==="video"?"video":"audio";
-      const event={type:"call:signal",signalType:type,callId,fromUid:user.uid,toUid,mode,fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32)};
-      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
-      const result=await stub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
-      return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
+      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
+      const response=await stub.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
+      const result=await response.json() as any;
+      return json(result,response.status);
     }
     if(path.startsWith("/api/chat-hub/")){
       const parts=path.slice("/api/chat-hub/".length).split("/");const chatId=decodeURIComponent(parts[0]||"");

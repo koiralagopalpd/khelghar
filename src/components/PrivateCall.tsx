@@ -29,18 +29,52 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
 
-  const signal = async (packet: { type: Signal["type"]; callId: string; toUid: string; mode?: Mode; payload?: any; reason?: string }) => {
+  useEffect(() => {
+    if (phase !== "incoming" && phase !== "outgoing") return;
+    try {
+      const AudioContextClass = window.AudioContext;
+      const context = new AudioContextClass();
+      const gain = context.createGain();
+      const first = context.createOscillator();
+      const second = context.createOscillator();
+      first.frequency.value = 440;
+      second.frequency.value = 480;
+      gain.gain.value = 0.0001;
+      first.connect(gain);
+      second.connect(gain);
+      gain.connect(context.destination);
+      first.start();
+      second.start();
+      void context.resume().catch(() => {});
+      const timer = setInterval(() => {
+        const on = Date.now() % 4000 < 1700;
+        gain.gain.setTargetAtTime(on ? 0.055 : 0.0001, context.currentTime, 0.04);
+      }, 120);
+      ringAudioRef.current = { context, gain, timer };
+      return () => {
+        clearInterval(timer);
+        try { first.stop(); second.stop(); } catch {}
+        void context.close().catch(() => {});
+        ringAudioRef.current = null;
+      };
+    } catch {
+      return;
+    }
+  }, [phase]);
+
+
+  const signal = async (packet: { type: Signal["type"]; callId: string; toUid: string; mode?: Mode; payload?: any; reason?: string }): Promise<any> => {
     const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/signal", {
       method: "POST",
       credentials: "include",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(packet),
     });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || "कल सिग्नल पठाउन सकिएन।");
-    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "कल सिग्नल पठाउन सकिएन।");
+    return data;
   };
 
   const clearTimer = () => {
@@ -120,71 +154,70 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     }
   };
 
+  const handleSignalPacket = (packet: any) => {
+    if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
+    const incoming = { ...packet, type: packet.signalType } as Signal;
+    if (incoming.type === "offer") {
+      if (callRef.current && callRef.current.id !== incoming.callId) {
+        void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
+        return;
+      }
+      callRef.current = { id: incoming.callId, mode: incoming.mode || "audio", role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
+      offerRef.current = incoming.payload as RTCSessionDescriptionInit;
+      iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
+      delete orphanIceRef.current[incoming.callId];
+      setMode(incoming.mode || "audio");
+      setCallerName(incoming.fromName || friend.displayName);
+      setPhase("incoming");
+      try { navigator.vibrate?.([250, 120, 250]); } catch {}
+      clearTimer();
+      timeoutRef.current = setTimeout(() => {
+        if (callRef.current?.id === incoming.callId && callRef.current.role === "callee") {
+          void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "no_answer" }).catch(() => {});
+          cleanup();
+          setNotice("मिस्ड कल");
+        }
+      }, 45000);
+      return;
+    }
+    const active = callRef.current;
+    if (!active || active.id !== incoming.callId || incoming.fromUid !== active.remoteUid) {
+      if (incoming.type === "ice" && incoming.payload) {
+        orphanIceRef.current[incoming.callId] = [...(orphanIceRef.current[incoming.callId] || []), incoming.payload as RTCIceCandidateInit].slice(-30);
+      }
+      return;
+    }
+    if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
+      void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(() => setPhase("connecting")).catch(() => {
+        setNotice("कलको जवाफ बुझ्न सकिएन।");
+        cleanup();
+      });
+    } else if (incoming.type === "ice" && incoming.payload) {
+      const candidate = incoming.payload as RTCIceCandidateInit;
+      if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
+      else iceQueueRef.current.push(candidate);
+    } else if (incoming.type === "end" || incoming.type === "reject") {
+      const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
+      cleanup();
+      setNotice(message);
+    }
+  };
+
   useEffect(() => {
     let live = true;
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(protocol + "//" + location.host + "/ws/chat/" + encodeURIComponent(chatId));
-    socketRef.current = socket;
-    socket.onmessage = (event) => {
-      if (!live) return;
-      let packet: any;
-      try { packet = JSON.parse(String(event.data)); } catch { return; }
-      if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
-      const incoming = { ...packet, type: packet.signalType } as Signal;
-      if (incoming.type === "offer") {
-        if (callRef.current && callRef.current.id !== incoming.callId) {
-          void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
-          return;
-        }
-        callRef.current = { id: incoming.callId, mode: incoming.mode || "audio", role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
-        offerRef.current = incoming.payload as RTCSessionDescriptionInit;
-        iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
-        delete orphanIceRef.current[incoming.callId];
-        setMode(incoming.mode || "audio");
-        setCallerName(incoming.fromName || friend.displayName);
-        setPhase("incoming");
-        clearTimer();
-        timeoutRef.current = setTimeout(() => {
-          if (callRef.current?.id === incoming.callId && callRef.current.role === "callee") {
-            void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "no_answer" }).catch(() => {});
-            cleanup();
-            setNotice("मिस्ड कल");
-          }
-        }, 45000);
-        return;
-      }
-      const active = callRef.current;
-      if (!active || active.id !== incoming.callId || incoming.fromUid !== active.remoteUid) {
-        if (incoming.type === "ice" && incoming.payload) {
-          orphanIceRef.current[incoming.callId] = [...(orphanIceRef.current[incoming.callId] || []), incoming.payload as RTCIceCandidateInit].slice(-30);
-        }
-        return;
-      }
-      if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
-        void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(() => setPhase("connecting")).catch(() => {
-          setNotice("कलको जवाफ बुझ्न सकिएन।");
-          cleanup();
-        });
-      } else if (incoming.type === "ice" && incoming.payload) {
-        const candidate = incoming.payload as RTCIceCandidateInit;
-        if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
-        else iceQueueRef.current.push(candidate);
-      } else if (incoming.type === "end" || incoming.type === "reject") {
-        const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
-        cleanup();
-        setNotice(message);
-      }
+    const poll = async () => {
+      try {
+        const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/poll", { credentials: "include", cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (live && Array.isArray(data.events)) data.events.forEach(handleSignalPacket);
+      } catch {}
     };
-    socket.onclose = () => {
-      if (live && callRef.current) {
-        setNotice("कल सिग्नल जडान टुट्यो।");
-        cleanup();
-      }
-    };
+    void poll();
+    const interval = setInterval(() => { void poll(); }, 900);
     return () => {
       live = false;
-      socket.close();
-      socketRef.current = null;
+      clearInterval(interval);
       cleanup();
     };
   }, [chatId, currentUser.uid, friend.displayName]);
@@ -225,7 +258,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const pc = makePeer(callId, callMode, friend.uid);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await pc.setLocalDescription(offer);
-      await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
+      const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
+      if (!delivery.recipientOnline) {
+        cleanup();
+        setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
+        return;
+      }
       setPhase("outgoing");
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === callId && callRef.current.role === "caller") {
