@@ -281,7 +281,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
   const settle=useCallback(async(input:string[], bonus=0, pivot=-1, forceDrop=false)=>{
-    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;\n    if(!forceDrop){setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,125));}
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;
+    if(!forceDrop){setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,125));}
     const mode=level>=4&&level%4===0?'jelly':level%3===0?'collect':level%3===2?'both':'score';
     const targetColor=CANDIES[(level-1)%CANDIES.length];
     const targetCount=10+Math.floor(level/10)*2;
