@@ -614,17 +614,20 @@ export const SocialDrawer: React.FC<Props> = ({
               </button>
             )}
             <div className="min-w-0">
-              <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight">
-                {tab === 'chat' && activeFriend ? 'Private Rooms' : 'साथी तथा खेलघर रुमहरु'}
+              <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight truncate">
+                {tab === 'chat' && activeFriend ? activeFriend.displayName : 'साथी तथा खेलघर रुमहरु'}
               </h2>
-            {tab === 'chat' && activeFriend && (
-              <p className="text-[10px] text-[#A89682] truncate">
-                {activeFriend.displayName} · {activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
-              </p>
-            )}
+              {tab === 'chat' && activeFriend && (
+                <p className="text-[10px] text-[#A89682] truncate">
+                  {activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? '● Online' : '○ Offline'}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {tab === 'chat' && activeFriend && currentUser && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+              <PrivateCall currentUser={currentUser} friend={activeFriend} />
+            )}
             {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
               <div ref={chatMenuRef} className="relative">
                 <button
@@ -990,10 +993,6 @@ export const SocialDrawer: React.FC<Props> = ({
                         </div>
                       )}
                     </div>
-                  )}
-
-                  {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (
-                    <PrivateCall currentUser={currentUser} friend={activeFriend} />
                   )}
 
                   {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (

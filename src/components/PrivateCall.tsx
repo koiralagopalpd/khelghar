@@ -1,10 +1,32 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff } from "lucide-react";
 import type { UserProfile } from "../types/game";
+import { sendChatMessage } from "../lib/cloudflareService";
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
 type Signal = { type: "offer" | "answer" | "ice" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
+
+function mediaErrorMessage(error: unknown): string {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") return "माइक्रोफोन/क्यामेरा अनुमति रोकिएको छ। यो Browser को Site settings मा Microphone र Camera लाई Allow गरेर फेरि प्रयास गर्नुहोस्। फोनको Microphone access पनि ON हुनुपर्छ।";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "यो उपकरणमा आवश्यक माइक्रोफोन वा क्यामेरा भेटिएन।";
+  if (name === "NotReadableError" || name === "TrackStartError") return "माइक्रोफोन/क्यामेरा अर्को App ले प्रयोग गरिरहेको हुन सक्छ। अरू App बन्द गरेर फेरि प्रयास गर्नुहोस्।";
+  if (name === "OverconstrainedError") return "यो उपकरणमा मागिएको क्यामेरा सेटिङ उपलब्ध छैन।";
+  return error instanceof Error ? error.message : "माइक्रोफोन वा क्यामेरा खोल्न सकिएन।";
+}
+
+async function getCallMedia(mode: Mode): Promise<MediaStream> {
+  if (!window.isSecureContext) {
+    throw new Error("यो Browser ले सुरक्षित HTTPS जडानमा मात्र माइक्रोफोन/क्यामेरा चलाउन सक्छ। Khelghar को HTTPS ठेगाना खोल्नुहोस्।");
+  }
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    throw new Error("यो मोबाइल Browser ले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन। Browser अपडेट गर्नुहोस् वा Chrome प्रयोग गर्नुहोस्।");
+  }
+  // Keep constraints basic for compatibility with Xiaomi/Android built-in browsers.
+  // Calling getUserMedia directly from the user's call/accept tap triggers the native permission prompt.
+  return navigator.mediaDevices.getUserMedia({ audio: true, video: mode === "video" });
+}
 
 export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile }> = ({ currentUser, friend }) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
@@ -17,6 +39,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [cameraOff, setCameraOff] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [notice, setNotice] = useState("");
+  const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -30,6 +53,16 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
+  const loggedCallsRef = useRef<Set<string>>(new Set());
+
+  const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
+    if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
+    loggedCallsRef.current.add(call.id);
+    const duration = call.startedAt ? Math.max(0, Math.floor((Date.now() - call.startedAt) / 1000)) : 0;
+    const label = call.mode === "video" ? "📹 भिडियो कल" : "📞 आवाज कल";
+    const time = duration ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}` : "";
+    void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label} — ${result}${time}` }).catch(() => {});
+  };
 
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
@@ -249,7 +282,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: callMode === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } : false });
+      const stream = await getCallMedia(callMode);
       localRef.current = stream;
       setLocalStream(stream);
       const callId = crypto.randomUUID();
@@ -274,7 +307,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }, 45000);
     } catch (error) {
       cleanup();
-      setNotice(error instanceof Error ? error.message : "क्यामेरा वा माइक्रोफोन अनुमति उपलब्ध भएन।");
+      setNotice(mediaErrorMessage(error));
     }
   };
 
@@ -284,7 +317,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (!active || active.role !== "callee" || !offer) return;
     try {
       clearTimer();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: active.mode === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } : false });
+      const stream = await getCallMedia(active.mode);
       localRef.current = stream;
       setLocalStream(stream);
       const pc = makePeer(active.id, active.mode, active.remoteUid);
@@ -304,7 +337,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     } catch (error) {
       void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "media_error" }).catch(() => {});
       cleanup();
-      setNotice(error instanceof Error ? error.message : "कल स्वीकार गर्न सकिएन।");
+      setNotice(mediaErrorMessage(error));
     }
   };
 
@@ -334,17 +367,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
 
   return (
-    <div className="shrink-0 mb-2">
-      <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-black/25 px-2 py-2">
-        <span className="mr-auto text-[11px] text-[#CBBBA6]">सुरक्षित कल</span>
-        <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex items-center gap-1 rounded-lg bg-emerald-700/80 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-40" aria-label="Voice Call">
-          <Phone className="h-4 w-4" /> आवाज
-        </button>
-        <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex items-center gap-1 rounded-lg bg-sky-700/80 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-40" aria-label="Video Call">
-          <Video className="h-4 w-4" /> भिडियो
-        </button>
-      </div>
-      {notice && <p className="mt-1 px-2 text-[10px] text-amber-200">{notice}</p>}
+    <div className="flex shrink-0 items-center gap-1">
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
+        <Phone className="h-4 w-4" />
+      </button>
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
+        <Video className="h-4 w-4" />
+      </button>
+      {notice && <span role="status" className="sr-only">{notice}</span>}
       {phase !== "idle" && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-3">
           <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
@@ -362,6 +392,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
               </div>
             )}
             <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+            {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
             <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-[#211A14] px-4 py-5">
               {phase === "incoming" ? (
                 <>
