@@ -90,7 +90,9 @@ const DISTRICTS: District[] = [
 const norm = (v: string) => v.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9\u0900-\u097f]/g,'');
 const CANDIES = ['🍓','🍋','🍇','🍊','🍏','🫐'];
 const STORE_KEY = 'khelghar.yatra.progress.v1';
-const randBoard = () => Array.from({length:64}, () => CANDIES[Math.floor(Math.random()*CANDIES.length)]);
+const randBoard = () => { let b:string[]=[]; for(let r=0;r<8;r++)for(let col=0;col<8;col++){let choices=CANDIES.filter(v=>!(col>=2&&b[r*8+col-1]===v&&b[r*8+col-2]===v)&&!(r>=2&&b[(r-1)*8+col]===v&&b[(r-2)*8+col]===v));b.push(choices[Math.floor(Math.random()*choices.length)]);}return b;};
+function hasPossibleMove(b:string[]){for(let i=0;i<64;i++){for(const j of [i%8<7?i+1:-1,i<56?i+8:-1])if(j>=0){const n=[...b];[n[i],n[j]]=[n[j],n[i]];if(matches(n).length)return true;}}return false;}
+function makePlayableBoard(){let b=randBoard(),tries=0;while(!hasPossibleMove(b)&&tries++<20)b=randBoard();return b;}
 function matches(board: string[]) {
   const found = new Set<number>();
   for (let r=0;r<8;r++) for (let c=0;c<8;c++) {
@@ -148,7 +150,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [level,setLevel]=useState(1);
   const [stars,setStars]=useState(0);
   const [inventory,setInventory]=useState({hammer:2,bomb:1,rocket:0});
-  const [board,setBoard]=useState<string[]>(cleanBoard);
+  const [board,setBoard]=useState<string[]>(makePlayableBoard);
   const [score,setScore]=useState(0);
   const [moves,setMoves]=useState(24);
   const [selected,setSelected]=useState<number|null>(null);
@@ -156,6 +158,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [won,setWon]=useState(false);
   const [lost,setLost]=useState(false);
   const [booster,setBooster]=useState<'hammer'|'bomb'|'rocket'|null>(null);
+  const [resolving,setResolving]=useState(false);
+  const [comboLabel,setComboLabel]=useState('');
   const [activeCheckpoint,setActiveCheckpoint]=useState(0);
   const [journeyProgress,setJourneyProgress]=useState(0);
   const dragStart=useRef<number|null>(null);
@@ -239,60 +243,52 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[district,route,checkpoints,places,journeyProgress,routeIsApproximate,won,level]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=cleanBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?18:difficulty==='medium'?22:25);setGoal(difficulty==='hard'?2300:difficulty==='medium'?1900:1600);setSelected(null);setWon(false);setLost(false);setBooster(null);
+    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
-  const settle=useCallback((input:string[], bonus=0)=>{
-    let b=[...input],total=bonus,loops=0;
-    while(loops++<10){
-      const m=matches(b);if(!m.length)break;
-      total+=m.length*35;
-      const rowCounts=new Map<number,number>(),colCounts=new Map<number,number>();
-      m.forEach(i=>{rowCounts.set(Math.floor(i/8),(rowCounts.get(Math.floor(i/8))||0)+1);colCounts.set(i%8,(colCounts.get(i%8)||0)+1);});
-      const hasCross=[...rowCounts.values()].some(v=>v>=3)&&[...colCounts.values()].some(v=>v>=3);
-      const special=m.length>=5?(hasCross?'💣':'🌈'):m.length===4?'🚀':'';
-      const keep=special?m[Math.floor(m.length/2)]:-1;
-      const cleared=new Set<number>(m);
-      m.forEach(i=>{
-        const item=b[i];
-        if(item==='🚀'){const r=Math.floor(i/8),col=i%8;for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}}
-        if(item==='💣'){const r=Math.floor(i/8),col=i%8;for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);}
-        if(item==='🌈'){const target=b.find(x=>CANDIES.includes(x))||CANDIES[0];b.forEach((x,j)=>{if(x===target)cleared.add(j);});}
-      });
-      if(special)cleared.delete(keep);
-      cleared.forEach(i=>{if(i!==keep)b[i]='';});
-      if(special)b[keep]=special;
-      for(let col=0;col<8;col++){
-        const vals=[];for(let r=7;r>=0;r--)if(b[r*8+col])vals.push(b[r*8+col]);
-        for(let r=7;r>=0;r--)b[r*8+col]=vals[7-r]||CANDIES[Math.floor(Math.random()*6)];
-      }
+  const settle=useCallback(async(input:string[], bonus=0)=>{
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0;
+    while(loops++<12){
+      const m=matches(b);if(!m.length)break;cascade++;
+      total+=m.length*(cascade===1?35:50+cascade*10);
+      const rows=new Map<number,number>(),cols=new Map<number,number>();
+      m.forEach(i=>{rows.set(Math.floor(i/8),(rows.get(Math.floor(i/8))||0)+1);cols.set(i%8,(cols.get(i%8)||0)+1);});
+      const cross=[...rows.values()].some(v=>v>=3)&&[...cols.values()].some(v=>v>=3);
+      const special=m.length>=5?(cross?'💣':'🌈'):m.length===4?'🚀':'';
+      const keep=special?m[Math.floor(m.length/2)]:-1,cleared=new Set<number>(m);
+      m.forEach(i=>{const item=b[i],r=Math.floor(i/8),col=i%8;if(item==='🚀')for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}if(item==='💣')for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);});
+      if(special)cleared.delete(keep);cleared.forEach(i=>{if(i!==keep)b[i]='';});if(special)b[keep]=special;
+      setBoard([...b]);setComboLabel(cascade>1?['','मीठो!','स्वादिष्ट!!','वाह! शानदार!!!','अद्भुत!!!'][Math.min(4,cascade)]:'');await new Promise(resolve=>window.setTimeout(resolve,130));
+      for(let col=0;col<8;col++){const vals:string[]=[];for(let r=7;r>=0;r--)if(b[r*8+col])vals.push(b[r*8+col]);for(let r=7;r>=0;r--)b[r*8+col]=vals[7-r]||CANDIES[Math.floor(Math.random()*CANDIES.length)];}
+      setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,170));
     }
+    if(!hasPossibleMove(b)){b=makePlayableBoard();setComboLabel('नयाँ चाल मिलाइयो!');}
     setBoard(b);setScore(v=>v+total);
-    if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
-    else if(moves<=1)setLost(true);
-  },[goal,moves,score]);
-
+    if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}else if(moves<=1)setLost(true);
+    window.setTimeout(()=>setComboLabel(''),900);setResolving(false);
+  },[goal,moves,score,level]);
   const doSwap=useCallback((a:number,b:number)=>{
-    if(won||lost||booster)return;
+    if(won||lost||booster||resolving)return;
     if(Math.abs(a-b)!==1&&Math.abs(a-b)!==8)return;
     if(Math.abs(a-b)===1&&Math.floor(a/8)!==Math.floor(b/8))return;
     const next=[...board];[next[a],next[b]]=[next[b],next[a]];
-    const special=next[b]==='🚀'||next[b]==='💣'||next[b]==='🌈'?next[b]:(next[a]==='🚀'||next[a]==='💣'||next[a]==='🌈'?next[a]:'');
+    const specialA=next[b],specialB=next[a];const special=specialA==='🚀'||specialA==='💣'||specialA==='🌈'?specialA:(specialB==='🚀'||specialB==='💣'||specialB==='🌈'?specialB:'');
     if(special){
       const center=special===next[b]?b:a, r=Math.floor(center/8),col=center%8,cleared=new Set<number>();
       if(special==='🚀'){for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}}
       else if(special==='💣'){for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);}
-      else{const target=next[special===next[b]?a:b];const color=CANDIES.includes(target)?target:CANDIES.find(x=>next.includes(x))||CANDIES[0];next.forEach((v,i)=>{if(v===color)cleared.add(i);});}
+      else{const target=next[special===specialA?a:b];const color=CANDIES.includes(target)?target:CANDIES.find(x=>next.includes(x))||CANDIES[0];next.forEach((v,i)=>{if(v===color)cleared.add(i);});}
       cleared.add(a);cleared.add(b);cleared.forEach(i=>next[i]='');
       const bonus=cleared.size*35;
       setMoves(v=>v-1);setSelected(null);settle(next,bonus);return;
     }
     if(!matches(next).length){setSelected(b);return;}
     setMoves(v=>v-1);setSelected(null);settle(next);
-  },[board,booster,lost,settle,won]);
+  },[board,booster,lost,resolving,settle,won]);
 
   const chooseCell=(i:number)=>{
+    if(resolving||won||lost)return;
     if(booster){if(inventory[booster]<=0)return;const next=[...board];if(booster==='hammer')next[i]='';else if(booster==='bomb'){for(let r=Math.max(0,Math.floor(i/8)-1);r<=Math.min(7,Math.floor(i/8)+1);r++)for(let c=Math.max(0,i%8-1);c<=Math.min(7,i%8+1);c++)next[r*8+c]='';}else for(let c=0;c<8;c++)next[Math.floor(i/8)*8+c]='';setInventory(v=>({...v,[booster]:v[booster]-1}));setBooster(null);setMoves(v=>Math.max(0,v-1));settle(next);return;}
     if(selected===null){setSelected(i);return;}if(selected===i){setSelected(null);return;}const adjacent=Math.abs(selected-i)===1&&Math.floor(selected/8)===Math.floor(i/8)||Math.abs(selected-i)===8;if(!adjacent){setSelected(i);return;}doSwap(selected,i);
   };
@@ -311,22 +307,22 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
     {!won&&<div className="relative z-10 shrink-0 px-3 py-2 bg-[#142b23]/65 backdrop-blur-md border-y border-emerald-200/10">
-      <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · बाँकी चाल {moves}</span></div>
-      <div className="h-2 rounded-full bg-black/35 overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
+      <div className="flex justify-between text-[12px] font-black mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>{comboLabel&&<div className="text-center text-amber-200 font-black text-sm animate-bounce">{comboLabel}</div>}
+      <div className="h-3 rounded-full bg-black/40 overflow-hidden border border-white/20"><div className="h-full bg-gradient-to-r from-pink-400 via-yellow-300 to-emerald-300 transition-all duration-300" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
       <div className="flex gap-2 mt-2 overflow-x-auto">
         <button onClick={()=>setBooster(booster==='hammer'?null:'hammer')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='hammer'?'bg-amber-500 text-black':'bg-white/10')}><Hammer size={13} className="inline"/> हथौडा {inventory.hammer}</button>
         <button onClick={()=>setBooster(booster==='bomb'?null:'bomb')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='bomb'?'bg-amber-500 text-black':'bg-white/10')}><Bomb size={13} className="inline"/> बम {inventory.bomb}</button>
         <button onClick={()=>setBooster(booster==='rocket'?null:'rocket')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='rocket'?'bg-amber-500 text-black':'bg-white/10')}><Rocket size={13} className="inline"/> रकेट {inventory.rocket}</button>
-        <span className="shrink-0 text-[10px] text-emerald-100/70 self-center">{booster?'बोस्टर प्रयोग गर्न टायल छान्नुहोस्':'तीन मिलाउँदा हट्छन् · ४ = रकेट · ५ = इन्द्रेणी · T/L = बम'}</span>
+        <span className="shrink-0 text-[10px] text-emerald-100/70 self-center">{resolving?'🍬 मिठाईहरू मिल्दैछन्…':booster?'बोस्टर प्रयोग गर्न टायल छान्नुहोस्':'छेउका दुई मिठाई साट्नुहोस् · ३+ मिलाउनुहोस्'}</span>
       </div>
     </div>}
     {!won&&<div className="relative z-10 flex-1 min-h-0 flex items-center justify-center p-2">
-      <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-1 rounded-2xl bg-transparent border border-white/10 shadow-none">
-        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-white/25 backdrop-blur-[1px] border border-white/35 shadow-[0_1px_4px_rgba(0,0,0,.25)] transition-transform touch-none select-none '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
+      <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-[24px] bg-gradient-to-br from-[#4c236b] via-[#29164d] to-[#152d57] border-[3px] border-[#f7c95b] shadow-[0_12px_35px_rgba(0,0,0,.55),inset_0_2px_8px_rgba(255,255,255,.25)]">
+        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{if(resolving||won||lost)return;e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'relative rounded-xl flex items-center justify-center text-[clamp(18px,5.2vw,29px)] bg-gradient-to-br from-white/95 via-white/75 to-slate-300/75 border-2 border-white/80 shadow-[inset_0_3px_5px_rgba(255,255,255,.95),inset_0_-4px_6px_rgba(15,23,42,.22),0_3px_5px_rgba(0,0,0,.3)] transition-all duration-150 touch-none select-none '+(selected===i?'ring-4 ring-yellow-300 scale-90 brightness-125':'')+(resolving?' pointer-events-none':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
       </div>
     </div>}
     {!won&&<footer className="relative z-10 shrink-0 bg-[#142b23]/85 backdrop-blur-md border-t border-white/10 px-3 py-2">
-      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div><div className="text-[8px] text-emerald-100/45">© OpenStreetMap · OSRM · Open-Meteo / Copernicus DEM</div></div><button onClick={()=>{setBoard(cleanBoard());resetLevel(level);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
+      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div><div className="text-[8px] text-emerald-100/45">© OpenStreetMap · OSRM · Open-Meteo / Copernicus DEM</div></div><button onClick={()=>{if(!resolving)resetLevel(level);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
       <div className="flex gap-2 mt-2 overflow-x-auto text-[10px]"><span className="shrink-0 text-amber-200 font-bold">स्टार पसल:</span><button onClick={()=>buy('hammer')} className="shrink-0 rounded bg-white/10 px-2 py-1">हथौडा · ३⭐</button><button onClick={()=>buy('bomb')} className="shrink-0 rounded bg-white/10 px-2 py-1">बम · ५⭐</button><button onClick={()=>buy('rocket')} className="shrink-0 rounded bg-white/10 px-2 py-1">रकेट · ७⭐</button><span className="shrink-0 text-emerald-100/70 self-center">अहिले {stars}⭐</span></div>
     </footer>}
     {won&&<div className="absolute inset-x-3 bottom-5 z-[800] flex justify-center"><div className="w-full max-w-sm rounded-3xl bg-[#10231e]/90 backdrop-blur-xl border border-amber-300/50 p-5 text-center shadow-2xl"><div className="text-5xl mb-2">🏆</div><h2 className="text-2xl font-black text-amber-200">चौतारी खुल्यो!</h2><p className="text-sm text-white/90 mt-2">{currentCp?.name||"यात्राको चौतारी"} मा गाडी आइपुग्यो। {currentCp?.real?"यो नक्सामा नामसहित भेटिएको स्थान हो।":"यो यात्राको खेल-चौतारी हो।"}</p><div className="text-amber-300 text-xl my-3">{"⭐".repeat(score>=goal*1.6?3:score>=goal*1.25?2:1)}</div><button onClick={()=>{if(level>=100){setLevel(1);setJourneyProgress(0);setStars(v=>v+5);}else nextStage();}} className="w-full rounded-xl bg-amber-400 text-slate-950 font-black p-3">अर्को चरण खेल्नुहोस् <ChevronRight className="inline"/></button></div></div>}
