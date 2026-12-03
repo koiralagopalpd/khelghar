@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff } from "lucide-react";
 import type { UserProfile } from "../types/game";
+import { sendChatMessage } from "../lib/cloudflareService";
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
 type Signal = { type: "offer" | "answer" | "ice" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
+
+function mediaErrorMessage(error: unknown): string {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") return "माइक्रोफोन/क्यामेरा अनुमति रोकिएको छ। यो Browser को Site settings मा Microphone र Camera लाई Allow गरेर फेरि प्रयास गर्नुहोस्। फोनको Microphone access पनि ON हुनुपर्छ।";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "यो उपकरणमा आवश्यक माइक्रोफोन वा क्यामेरा भेटिएन।";
+  if (name === "NotReadableError" || name === "TrackStartError") return "माइक्रोफोन/क्यामेरा अर्को App ले प्रयोग गरिरहेको हुन सक्छ। अरू App बन्द गरेर फेरि प्रयास गर्नुहोस्।";
+  if (name === "OverconstrainedError") return "यो उपकरणमा मागिएको क्यामेरा सेटिङ उपलब्ध छैन।";
+  return error instanceof Error ? error.message : "माइक्रोफोन वा क्यामेरा खोल्न सकिएन।";
+}
 
 export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile }> = ({ currentUser, friend }) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
@@ -17,6 +27,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [cameraOff, setCameraOff] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [notice, setNotice] = useState("");
+  const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -30,6 +41,16 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
+  const loggedCallsRef = useRef<Set<string>>(new Set());
+
+  const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
+    if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
+    loggedCallsRef.current.add(call.id);
+    const duration = call.startedAt ? Math.max(0, Math.floor((Date.now() - call.startedAt) / 1000)) : 0;
+    const label = call.mode === "video" ? "📹 भिडियो कल" : "📞 आवाज कल";
+    const time = duration ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}` : "";
+    void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label} — ${result}${time}` }).catch(() => {});
+  };
 
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
@@ -274,7 +295,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }, 45000);
     } catch (error) {
       cleanup();
-      setNotice(error instanceof Error ? error.message : "क्यामेरा वा माइक्रोफोन अनुमति उपलब्ध भएन।");
+      setNotice(mediaErrorMessage(error));
     }
   };
 
@@ -304,7 +325,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     } catch (error) {
       void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "media_error" }).catch(() => {});
       cleanup();
-      setNotice(error instanceof Error ? error.message : "कल स्वीकार गर्न सकिएन।");
+      setNotice(mediaErrorMessage(error));
     }
   };
 
@@ -361,7 +382,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 <span className="text-sm tabular-nums text-emerald-200">{phase === "connected" ? formatTime(elapsed) : ""}</span>
               </div>
             )}
-            <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+            <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />\n            {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
             <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-[#211A14] px-4 py-5">
               {phase === "incoming" ? (
                 <>
