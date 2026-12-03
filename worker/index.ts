@@ -100,6 +100,28 @@ export default {
       }
       return json({error:"Private Chat route not found"},404);
     }
+    if(path.startsWith("/api/call-hub/")){
+      const match=path.match(/^\\/api\\/call-hub\\/([^/]+)\\/signal$/);
+      if(!match||req.method!=="POST")return json({error:"Not found"},404);
+      const chatId=decodeURIComponent(match[1]);
+      const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
+      if(!chat)return json({error:"Private chat not found"},404);
+      const body=await req.json() as any;
+      const toUid=String(body.toUid||"");
+      const type=String(body.type||"");
+      const callId=String(body.callId||"");
+      if(![chat.uid_a,chat.uid_b].includes(toUid)||toUid===user.uid)return json({error:"Invalid call recipient"},403);
+      if(!["offer","answer","ice","end","reject"].includes(type)||! /^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
+      const payload=body.payload;
+      if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
+      if((type==="offer"||type==="answer")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
+      if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>2000))return json({error:"Invalid ICE candidate"},400);
+      const mode=body.mode==="video"?"video":"audio";
+      const event={type:"call:signal",signalType:type,callId,fromUid:user.uid,toUid,mode,fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32)};
+      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
+      const result=await stub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
+      return new Response(result.body,{status:result.status,headers:{"content-type":"application/json"}});
+    }
     if(path.startsWith("/api/chat-hub/")){
       const parts=path.slice("/api/chat-hub/".length).split("/");const chatId=decodeURIComponent(parts[0]||"");
       if(parts[1]!=="broadcast"||req.method!=="POST")return json({error:"Not found"},404);
