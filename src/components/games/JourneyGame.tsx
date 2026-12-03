@@ -281,7 +281,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
   const settle=useCallback(async(input:string[], bonus=0, pivot=-1, forceDrop=false)=>{
-    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;\n    if(!forceDrop){setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,125));}
     const mode=level>=4&&level%4===0?'jelly':level%3===0?'collect':level%3===2?'both':'score';
     const targetColor=CANDIES[(level-1)%CANDIES.length];
     const targetCount=10+Math.floor(level/10)*2;
@@ -359,7 +359,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       cleared.add(a);cleared.add(b);const bonus=cleared.size*40;cleared.forEach(i=>next[i]='');
       setMoves(v=>v-1);setSelected(null);settle(next,bonus,-1,true);return;
     }
-    if(!matches(next).length){setSelected(null);setComboLabel('त्यो चालले मिठाई मिलेन');window.setTimeout(()=>setComboLabel(''),650);return;}
+    if(!matches(next).length){setSelected(null);setResolving(true);setBoard(next);setComboLabel('त्यो चाल मिलेन');window.setTimeout(()=>{setBoard(board);setResolving(false);setComboLabel('');},190);return;}
     setMoves(v=>v-1);setSelected(null);settle(next,0,b);
   },[board,booster,lost,resolving,settle,won]);
 
