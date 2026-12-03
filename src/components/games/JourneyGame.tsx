@@ -157,8 +157,9 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [lost,setLost]=useState(false);
   const [booster,setBooster]=useState<'hammer'|'bomb'|'rocket'|null>(null);
   const [activeCheckpoint,setActiveCheckpoint]=useState(0);
-  const [mapExpanded,setMapExpanded]=useState(true);
   const dragStart=useRef<number|null>(null);
+  const suppressClick=useRef(false);
+  const previousCheckpoint=useRef<{lat:number;lon:number}|null>(null);
   const mapDiv=useRef<HTMLDivElement|null>(null);
   const mapRef=useRef<L|null>(null);
   const leafletRef=useRef<any>(null);
@@ -201,24 +202,41 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(cancelled||!mapDiv.current)return;
       leafletRef.current=L;
       if(mapRef.current){mapRef.current.map.remove();mapRef.current=null;}
-      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false,dragging:false,doubleClickZoom:false,touchZoom:false,boxZoom:false,keyboard:false}).setView([district.lat,district.lon],7);
+      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false,dragging:true,doubleClickZoom:false,touchZoom:true,boxZoom:false,keyboard:false}).setView([district.lat,district.lon],12);
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Routing by OSRM'}).addTo(map);
       L.control.zoom({position:'bottomright'}).addTo(map);
       const markers:any[]=[];
-      if(route.length>1){const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:routeIsApproximate?'#64748b':'#f59e0b',weight:5,opacity:.9,dashArray:routeIsApproximate?'8 10':undefined}).addTo(map);markers.push(line);const cpIndex=checkpointIndex(level,checkpoints.length);if(!routeIsApproximate&&cpIndex>0&&checkpoints.length){const upto=route.slice(0,Math.max(2,Math.floor(route.length*cpIndex/Math.max(1,checkpoints.length-1))));L.polyline(upto.map(p=>[p[1],p[0]]),{color:'#16a34a',weight:7,opacity:.9}).addTo(map);}map.fitBounds(line.getBounds(),{padding:[24,24]});}
-      else map.setView([district.lat,district.lon],8);
+      const cpIndex=checkpointIndex(level,checkpoints.length);
+      const active=checkpoints[cpIndex];
+      if(route.length>1){
+        const line=L.polyline(route.map(p=>[p[1],p[0]]),{color:routeIsApproximate?'#64748b':'#f59e0b',weight:5,opacity:.9,dashArray:routeIsApproximate?'8 10':undefined}).addTo(map);markers.push(line);
+        if(!routeIsApproximate&&cpIndex>0&&checkpoints.length){const upto=route.slice(0,Math.max(2,Math.floor(route.length*cpIndex/Math.max(1,checkpoints.length-1))));L.polyline(upto.map(p=>[p[1],p[0]]),{color:'#16a34a',weight:7,opacity:.95}).addTo(map);}
+      }
       const start=L.marker([district.lat,district.lon]).addTo(map).bindPopup('यात्रा सुरु: '+district.ne+' ('+district.hq+')');markers.push(start);
       const end=L.marker([KATHMANDU.lat,KATHMANDU.lon]).addTo(map).bindPopup('गन्तव्य: काठमाडौं');markers.push(end);
-      places.slice(0,45).forEach(p=>{const m=L.circleMarker([p.lat,p.lon],{radius:5,color:'#fff',weight:1,fillColor:'#16a34a',fillOpacity:1}).addTo(map).bindPopup(p.name+' · '+p.type);markers.push(m);});
-      const active=checkpoints[checkpointIndex(level,checkpoints.length)];if(active){const here=L.marker([active.lat,active.lon],{icon:L.divIcon({className:'yatra-checkpoint-label',html:'<div style="background:#10231e;color:#fff;border:2px solid #fbbf24;border-radius:12px;padding:5px 8px;font-size:12px;font-weight:800;white-space:nowrap;box-shadow:0 2px 8px #0008">📍 '+active.name+'</div>',iconAnchor:[10,18]})}).addTo(map).bindPopup('हालको चौतारी: '+active.name);markers.push(here);}
+      const nearby=active?places.map(p=>({...p,dist:distance([active.lon,active.lat],[p.lon,p.lat])})).filter(p=>p.dist<8000).sort((a,b)=>a.dist-b.dist).slice(0,12):places.slice(0,12);
+      nearby.forEach(p=>{const m=L.marker([p.lat,p.lon]).addTo(map).bindTooltip(p.name,{direction:'top',permanent:false}).bindPopup('<b>'+p.name+'</b><br/>'+p.type);markers.push(m);});
+      if(active){
+        const previous=previousCheckpoint.current||{lat:active.lat,lon:active.lon};
+        const player=L.marker([previous.lat,previous.lon],{icon:L.divIcon({className:'yatra-player',html:'<div style="font-size:27px;filter:drop-shadow(0 2px 3px #000)">🚙</div>',iconAnchor:[14,14]})}).addTo(map);
+        markers.push(player);
+        map.setView([active.lat,active.lon],13,{animate:true,duration:.8});
+        const from=cpIndex>0?Math.floor((cpIndex-1)/Math.max(1,checkpoints.length-1)*(route.length-1)):0;
+        const to=cpIndex>0?Math.floor(cpIndex/Math.max(1,checkpoints.length-1)*(route.length-1)):0;
+        const segment=route.length>1?route.slice(Math.min(from,to),Math.max(from,to)+1):[];
+        if(segment.length>1&&!routeIsApproximate){
+          let step=0;const timer=window.setInterval(()=>{step++;const pos=Math.min(segment.length-1,Math.floor(step/18*(segment.length-1)));player.setLatLng([segment[pos][1],segment[pos][0]]);map.panTo([segment[pos][1],segment[pos][0]],{animate:true,duration:.12});if(step>=18){window.clearInterval(timer);player.setLatLng([active.lat,active.lon]);previousCheckpoint.current={lat:active.lat,lon:active.lon};}},55);
+        }else{player.setLatLng([active.lat,active.lon]);previousCheckpoint.current={lat:active.lat,lon:active.lon};}
+        const here=L.marker([active.lat,active.lon],{icon:L.divIcon({className:'yatra-checkpoint-label',html:'<div style="background:#10231e;color:#fff;border:2px solid #fbbf24;border-radius:12px;padding:5px 8px;font-size:12px;font-weight:800;white-space:nowrap;box-shadow:0 2px 8px #0008">📍 '+active.name+'</div>',iconAnchor:[10,18]})}).addTo(map).bindPopup('हालको चौतारी: '+active.name);markers.push(here);
+      }
       mapRef.current={map,markers};
       setTimeout(()=>map.invalidateSize(),150);
     }).catch(()=>setMapStatus('नक्सा लोड भएन; इन्टरनेट जडान जाँच गर्नुहोस्।'));
     return()=>{cancelled=true;};
-  },[district,route,checkpoints,places,level,mapExpanded,routeIsApproximate]);
+  },[district,route,checkpoints,places,level,routeIsApproximate]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=cleanBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?14:difficulty==='medium'?20:26);setGoal(difficulty==='hard'?900:difficulty==='medium'?650:450);setSelected(null);setWon(false);setLost(false);setBooster(null);
+    const b=cleanBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?18:difficulty==='medium'?22:25);setGoal(difficulty==='hard'?2300:difficulty==='medium'?1900:1600);setSelected(null);setWon(false);setLost(false);setBooster(null);
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
@@ -248,7 +266,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       }
     }
     setBoard(b);setScore(v=>v+total);
-    if(score+total>=goal){setWon(true);setStars(v=>v+(score+total>=goal*1.8?3:score+total>=goal*1.35?2:1));}
+    if(score+total>=goal){setWon(true);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
     else if(moves<=1)setLost(true);
   },[goal,moves,score]);
 
@@ -278,9 +296,20 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-2 min-w-0"><button onClick={onExit} className="p-2 rounded-xl bg-white/10"><ArrowLeft size={18}/></button><div className="min-w-0"><div className="font-black leading-tight">यात्रा <span className="text-xs text-emerald-200 font-normal">· {district.ne} → काठमाडौं</span></div><div className={'text-[10px] font-bold '+diffColor}>{difficulty} · चरण {level}/100</div></div></div>
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
-    <div className="absolute inset-0 z-0 bg-[#dbe7dc]"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#07130c]/65 via-[#10231e]/35 to-[#07130c]/80"/></div>
+    <section className="relative z-10 shrink-0 bg-[#dbe7dc]">
+      <div className="relative h-[29vh] min-h-[190px] max-h-[270px]">
+        <div ref={mapDiv} className="absolute inset-0"/>
+        <div className="absolute top-2 left-2 z-[500] rounded-lg bg-[#10231e]/90 text-white px-2 py-1 text-[10px]">🚙 तपाईंको स्थान · पहेंलो = बाँकी सडक · हरियो = पार गरेको बाटो</div>
+        <div className="absolute bottom-2 left-2 z-[500] rounded-lg bg-white/95 text-slate-900 px-2 py-1 text-[10px] font-bold">📍 {currentCp?.name||district.hq} {currentCp?.real?'· वास्तविक स्थान':'· खेल चौतारी'}</div>
+      </div>
+      <div className="bg-[#f8fafc] text-slate-800 px-2 py-1.5 flex gap-2 overflow-x-auto text-[10px] whitespace-nowrap">
+        <b className="shrink-0">वरिपरिका ठाउँ:</b>
+        {places.filter(p=>currentCp&&distance([currentCp.lon,currentCp.lat],[p.lon,p.lat])<8000).sort((a,b)=>distance([currentCp!.lon,currentCp!.lat],[a.lon,a.lat])-distance([currentCp!.lon,currentCp!.lat],[b.lon,b.lat])).slice(0,8).map((p,i)=><span key={p.name+i} className="shrink-0 rounded-full bg-emerald-100 px-2 py-1">📌 {p.name} · {p.type}</span>)}
+        {!places.some(p=>currentCp&&distance([currentCp.lon,currentCp.lat],[p.lon,p.lat])<8000)&&<span className="text-slate-500">यस चौतारी नजिक नक्सामा नामसहितका ठाउँ भेटिएनन्।</span>}
+      </div>
+    </section>
     <div className="relative z-10 shrink-0 px-3 py-2 bg-[#142b23]/80 backdrop-blur-md">
-      <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>
+      <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · बाँकी चाल {moves}</span></div>
       <div className="h-2 rounded-full bg-black/35 overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
       <div className="flex gap-2 mt-2 overflow-x-auto">
         <button onClick={()=>setBooster(booster==='hammer'?null:'hammer')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='hammer'?'bg-amber-500 text-black':'bg-white/10')}><Hammer size={13} className="inline"/> हथौडा {inventory.hammer}</button>
@@ -291,14 +320,14 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     </div>
     <div className="relative z-10 flex-1 min-h-0 flex items-center justify-center p-2">
       <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#274b3c]/75 backdrop-blur-sm border border-emerald-200/30 shadow-2xl">
-        {board.map((c,i)=><button key={i} data-candy-index={i} onPointerDown={(e)=>{dragStart.current=i;(e.currentTarget as HTMLButtonElement).setPointerCapture?.(e.pointerId);}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from)doSwap(from,target);}}} onClick={()=>chooseCell(i)} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc] to-[#c6d6c5] shadow-[inset_0_1px_2px_#fff] transition-transform touch-none select-none '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
+        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc] to-[#c6d6c5] shadow-[inset_0_1px_2px_#fff] transition-transform touch-none select-none '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
       </div>
     </div>
     <footer className="relative z-10 shrink-0 bg-[#142b23]/85 backdrop-blur-md border-t border-white/10 px-3 py-2">
-      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div><div className="text-[8px] text-emerald-100/45">© OpenStreetMap · OSRM · Open-Meteo / Copernicus DEM</div></div><button onClick={()=>{setBoard(cleanBoard());setMoves(Math.max(14,26-Math.floor(level/12)));setScore(0);setWon(false);setLost(false);setSelected(null);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
+      <div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="text-[11px] font-bold truncate">🧭 {difficulty}</div><div className="text-[10px] text-emerald-100/70 truncate">{mapStatus}</div><div className="text-[8px] text-emerald-100/45">© OpenStreetMap · OSRM · Open-Meteo / Copernicus DEM</div></div><button onClick={()=>{setBoard(cleanBoard());resetLevel(level);}} className="rounded-lg bg-white/10 px-3 py-2 text-xs"><RefreshCw size={14} className="inline"/> फेरि</button></div>
       <div className="flex gap-2 mt-2 overflow-x-auto text-[10px]"><span className="shrink-0 text-amber-200 font-bold">स्टार पसल:</span><button onClick={()=>buy('hammer')} className="shrink-0 rounded bg-white/10 px-2 py-1">हथौडा · ३⭐</button><button onClick={()=>buy('bomb')} className="shrink-0 rounded bg-white/10 px-2 py-1">बम · ५⭐</button><button onClick={()=>buy('rocket')} className="shrink-0 rounded bg-white/10 px-2 py-1">रकेट · ७⭐</button><span className="shrink-0 text-emerald-100/70 self-center">अहिले {stars}⭐</span></div>
     </footer>
-    {(won||lost)&&<div className="absolute inset-0 z-[800] bg-black/75 flex items-center justify-center p-5"><div className="w-full max-w-sm rounded-3xl bg-[#173629] border border-amber-300/40 p-5 text-center shadow-2xl"><div className="text-5xl mb-2">{won?'🏆':'🛣️'}</div><h2 className="text-2xl font-black">{won?'चौतारी पुग्नुभयो!':'अझै प्रयास गर्नुहोस्'}</h2><p className="text-sm text-emerald-100/80 mt-2">{won?(currentCp?.name||'अर्को चौतारी')+' — '+(currentCp?.real?'नक्सामा नामसहित भेटिएको स्थान।':'यात्राको खेल चौतारी।'):'चाल सकियो। बोर्ड फेरि मिलाएर लक्ष्य पूरा गर्नुहोस्।'}</p><div className="text-amber-300 text-xl my-3">{won?'⭐'.repeat(score>=goal*1.8?3:score>=goal*1.35?2:1):'💪'}</div>{won?<button onClick={()=>{if(level>=100){setLevel(1);setStars(v=>v+5);}else nextStage();}} className="w-full rounded-xl bg-amber-400 text-slate-950 font-black p-3">अर्को चौतारी <ChevronRight className="inline"/></button>:<button onClick={()=>resetLevel(level)} className="w-full rounded-xl bg-emerald-500 font-bold p-3">फेरि खेल्नुहोस्</button>}</div></div>}
+    {(won||lost)&&<div className="absolute inset-0 z-[800] bg-black/75 flex items-center justify-center p-5"><div className="w-full max-w-sm rounded-3xl bg-[#173629] border border-amber-300/40 p-5 text-center shadow-2xl"><div className="text-5xl mb-2">{won?'🏆':'🛣️'}</div><h2 className="text-2xl font-black">{won?'चौतारी पुग्नुभयो!':'अझै प्रयास गर्नुहोस्'}</h2><p className="text-sm text-emerald-100/80 mt-2">{won?(currentCp?.name||'अर्को चौतारी')+' — '+(currentCp?.real?'नक्सामा नामसहित भेटिएको स्थान।':'यात्राको खेल चौतारी।'):'चाल सकियो। बोर्ड फेरि मिलाएर लक्ष्य पूरा गर्नुहोस्।'}</p><div className="text-amber-300 text-xl my-3">{won?'⭐'.repeat(score>=goal*1.6?3:score>=goal*1.25?2:1):'💪'}</div>{won?<button onClick={()=>{if(level>=100){setLevel(1);setStars(v=>v+5);}else nextStage();}} className="w-full rounded-xl bg-amber-400 text-slate-950 font-black p-3">अर्को चौतारी <ChevronRight className="inline"/></button>:<button onClick={()=>resetLevel(level)} className="w-full rounded-xl bg-emerald-500 font-bold p-3">फेरि खेल्नुहोस्</button>}</div></div>}
     <div className="hidden">{activeCheckpoint}{places.length}</div>
   </div>;
 }
