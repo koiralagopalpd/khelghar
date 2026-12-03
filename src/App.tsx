@@ -357,26 +357,31 @@ function GameShell() {
     };
   }, [activeGame, playMode, activeRoom, activeControl, pendingRoomId]);
 
-  // Presence heartbeat while logged in & visible
+  // Session-based presence heartbeat. Do not mark the user offline merely
+  // because the tab becomes hidden or the user navigates between app screens.
+  // Browsers may throttle timers in the background, so the server-side online
+  // window is deliberately longer than the heartbeat interval.
   useEffect(() => {
     if (!profile) return;
-    touchUserPresence(profile);
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        touchUserPresence(profile);
-      }
-    }, 60_000);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') {
-        touchUserPresence(profile);
-      }
+    let stopped = false;
+    const beat = () => {
+      if (!stopped && navigator.onLine) void touchUserPresence(profile);
     };
-    document.addEventListener('visibilitychange', onVis);
+    beat();
+    const interval = window.setInterval(beat, 20_000);
+    const onOnline = () => beat();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVis);
+      stopped = true;
+      window.clearInterval(interval);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [profile]);
+  }, [profile?.uid]);
 
   // Auth listener
   useEffect(() => {
