@@ -48,6 +48,7 @@ import { createInitialBaghChalState } from './games/BaghChalGame';
 import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
 import { PrivateRoomMusic } from './PrivateRoomMusic';
+import { PrivateCall } from './PrivateCall';
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'khelghar', usernameLower: 'khelghar', displayName: 'Khelghar', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
 
@@ -989,6 +990,10 @@ export const SocialDrawer: React.FC<Props> = ({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (
+                    <PrivateCall currentUser={currentUser} friend={activeFriend} />
                   )}
 
                   {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (
