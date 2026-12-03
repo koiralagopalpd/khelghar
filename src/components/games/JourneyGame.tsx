@@ -254,7 +254,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(kind==='🚀')for(let x=0;x<8;x++)cleared.add(r*8+x);
       else if(kind==='🛰️')for(let y=0;y<8;y++)cleared.add(y*8+c);
       else if(kind==='💣')for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,c-1);x<=Math.min(7,c+1);x++)cleared.add(y*8+x);
-      else if(kind==='🌈'){const color=CANDIES.find(x=>b.includes(x));if(color)b.forEach((v,i)=>{if(v===color)cleared.add(i);});}
+      else if(kind==='🌈'){const counts=CANDIES.map(color=>({color,count:b.filter(v=>v===color).length})).sort((x,y)=>y.count-x.count);const color=counts[0]?.color;if(color)b.forEach((v,i)=>{if(v===color)cleared.add(i);});}
     };
     while(loops++<18){
       const m=matches(b);
@@ -266,7 +266,6 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         m.forEach(i=>{const r=Math.floor(i/8),c=i%8;rowCounts.set(r,(rowCounts.get(r)||0)+1);colCounts.set(c,(colCounts.get(c)||0)+1);});
         const cross=[...rowCounts.values()].some(v=>v>=3)&&[...colCounts.values()].some(v=>v>=3);
         let special='',keep=-1;
-        const horizontal=m.some(i=>m.includes(i+1)&&Math.floor(i/8)===Math.floor((i+1)/8));
         const maxRun=Math.max(...[...rowCounts.values(),...colCounts.values()]);
         if(cross){special='💣';}
         else if(maxRun>=5){special='🌈';}
@@ -311,11 +310,10 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(aSpecial&&bSpecial){
         if(sa==='🌈'&&sb==='🌈'){for(let i=0;i<64;i++)cleared.add(i);}
         else if(sa==='🌈'||sb==='🌈'){
-          const other=sa==='🌈'?sb:sa,color=CANDIES.find(v=>next.includes(v))||CANDIES[0];
-          next.forEach((v,i)=>{if(CANDIES.includes(v))cleared.add(i);});
-          const targetColor=CANDIES.find(v=>next.includes(v)&&v!==color)||color;
-          next.forEach((v,i)=>{if(v===targetColor)cleared.add(i);});
-          for(const i of [...cleared])if(other==='🚀'||other==='🛰️')addLine(i,other);else if(other==='💣')addLine(i,'💣');
+          const other=sa==='🌈'?sb:sa;
+          const targetColor=CANDIES.map(color=>({color,count:next.filter(v=>v===color).length})).sort((x,y)=>y.count-x.count)[0]?.color||CANDIES[0];
+          const targets=next.map((v,i)=>v===targetColor?i:-1).filter(i=>i>=0);
+          targets.forEach(i=>{cleared.add(i);if(other==='🚀'||other==='🛰️')addLine(i,other);else if(other==='💣')addLine(i,'💣');});
         }else if(sa==='💣'&&sb==='💣'){
           const r=Math.floor(a/8),c=a%8;for(let y=Math.max(0,r-2);y<=Math.min(7,r+2);y++)for(let x=Math.max(0,c-2);x<=Math.min(7,c+2);x++)cleared.add(y*8+x);
         }else if(sa==='💣'||sb==='💣'){
