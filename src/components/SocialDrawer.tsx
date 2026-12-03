@@ -618,9 +618,15 @@ export const SocialDrawer: React.FC<Props> = ({
                 {tab === 'chat' && activeFriend ? activeFriend.displayName : 'साथी तथा खेलघर रुमहरु'}
               </h2>
               {tab === 'chat' && activeFriend && (
-                <p className="text-[10px] text-[#A89682] truncate">
-                  {activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? '● Online' : '○ Offline'}
-                </p>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span
+                    aria-label={activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'अनलाइन' : 'अफलाइन'}
+                    className={`inline-block h-2 w-2 shrink-0 rounded-full ${activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.65)]' : 'bg-zinc-500'}`}
+                  />
+                  <span className={`text-[10px] font-medium truncate ${activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'text-emerald-300' : 'text-zinc-400'}`}>
+                    {activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick) ? 'Online' : 'Offline'}
+                  </span>
+                </div>
               )}
             </div>
           </div>
