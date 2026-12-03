@@ -52,3 +52,216 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Candy Crush gameplay effects ported from candi repository */
+@keyframes candyDrop {
+  0% {
+    transform: translateY(-28px) scale(0.78);
+    opacity: 0.25;
+  }
+  70% {
+    transform: translateY(3px) scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes candyPop {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  45% {
+    transform: scale(1.26);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(0.1);
+    opacity: 0;
+  }
+}
+
+@keyframes candyHint {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  25% {
+    transform: scale(1.12) rotate(-6deg);
+  }
+  50% {
+    transform: scale(1.16) rotate(6deg);
+  }
+  75% {
+    transform: scale(1.1) rotate(-3deg);
+  }
+}
+
+@keyframes invalidShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-4px); }
+  90% { transform: translateX(4px); }
+}
+
+@keyframes boardShake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-4px, 3px); }
+  40% { transform: translate(4px, -3px); }
+  60% { transform: translate(-3px, -2px); }
+  80% { transform: translate(3px, 2px); }
+}
+
+@keyframes floatScore {
+  0% {
+    transform: translate(-50%, 0) scale(0.75);
+    opacity: 0;
+  }
+  20% {
+    transform: translate(-50%, -12px) scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -44px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes comboCallout {
+  0% {
+    transform: translate(-50%, -50%) scale(0.4) rotate(-8deg);
+    opacity: 0;
+  }
+  28% {
+    transform: translate(-50%, -54%) scale(1.16) rotate(2deg);
+    opacity: 1;
+  }
+  75% {
+    transform: translate(-50%, -62%) scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -80%) scale(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes beamFlashH {
+  0% {
+    transform: scaleX(0.15) scaleY(1.6);
+    opacity: 1;
+  }
+  60% {
+    transform: scaleX(1.02) scaleY(1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scaleX(1.05) scaleY(0.1);
+    opacity: 0;
+  }
+}
+
+@keyframes beamFlashV {
+  0% {
+    transform: scaleY(0.15) scaleX(1.6);
+    opacity: 1;
+  }
+  60% {
+    transform: scaleY(1.02) scaleX(1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scaleY(1.05) scaleX(0.1);
+    opacity: 0;
+  }
+}
+
+@keyframes shockRing {
+  0% {
+    transform: translate(-50%, -50%) scale(0.25);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes particleBurst {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--tx), var(--ty)) scale(0.2);
+    opacity: 0;
+  }
+}
+
+@keyframes rainbowSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-candy-drop {
+  animation: candyDrop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-candy-pop {
+  animation: candyPop 0.22s ease-out forwards;
+}
+
+.animate-candy-hint {
+  animation: candyHint 0.9s ease-in-out infinite;
+}
+
+.animate-invalid-shake {
+  animation: invalidShake 0.28s ease-in-out;
+}
+
+.animate-board-shake {
+  animation: boardShake 0.32s ease-in-out;
+}
+
+.animate-float-score {
+  animation: floatScore 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-combo-callout {
+  animation: comboCallout 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-beam-h {
+  animation: beamFlashH 0.34s ease-out forwards;
+}
+
+.animate-beam-v {
+  animation: beamFlashV 0.34s ease-out forwards;
+}
+
+.animate-shock-ring {
+  animation: shockRing 0.42s ease-out forwards;
+}
+
+.animate-particle-burst {
+  animation: particleBurst 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-rainbow-spin {
+  animation: rainbowSpin 5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-candy-drop,
+  .animate-candy-hint,
+  .animate-rainbow-spin {
+    animation: none;
+  }
+}
