@@ -367,17 +367,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
 
   return (
-    <div className="shrink-0 mb-2">
-      <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-black/25 px-2 py-2">
-        <span className="mr-auto text-[11px] text-[#CBBBA6]">सुरक्षित कल</span>
-        <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex items-center gap-1 rounded-lg bg-emerald-700/80 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-40" aria-label="Voice Call">
-          <Phone className="h-4 w-4" /> आवाज
-        </button>
-        <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex items-center gap-1 rounded-lg bg-sky-700/80 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-40" aria-label="Video Call">
-          <Video className="h-4 w-4" /> भिडियो
-        </button>
-      </div>
-      {notice && <p className="mt-1 px-2 text-[10px] text-amber-200">{notice}</p>}
+    <div className="flex shrink-0 items-center gap-1">
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
+        <Phone className="h-4 w-4" />
+      </button>
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
+        <Video className="h-4 w-4" />
+      </button>
+      {notice && <span role="status" className="sr-only">{notice}</span>}
       {phase !== "idle" && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-3">
           <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
