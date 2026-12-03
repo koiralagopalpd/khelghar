@@ -249,7 +249,10 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
   const settle=useCallback(async(input:string[], bonus=0, pivot=-1, forceDrop=false)=>{
-    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;\n    const mode=level%3===0?'collect':level%3===2?'both':'score';\n    const targetColor=CANDIES[(level-1)%CANDIES.length];\n    const targetCount=10+Math.floor(level/10)*2;
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;
+    const mode=level%3===0?'collect':level%3===2?'both':'score';
+    const targetColor=CANDIES[(level-1)%CANDIES.length];
+    const targetCount=10+Math.floor(level/10)*2;
     const blast=(index:number,kind:string,cleared:Set<number>)=>{
       const r=Math.floor(index/8),c=index%8;
       if(kind==='🚀')for(let x=0;x<8;x++)cleared.add(r*8+x);
@@ -278,7 +281,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         const activated=new Set<number>();
         while(queue.length){const i=queue.shift()!;if(activated.has(i))continue;activated.add(i);blast(i,b[i],cleared);cleared.forEach(j=>{if(['🚀','🛰️','💣','🌈'].includes(b[j])&&!activated.has(j))queue.push(j);});}
         if(special)cleared.delete(keep);
-        cleared.forEach(i=>{if(i!==keep)b[i]='';});
+        cleared.forEach(i=>{if(b[i]===targetColor)collectTotal++;if(i!==keep)b[i]='';});
         if(special)b[keep]=special;
         total+=activated.size*90;
         setBoard([...b]);
@@ -292,8 +295,10 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       dropFirst=false;setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,190));
     }
     if(!hasPossibleMove(b)){b=makePlayableBoard();setComboLabel('चालहरू मिलाइयो!');}
-    setBoard(b);setScore(v=>v+total);
-    if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
+    setBoard(b);setScore(v=>v+total);setCollected(v=>v+collectTotal);
+    const scoreDone=score+total>=goal,collectDone=collected+collectTotal>=targetCount;
+    const objectiveDone=mode==='score'?scoreDone:mode==='collect'?collectDone:(scoreDone&&collectDone);
+    if(objectiveDone){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
     else if(moves<=1)setLost(true);
     window.setTimeout(()=>setComboLabel(''),1100);setResolving(false);
   },[goal,moves,score,level,collected]);
@@ -350,7 +355,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   };
     const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
   const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);};
-  const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;\n  const targetColor=CANDIES[(level-1)%CANDIES.length];
+  const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;
+  const targetColor=CANDIES[(level-1)%CANDIES.length];
   const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
   const diffColor=difficulty==='सजिलो बाटो'?'text-emerald-300':difficulty==='मध्यम बाटो'?'text-amber-300':'text-rose-300';
 
