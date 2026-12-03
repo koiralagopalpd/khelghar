@@ -169,7 +169,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const suggestions=useMemo(()=>{const q=norm(query.trim());if(!q)return [];return DISTRICTS.filter(d=>[d.ne,d.en,d.hq,...d.aliases].some(x=>norm(x).includes(q))).slice(0,8);},[query]);
 
   const loadJourney=useCallback(async(d:District)=>{
-    setLoading(true);setMapStatus('वास्तविक सडक मार्ग खोजिँदैछ…');setRoute([]);setPlaces([]);setCheckpoints([]);setDistrict(d);setQuery(d.ne);
+    setLoading(true);previousCheckpoint.current=null;setMapStatus('वास्तविक सडक मार्ग खोजिँदैछ…');setRoute([]);setPlaces([]);setCheckpoints([]);setDistrict(d);setQuery(d.ne);
     try{
       const response=await fetch('https://router.project-osrm.org/route/v1/driving/'+d.lon+','+d.lat+';'+KATHMANDU.lon+','+KATHMANDU.lat+'?overview=full&geometries=geojson&steps=true');
       if(!response.ok)throw new Error('route');
@@ -240,8 +240,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
-  const settle=useCallback((input:string[])=>{
-    let b=[...input],total=0,loops=0;
+  const settle=useCallback((input:string[], bonus=0)=>{
+    let b=[...input],total=bonus,loops=0;
     while(loops++<10){
       const m=matches(b);if(!m.length)break;
       total+=m.length*35;
@@ -275,8 +275,18 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(Math.abs(a-b)!==1&&Math.abs(a-b)!==8)return;
     if(Math.abs(a-b)===1&&Math.floor(a/8)!==Math.floor(b/8))return;
     const next=[...board];[next[a],next[b]]=[next[b],next[a]];
+    const special=next[b]==='🚀'||next[b]==='💣'||next[b]==='🌈'?next[b]:(next[a]==='🚀'||next[a]==='💣'||next[a]==='🌈'?next[a]:'');
+    if(special){
+      const center=special===next[b]?b:a, r=Math.floor(center/8),col=center%8,cleared=new Set<number>();
+      if(special==='🚀'){for(let x=0;x<8;x++){cleared.add(r*8+x);cleared.add(x*8+col);}}
+      else if(special==='💣'){for(let y=Math.max(0,r-1);y<=Math.min(7,r+1);y++)for(let x=Math.max(0,col-1);x<=Math.min(7,col+1);x++)cleared.add(y*8+x);}
+      else{const target=next[special===next[b]?a:b];const color=CANDIES.includes(target)?target:CANDIES.find(x=>next.includes(x))||CANDIES[0];next.forEach((v,i)=>{if(v===color)cleared.add(i);});}
+      cleared.add(a);cleared.add(b);cleared.forEach(i=>next[i]='');
+      const bonus=cleared.size*35;
+      setMoves(v=>v-1);setSelected(null);settle(next,bonus);return;
+    }
     if(!matches(next).length){setSelected(null);return;}
-    setBoard(next);setMoves(v=>v-1);setSelected(null);settle(next);
+    setMoves(v=>v-1);setSelected(null);settle(next);
   },[board,booster,lost,settle,won]);
 
   const chooseCell=(i:number)=>{
