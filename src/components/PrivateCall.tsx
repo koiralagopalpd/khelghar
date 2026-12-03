@@ -29,6 +29,41 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
+
+  useEffect(() => {
+    if (phase !== "incoming" && phase !== "outgoing") return;
+    try {
+      const AudioContextClass = window.AudioContext;
+      const context = new AudioContextClass();
+      const gain = context.createGain();
+      const first = context.createOscillator();
+      const second = context.createOscillator();
+      first.frequency.value = 440;
+      second.frequency.value = 480;
+      gain.gain.value = 0.0001;
+      first.connect(gain);
+      second.connect(gain);
+      gain.connect(context.destination);
+      first.start();
+      second.start();
+      void context.resume().catch(() => {});
+      const timer = setInterval(() => {
+        const on = Date.now() % 4000 < 1700;
+        gain.gain.setTargetAtTime(on ? 0.055 : 0.0001, context.currentTime, 0.04);
+      }, 120);
+      ringAudioRef.current = { context, gain, timer };
+      return () => {
+        clearInterval(timer);
+        try { first.stop(); second.stop(); } catch {}
+        void context.close().catch(() => {});
+        ringAudioRef.current = null;
+      };
+    } catch {
+      return;
+    }
+  }, [phase]);
+
 
   const signal = async (packet: { type: Signal["type"]; callId: string; toUid: string; mode?: Mode; payload?: any; reason?: string }): Promise<any> => {
     const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/signal", {
@@ -134,6 +169,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       setMode(incoming.mode || "audio");
       setCallerName(incoming.fromName || friend.displayName);
       setPhase("incoming");
+      try { navigator.vibrate?.([250, 120, 250]); } catch {}
       clearTimer();
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === incoming.callId && callRef.current.role === "callee") {
