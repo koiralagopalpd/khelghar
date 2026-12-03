@@ -202,7 +202,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       if(cancelled||!mapDiv.current)return;
       leafletRef.current=L;
       if(mapRef.current){mapRef.current.map.remove();mapRef.current=null;}
-      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false,dragging:true,doubleClickZoom:false,touchZoom:true,boxZoom:false,keyboard:false}).setView([district.lat,district.lon],12);
+      const map=L.map(mapDiv.current,{zoomControl:false,scrollWheelZoom:false,dragging:false,doubleClickZoom:false,touchZoom:false,boxZoom:false,keyboard:false,zoomAnimation:false,fadeAnimation:false}).setView([district.lat,district.lon],9);
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Routing by OSRM'}).addTo(map);
       L.control.zoom({position:'bottomright'}).addTo(map);
       const markers:any[]=[];
@@ -220,7 +220,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
         const previous=previousCheckpoint.current||{lat:active.lat,lon:active.lon};
         const player=L.marker([previous.lat,previous.lon],{icon:L.divIcon({className:'yatra-player',html:'<div style="font-size:27px;filter:drop-shadow(0 2px 3px #000)">🚙</div>',iconAnchor:[14,14]})}).addTo(map);
         markers.push(player);
-        map.setView([active.lat,active.lon],13,{animate:true,duration:.8});
+        map.setView([active.lat,active.lon],10,{animate:false});
         const from=cpIndex>0?Math.floor((cpIndex-1)/Math.max(1,checkpoints.length-1)*(route.length-1)):0;
         const to=cpIndex>0?Math.floor(cpIndex/Math.max(1,checkpoints.length-1)*(route.length-1)):0;
         const segment=route.length>1?route.slice(Math.min(from,to),Math.max(from,to)+1):[];
@@ -302,23 +302,12 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   if(!district)return <div className="fixed inset-0 z-[120] bg-[#10231e] text-white flex flex-col overflow-hidden"><div className="flex items-center gap-3 p-4 border-b border-white/10"><button onClick={onExit} className="p-2 rounded-full bg-white/10"><ArrowLeft/></button><div><div className="text-xl font-black">यात्रा 🇳🇵</div><div className="text-xs text-emerald-200">आफ्नो जिल्ला छान्नुहोस् — काठमाडौंसम्मको यात्रा</div></div></div><div className="relative flex-1 overflow-y-auto p-4"><div className="absolute inset-0 opacity-30 bg-cover bg-center" style={{backgroundImage:'linear-gradient(130deg,#0b201a,#1b493b,#10231e)'}}/><div className="relative max-w-lg mx-auto pt-8"><div className="text-6xl text-center mb-5">🏔️ 🛣️ 🏞️</div><h2 className="text-2xl font-black text-center mb-2">यात्रा कहाँबाट सुरु गर्ने?</h2><p className="text-center text-emerald-100/80 text-sm mb-6">जिल्लाको नाम नेपाली वा English मा टाइप गर्नुहोस्। ७७ जिल्लामध्ये मिल्ने नाम मात्र देखिन्छ।</p><div className="relative"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="जस्तै: कास्की / Kaski / Jhapa" className="w-full rounded-2xl bg-white text-slate-900 p-4 text-lg outline-none ring-2 ring-emerald-400/50" autoComplete="off"/>{query&&suggestions.length>0&&<div className="absolute z-20 top-full mt-2 w-full bg-white text-slate-900 rounded-xl shadow-2xl overflow-hidden">{suggestions.map(d=><button key={d.en} onClick={()=>void loadJourney(d)} className="w-full text-left px-4 py-3 border-b border-slate-100 hover:bg-emerald-50 flex justify-between"><span className="font-bold">{d.ne}</span><span className="text-slate-500 text-sm">{d.en} · {d.hq}</span></button>)}</div>}</div>{loading&&<div className="mt-5 text-center text-emerald-200 animate-pulse">सडक रुट र नक्सा तयार हुँदैछ…</div>}<div className="mt-8 grid grid-cols-3 gap-2 text-center text-xs text-emerald-100/75"><div className="rounded-xl bg-white/10 p-3">🗺️<br/>वास्तविक नक्सा</div><div className="rounded-xl bg-white/10 p-3">💎<br/>स्टार कमाउनुहोस्</div><div className="rounded-xl bg-white/10 p-3">🏁<br/>१००+ चौतारी</div></div></div></div></div>;
 
   return <div className="fixed inset-0 z-[120] bg-[#101c18] text-white flex flex-col overflow-hidden">
+    <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none"><div ref={mapDiv} className="absolute inset-0"/><div className="absolute inset-0 bg-gradient-to-b from-[#07130f]/65 via-[#0b211a]/45 to-[#07130f]/80"/><div className="absolute inset-0" style={{backgroundImage:"radial-gradient(ellipse at center, transparent 15%, rgba(3,12,9,.42) 100%)"}}/></div>
     <header className="relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2 bg-[#142b23] border-b border-emerald-300/15">
       <div className="flex items-center gap-2 min-w-0"><button onClick={onExit} className="p-2 rounded-xl bg-white/10"><ArrowLeft size={18}/></button><div className="min-w-0"><div className="font-black leading-tight">यात्रा <span className="text-xs text-emerald-200 font-normal">· {district.ne} → काठमाडौं</span></div><div className={'text-[10px] font-bold '+diffColor}>{difficulty} · चरण {level}/100</div></div></div>
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
-    <section className="relative z-10 shrink-0 bg-[#dbe7dc]">
-      <div className="relative h-[29vh] min-h-[190px] max-h-[270px]">
-        <div ref={mapDiv} className="absolute inset-0"/>
-        <div className="absolute top-2 left-2 z-[500] rounded-lg bg-[#10231e]/90 text-white px-2 py-1 text-[10px]">🚙 तपाईंको स्थान · पहेंलो = बाँकी सडक · हरियो = पार गरेको बाटो</div>
-        <div className="absolute bottom-2 left-2 z-[500] rounded-lg bg-white/95 text-slate-900 px-2 py-1 text-[10px] font-bold">📍 {currentCp?.name||district.hq} {currentCp?.real?'· वास्तविक स्थान':'· खेल चौतारी'}</div>
-      </div>
-      <div className="bg-[#f8fafc] text-slate-800 px-2 py-1.5 flex gap-2 overflow-x-auto text-[10px] whitespace-nowrap">
-        <b className="shrink-0">वरिपरिका ठाउँ:</b>
-        {places.filter(p=>currentCp&&distance([currentCp.lon,currentCp.lat],[p.lon,p.lat])<8000).sort((a,b)=>distance([currentCp!.lon,currentCp!.lat],[a.lon,a.lat])-distance([currentCp!.lon,currentCp!.lat],[b.lon,b.lat])).slice(0,8).map((p,i)=><span key={p.name+i} className="shrink-0 rounded-full bg-emerald-100 px-2 py-1">📌 {p.name} · {p.type}</span>)}
-        {!places.some(p=>currentCp&&distance([currentCp.lon,currentCp.lat],[p.lon,p.lat])<8000)&&<span className="text-slate-500">यस चौतारी नजिक नक्सामा नामसहितका ठाउँ भेटिएनन्।</span>}
-      </div>
-    </section>
-    <div className="relative z-10 shrink-0 px-3 py-2 bg-[#142b23]/80 backdrop-blur-md">
+    <div className="relative z-10 shrink-0 px-3 py-2 bg-[#142b23]/65 backdrop-blur-md border-y border-emerald-200/10">
       <div className="flex justify-between text-[11px] mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · बाँकी चाल {moves}</span></div>
       <div className="h-2 rounded-full bg-black/35 overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
       <div className="flex gap-2 mt-2 overflow-x-auto">
@@ -329,8 +318,8 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       </div>
     </div>
     <div className="relative z-10 flex-1 min-h-0 flex items-center justify-center p-2">
-      <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#274b3c]/75 backdrop-blur-sm border border-emerald-200/30 shadow-2xl">
-        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc] to-[#c6d6c5] shadow-[inset_0_1px_2px_#fff] transition-transform touch-none select-none '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
+      <div className="h-full max-h-full w-auto max-w-full aspect-square grid grid-cols-8 gap-[3px] p-2 rounded-2xl bg-[#18372b]/65 backdrop-blur-[2px] border border-emerald-100/35 shadow-[0_12px_40px_rgba(0,0,0,.5)]">
+        {board.map((c,i)=><button key={i} data-candy-index={i} onContextMenu={(e)=>e.preventDefault()} onPointerDown={(e)=>{e.preventDefault();dragStart.current=i;suppressClick.current=false;}} onPointerUp={(e)=>{if(dragStart.current!==null){const el=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-candy-index]') as HTMLElement|null;const target=el?Number(el.dataset.candyIndex):i;const from=dragStart.current;dragStart.current=null;if(target!==from){suppressClick.current=true;doSwap(from,target);}}}} onPointerCancel={()=>{dragStart.current=null;}} onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}chooseCell(i)}} className={'rounded-lg flex items-center justify-center text-[clamp(17px,5vw,27px)] bg-gradient-to-br from-[#f6f1dc]/95 to-[#c6d6c5]/90 shadow-[inset_0_1px_2px_#fff,0_2px_5px_rgba(0,0,0,.3)] transition-transform touch-none select-none '+(selected===i?'ring-4 ring-amber-400 scale-95':'')+(booster?' cursor-crosshair':'')} aria-label={'टायल '+(i+1)}>{c||'✨'}</button>)}
       </div>
     </div>
     <footer className="relative z-10 shrink-0 bg-[#142b23]/85 backdrop-blur-md border-t border-white/10 px-3 py-2">
