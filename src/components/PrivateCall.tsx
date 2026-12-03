@@ -228,7 +228,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
       setPhase("outgoing");
       timeoutRef.current = setTimeout(() => {
-        if (callRef.current?.id === callId && callRef.current.role === "caller" && phase !== "connected") {
+        if (callRef.current?.id === callId && callRef.current.role === "caller") {
           void signal({ type: "end", callId, toUid: friend.uid, reason: "no_answer" }).catch(() => {});
           cleanup();
           setNotice("मिस्ड कल");
