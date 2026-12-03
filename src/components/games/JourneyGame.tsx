@@ -321,9 +321,9 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       dropFirst=false;setBoard([...b]);await new Promise(resolve=>window.setTimeout(resolve,190));
     }
     if(!hasPossibleMove(b)){b=makePlayableBoard();setComboLabel('चालहरू मिलाइयो!');}
-    setBoard(b);setScore(v=>v+total);setCollected(v=>v+collectTotal);
-    const scoreDone=score+total>=goal,collectDone=collected+collectTotal>=targetCount;
-    const objectiveDone=mode==='score'?scoreDone:mode==='collect'?collectDone:(scoreDone&&collectDone);
+    setBoard(b);setScore(v=>v+total);setCollected(v=>v+collectTotal);setJelly(remainingJelly);
+    const scoreDone=score+total>=goal,collectDone=collected+collectTotal>=targetCount,jellyDone=remainingJelly.length===0;
+    const objectiveDone=mode==='jelly'?jellyDone:mode==='score'?scoreDone:mode==='collect'?collectDone:(scoreDone&&collectDone);
     if(objectiveDone){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
     else if(moves<=1)setLost(true);
     window.setTimeout(()=>setComboLabel(''),1100);setResolving(false);
