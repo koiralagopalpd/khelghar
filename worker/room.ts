@@ -5,7 +5,7 @@ export class GameRoomHub {
     const url = new URL(request.url);
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
-      if (!event || !["chat:message","room:chat","music:control"].includes(event.type)) return new Response("Invalid event",{status:400});
+      if (!event || !["chat:message","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
       const packet=JSON.stringify({...event,serverAt:Date.now()});
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
       return Response.json({ok:true});
