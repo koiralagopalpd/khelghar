@@ -191,7 +191,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-    if (remoteAudioRef.current && remoteStream) remoteAudioRef.current.srcObject = remoteStream;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
   }, [remoteStream, phase, mode]);
 
   useEffect(() => {
