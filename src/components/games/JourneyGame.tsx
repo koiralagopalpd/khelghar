@@ -152,6 +152,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   const [inventory,setInventory]=useState({hammer:2,bomb:1,rocket:0});
   const [board,setBoard]=useState<string[]>(makePlayableBoard);
   const [score,setScore]=useState(0);
+  const [collected,setCollected]=useState(0);
   const [moves,setMoves]=useState(24);
   const [selected,setSelected]=useState<number|null>(null);
   const [goal,setGoal]=useState(450);
@@ -243,12 +244,12 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   },[district,route,checkpoints,places,journeyProgress,routeIsApproximate,won,level]);
 
   const resetLevel=useCallback((n:number)=>{
-    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
+    const b=makePlayableBoard();const cp=checkpoints[checkpointIndex(n,checkpoints.length)];const difficulty=cp?.difficulty||(n<41?'easy':n<81?'medium':'hard');setBoard(b);setScore(0);setCollected(0);setMoves(difficulty==='hard'?22:difficulty==='medium'?25:28);setGoal(difficulty==='hard'?1050:difficulty==='medium'?850:650);setSelected(null);setWon(false);setLost(false);setBooster(null);setResolving(false);setComboLabel('');
   },[checkpoints]);
   useEffect(()=>{if(district)resetLevel(level);},[district,level,resetLevel]);
 
   const settle=useCallback(async(input:string[], bonus=0, pivot=-1, forceDrop=false)=>{
-    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop;
+    setResolving(true);let b=[...input],total=bonus,loops=0,cascade=0,dropFirst=forceDrop,collectTotal=0;\n    const mode=level%3===0?'collect':level%3===2?'both':'score';\n    const targetColor=CANDIES[(level-1)%CANDIES.length];\n    const targetCount=10+Math.floor(level/10)*2;
     const blast=(index:number,kind:string,cleared:Set<number>)=>{
       const r=Math.floor(index/8),c=index%8;
       if(kind==='🚀')for(let x=0;x<8;x++)cleared.add(r*8+x);
@@ -295,7 +296,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
     if(score+total>=goal){setWon(true);setJourneyProgress(level);setStars(v=>v+(score+total>=goal*1.6?3:score+total>=goal*1.25?2:1));}
     else if(moves<=1)setLost(true);
     window.setTimeout(()=>setComboLabel(''),1100);setResolving(false);
-  },[goal,moves,score,level]);
+  },[goal,moves,score,level,collected]);
 
   const doSwap=useCallback((a:number,b:number)=>{
     if(won||lost||booster||resolving)return;
@@ -349,7 +350,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
   };
     const buy=(item:'hammer'|'bomb'|'rocket')=>{const cost=item==='hammer'?3:item==='bomb'?5:7;if(stars<cost)return;setStars(v=>v-cost);setInventory(v=>({...v,[item]:v[item]+1}));};
   const nextStage=()=>{const n=Math.min(100,level+1);setLevel(n);};
-  const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;
+  const currentCp=journeyProgress>0?checkpoints[checkpointIndex(journeyProgress,checkpoints.length)]:null;\n  const targetColor=CANDIES[(level-1)%CANDIES.length];
   const difficulty=currentCp?.difficulty==='hard'?'अप्ठ्यारो बाटो':currentCp?.difficulty==='medium'?'मध्यम बाटो':currentCp?.difficulty==='easy'?'सजिलो बाटो':level<41?'सजिलो बाटो':level<81?'मध्यम बाटो':'अप्ठ्यारो बाटो';
   const diffColor=difficulty==='सजिलो बाटो'?'text-emerald-300':difficulty==='मध्यम बाटो'?'text-amber-300':'text-rose-300';
 
@@ -362,7 +363,7 @@ export function JourneyGame({onExit}:{onExit:()=>void}) {
       <div className="flex items-center gap-1 rounded-xl bg-black/25 px-2 py-1 text-amber-200 text-sm font-bold"><Star size={15} fill="currentColor"/>{stars}</div>
     </header>
     {!won&&<div className="relative z-10 shrink-0 px-3 py-2 bg-[#142b23]/65 backdrop-blur-md border-y border-emerald-200/10">
-      <div className="flex justify-between text-[12px] font-black mb-1"><span>🎯 लक्ष्य {goal} अंक</span><span>⭐ {score} अंक · चाल {moves}</span></div>{comboLabel&&<div className="text-center text-amber-200 font-black text-sm animate-bounce">{comboLabel}</div>}
+      <div className="flex justify-between text-[12px] font-black mb-1"><span>🎯 {level%3===0?'🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):level%3===2?'⭐ '+goal+' अंक + 🍬 '+targetColor+' × '+(10+Math.floor(level/10)*2):'⭐ '+goal+' अंक'}</span><span>⭐ {score} · 🍬 {collected} · चाल {moves}</span></div>{comboLabel&&<div className="text-center text-amber-200 font-black text-sm animate-bounce">{comboLabel}</div>}
       <div className="h-3 rounded-full bg-black/40 overflow-hidden border border-white/20"><div className="h-full bg-gradient-to-r from-pink-400 via-yellow-300 to-emerald-300 transition-all duration-300" style={{width:Math.min(100,score/goal*100)+'%'}}/></div>
       <div className="flex gap-2 mt-2 overflow-x-auto">
         <button onClick={()=>setBooster(booster==='hammer'?null:'hammer')} className={'shrink-0 rounded-lg px-2 py-1 text-[11px] '+(booster==='hammer'?'bg-amber-500 text-black':'bg-white/10')}><Hammer size={13} className="inline"/> हथौडा {inventory.hammer}</button>
