@@ -1676,7 +1676,7 @@ function GameShell() {
             <circle cx="18" cy="18" r="4" fill="#E11D48" />
           </svg>
           <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-amber-100">
-            चौतारी खेल घर
+            G CHAUTARI
           </span>
         </button>
 
