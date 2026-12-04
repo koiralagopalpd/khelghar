@@ -727,11 +727,12 @@ export const SocialDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenMultiplayer}
-            aria-label="Group Chat Room"
-            title="Group Chat Room"
+            aria-label="Group Rooms"
+            title="Group Rooms"
             className="flex-1 min-w-0 py-2.5 px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-500/10 text-emerald-200 border border-emerald-400/20 hover:bg-emerald-500/20 transition-colors"
           >
             <Gamepad2 className="w-5 h-5 shrink-0" />
+            <span>Group Rooms</span>
           </button>
         </div>
         )}
