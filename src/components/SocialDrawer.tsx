@@ -535,7 +535,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const handleAddKhelgharToCurrentGroup = async () => {
     if (!activeRoom || activeRoom.status !== 'waiting' || activeRoom.maxPlayers <= 2 || inviting) return;
     if (activeRoom.players.some((player) => player.uid === 'khelghar-ai')) {
-      setStatusMsg('Khelghar पहिले नै Group Room मा छ।');
+      setStatusMsg('G पहिले नै Group Room मा छ।');
       return;
     }
     if (activeRoom.players.length >= activeRoom.maxPlayers) {
@@ -546,10 +546,10 @@ export const SocialDrawer: React.FC<Props> = ({
     setInviteError('');
     try {
       const updated = await addKhelgharToGroupRoom(activeRoom.id);
-      setStatusMsg('Khelghar Group Room मा जोडियो।');
+      setStatusMsg('G Group Room मा जोडियो।');
       onEnterRoom(updated);
     } catch (error) {
-      setInviteError(error instanceof Error ? error.message : 'Khelghar जोड्न सकिएन।');
+      setInviteError(error instanceof Error ? error.message : 'G जोड्न सकिएन।');
     } finally {
       setInviting(false);
     }
