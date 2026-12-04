@@ -130,6 +130,7 @@ function GameShell() {
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSocialDrawer, setShowSocialDrawer] = useState(() => {
+    try { if (new URLSearchParams(window.location.search).has("incomingCall")) return true; } catch {}
     try { return localStorage.getItem('khelghar.social.open') === '1'; } catch { return false; }
   });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
@@ -170,6 +171,10 @@ function GameShell() {
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'success' = 'info') => {
     setToastBanner({ text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("incomingCall")) setShowSocialDrawer(true);
   }, []);
 
   useEffect(() => {

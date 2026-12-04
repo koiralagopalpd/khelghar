@@ -137,10 +137,10 @@ export default {
       const type=String(body.type||"");
       const callId=String(body.callId||"");
       if(![chat.uid_a,chat.uid_b].includes(toUid)||toUid===user.uid)return json({error:"Invalid call recipient"},403);
-      if(!["offer","answer","ice","end","reject"].includes(type)||! /^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
+      if(!["offer","answer","ice","restart","end","reject"].includes(type)||! /^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       const payload=body.payload;
       if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
-      if((type==="offer"||type==="answer")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
+      if((type==="offer"||type==="answer"||type==="restart")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>2000))return json({error:"Invalid ICE candidate"},400);
       const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
       const response=await stub.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});

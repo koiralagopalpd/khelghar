@@ -5,7 +5,7 @@ export class GameRoomHub {
     const url = new URL(request.url);
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
+      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","restart","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
       if(event.signalType==="offer"){
         const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);

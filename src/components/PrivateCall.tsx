@@ -5,7 +5,7 @@ import { sendChatMessage } from "../lib/cloudflareService";
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
-type Signal = { type: "offer" | "answer" | "ice" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
+type Signal = { type: "offer" | "answer" | "ice" | "restart" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
 
 function mediaErrorMessage(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
@@ -56,6 +56,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
   const loggedCallsRef = useRef<Set<string>>(new Set());
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iceRestartAttemptsRef = useRef(0);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
@@ -120,6 +122,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const cleanup = () => {
     clearTimer();
+    if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+    recoveryTimerRef.current = null;
+    iceRestartAttemptsRef.current = 0;
     if (peerRef.current) {
       peerRef.current.ontrack = null;
       peerRef.current.onicecandidate = null;
@@ -162,6 +167,28 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }
       remoteRef.current = stream;
       setRemoteStream(stream);
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = null;
+        iceRestartAttemptsRef.current = 0;
+        return;
+      }
+      if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
+        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = setTimeout(async () => {
+          const active = callRef.current;
+          if (!active || active.role !== "caller" || peerRef.current !== pc || iceRestartAttemptsRef.current >= 2) return;
+          iceRestartAttemptsRef.current += 1;
+          try {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
+            setPhase("connecting");
+          } catch { setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।"); }
+        }, pc.iceConnectionState === "failed" ? 300 : 6500);
+      }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
@@ -220,7 +247,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }
       return;
     }
-    if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
+    if (incoming.type === "restart" && active.role === "callee" && incoming.payload && peerRef.current) {
+      void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(async () => {
+        const answer = await peerRef.current!.createAnswer();
+        await peerRef.current!.setLocalDescription(answer);
+        await signal({ type: "answer", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: peerRef.current!.localDescription });
+      }).catch(() => setNotice("नेटवर्क पुनः जडान गर्न सकिएन।"));
+    } else if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
       void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(() => setPhase("connecting")).catch(() => {
         setNotice("कलको जवाफ बुझ्न सकिएन।");
         cleanup();
@@ -254,6 +287,15 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       cleanup();
     };
   }, [chatId, currentUser.uid, friend.displayName]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    let live = true;
+    void navigator.serviceWorker.ready.then((registration) => registration.pushManager.getSubscription()).then((subscription) => {
+      if (live) setPushEnabled(!!subscription && Notification.permission === "granted");
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
