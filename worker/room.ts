@@ -9,8 +9,13 @@ export class GameRoomHub {
       const now=Date.now();
       let recipientOnline=true;
       if(event.signalType==="offer"){
-        const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
-        recipientOnline=now-lastSeen<=12000;
+        if(typeof event.recipientOnline==="boolean"){
+          recipientOnline=event.recipientOnline;
+        }else{
+          // Backward-compatible fallback for older clients/routes.
+          const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
+          recipientOnline=now-lastSeen<=150000;
+        }
       }
       const key="callInbox:"+event.toUid;
       const queue=await this.state.storage.get<any[]>(key)||[];
