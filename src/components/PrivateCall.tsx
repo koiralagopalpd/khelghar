@@ -458,7 +458,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       setSpeakerOn(!speakerOn);
     } catch { setNotice("Speaker output बदल्न सकिएन।"); }
   };
-\n  const toggleMute = () => {
+
+  const toggleMute = () => {
     const next = !muted;
     localRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
@@ -493,7 +494,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   return (
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label="कल सूचना सक्रिय गर्नुहोस्" title="Background Call Notification">{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
-      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio") className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
         <Phone className="h-4 w-4" />
       </button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
