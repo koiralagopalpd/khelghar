@@ -2289,7 +2289,6 @@ function GameShell() {
         onClose={() => setShowSocialDrawer(false)}
         currentUser={profile}
         friendRequests={friendRequests}
-        leaderboard={leaderboard}
         hasUnresolvedRoom={hasUnresolvedRoom}
         onRequireLogin={() => {
           setShowSocialDrawer(false);
