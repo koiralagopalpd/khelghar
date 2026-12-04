@@ -1,13 +1,13 @@
 {
-  "name": "चौतारी खेल घर",
-  "short_name": "खेलघर",
-  "description": "नेपाली खेल र साथीहरूसँगको निजी कुराकानी",
+  "name": "G CHAUTARI",
+  "short_name": "G CHAUTARI",
+  "description": "Messenger-style private and group chat, voice and video calls, and games inside chat rooms.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#120E0B",
-  "theme_color": "#120E0B",
+  "background_color": "#10141D",
+  "theme_color": "#10141D",
   "icons": [
     {
       "src": "/icons/icon-192.svg",
