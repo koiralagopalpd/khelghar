@@ -6,6 +6,46 @@ import { sendChatMessage } from "../lib/cloudflareService";
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
 type Signal = { type: "offer" | "answer" | "ice" | "restart" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
+// One app-wide call inbox poller per signed-in tab; each friend call controller
+// subscribes locally, avoiding one 900ms network poll per friend.
+type CallInboxHandler = (packet: any) => void;
+const callInboxSubscribers = new Map<string, Set<CallInboxHandler>>();
+let callInboxTimer: ReturnType<typeof setInterval> | null = null;
+let callInboxBusy = false;
+let activeCallFriendUid: string | null = null;
+function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInboxHandler) {
+  const listeners = callInboxSubscribers.get(friendUid) || new Set<CallInboxHandler>();
+  listeners.add(handler);
+  callInboxSubscribers.set(friendUid, listeners);
+  const poll = async () => {
+    if (callInboxBusy) return;
+    callInboxBusy = true;
+    try {
+      const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data.events)) for (const packet of data.events) {
+        if (packet?.toUid !== userUid || !packet?.fromUid) continue;
+        for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) callback(packet);
+      }
+    } catch { /* Retry on the next shared poll. */ }
+    finally { callInboxBusy = false; }
+  };
+  if (!callInboxTimer) {
+    void poll();
+    callInboxTimer = setInterval(() => { void poll(); }, 900);
+  }
+  return () => {
+    const current = callInboxSubscribers.get(friendUid);
+    current?.delete(handler);
+    if (current?.size === 0) callInboxSubscribers.delete(friendUid);
+    if (callInboxSubscribers.size === 0 && callInboxTimer) {
+      clearInterval(callInboxTimer);
+      callInboxTimer = null;
+    }
+  };
+}
+
 
 function mediaErrorMessage(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
@@ -146,6 +186,10 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const cleanup = () => {
+    if (activeCallFriendUid === friend.uid) {
+      activeCallFriendUid = null;
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false } }));
+    }
     clearTimer();
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
@@ -262,10 +306,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
     const incoming = { ...packet, type: packet.signalType } as Signal;
     if (incoming.type === "offer") {
-      if (callRef.current && callRef.current.id !== incoming.callId) {
+      if (activeCallFriendUid || callRef.current) {
         void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
         return;
       }
+      activeCallFriendUid = friend.uid;
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
       callRef.current = { id: incoming.callId, mode: incoming.mode || "audio", role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
       iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
@@ -315,23 +361,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   useEffect(() => {
-    let live = true;
-    const poll = async () => {
-      try {
-        const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/poll", { credentials: "include", cache: "no-store" });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (live && Array.isArray(data.events)) data.events.forEach(handleSignalPacket);
-      } catch {}
-    };
-    void poll();
-    const interval = setInterval(() => { void poll(); }, 900);
+    const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, handleSignalPacket);
     return () => {
-      live = false;
-      clearInterval(interval);
+      unsubscribe();
       cleanup();
+      if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
     };
-  }, [chatId, currentUser.uid, friend.displayName]);
+  }, [currentUser.uid, friend.uid, friend.displayName]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
@@ -344,7 +380,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
+      if (mode === "audio" && remoteStream) {
+        void remoteAudioRef.current.play().then(() => setAudioNeedsTap(false)).catch(() => setAudioNeedsTap(true));
+      } else setAudioNeedsTap(false);
+    }
   }, [remoteStream, phase, mode]);
 
   useEffect(() => {
@@ -451,6 +492,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
+    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) { setNotice("別ै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।"); return; }
+    activeCallFriendUid = friend.uid;
+    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
     try {
       const stream = await getCallMedia(callMode);
       localRef.current = stream;

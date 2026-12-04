@@ -91,7 +91,6 @@ interface Props {
   onClose: () => void;
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
-  leaderboard: UserProfile[];
   hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
@@ -107,7 +106,6 @@ export const SocialDrawer: React.FC<Props> = ({
   onClose,
   currentUser,
   friendRequests,
-  leaderboard,
   hasUnresolvedRoom = false,
   onRequireLogin,
   onEnterRoom,
@@ -117,7 +115,7 @@ export const SocialDrawer: React.FC<Props> = ({
   activeRoom = null,
   onStartAiGame,
 }) => {
-  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
+  const [tab, setTab] = useState<'friends' | 'chat'>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.tab');
       return saved === 'chat' ? saved : 'friends';
@@ -749,7 +747,7 @@ export const SocialDrawer: React.FC<Props> = ({
         <div className={tab === 'chat'
           ? 'flex-1 min-w-0 min-h-0 w-full overflow-hidden p-2.5 flex flex-col'
           : 'flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto p-3 space-y-4'}>
-          {!currentUser && tab !== 'leaderboard' ? (
+          {!currentUser ? (
             <div className="p-5 rounded-2xl bg-black/30 border border-white/10 text-center space-y-3">
               <p className="text-sm text-[#CBBBA6]">
                 साथी थप्न, फ्रेन्ड रिक्वेस्ट पठाउन र च्याट गर्न पहिले साइन-इन गर्नुहोस्।
@@ -812,9 +810,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       <div className="text-sm font-medium text-[#F5EFE6] truncate">
                         {searchResult.displayName}
                       </div>
-                      <div className="text-xs font-mono text-amber-300">
-                        @{searchResult.username} · {searchResult.totalScore} अंक
-                      </div>
+                      <div className="text-xs font-mono text-amber-300">@{searchResult.username}</div>
                     </div>
                   </div>
                   {searchResult.uid !== currentUser?.uid && (
@@ -968,9 +964,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 {online ? 'अनलाइन' : 'अफलाइन'}
                               </span>
                             </div>
-                            <div className="text-xs font-mono text-[#A89682]">
-                              @{fr.username} · {fr.totalScore} अंक
-                            </div>
+                            <div className="text-xs font-mono text-[#A89682]">@{fr.username}</div>
                           </div>
                         </div>
                         {activeRoom?.status === 'waiting' && online && !activeRoom.playerUids.includes(fr.uid) && (
@@ -1181,68 +1175,7 @@ export const SocialDrawer: React.FC<Props> = ({
                 </>
               )}
             </div>
-          ) : (
-            /* Leaderboard Tab */
-            <div className="space-y-2.5">
-              {statusMsg && <p className="text-xs text-emerald-300">{statusMsg}</p>}
-              {searchError && <p className="text-xs text-rose-300">{searchError}</p>}
-              {leaderboard.length === 0 ? (
-                <p className="text-xs text-[#A89682] py-6 text-center">
-                  अहिलेसम्म कुनै खेलाडी स्कोर दर्ता भएको छैन।
-                </p>
-              ) : (
-                leaderboard.map((pl, idx) => {
-                  const isMe = currentUser?.uid === pl.uid;
-                  const alreadyConnected = friendRequests.some(
-                    (r) => r.participants.includes(pl.uid) && r.status !== 'declined'
-                  );
-                  return (
-                    <div
-                      key={pl.uid}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                        isMe ? 'bg-amber-500/15 border-amber-400/50' : 'bg-black/25 border-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="font-mono-tabular text-xs font-bold text-amber-300 w-5">
-                          #{idx + 1}
-                        </span>
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
-                          style={{ backgroundColor: pl.avatarColor }}
-                        >
-                          {pl.displayName.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-[#F5EFE6] truncate">
-                            {pl.displayName}
-                          </div>
-                          <div className="text-[11px] font-mono text-[#A89682]">
-                            @{pl.username} · {pl.wins} जीत
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono-tabular text-sm font-bold text-amber-300">
-                          {pl.totalScore}
-                        </span>
-                        {currentUser && !isMe && !alreadyConnected && (
-                          <button
-                            type="button"
-                            onClick={() => handleSendFriendRequest(pl)}
-                            className="p-1.5 rounded-lg bg-white/10 hover:bg-amber-600 text-white cursor-pointer"
-                            title="फ्रेन्ड रिक्वेस्ट पठाउनुहोस्"
-                          >
-                            <UserPlus className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

@@ -16,6 +16,8 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   const ignoreUntilRef = useRef(0);
   const pendingRef = useRef<any>(null);
   const lastTrackRef = useRef<number>(-1);
+  const playingRef = useRef(false);
+  const resumeAfterCallRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(65);
@@ -73,11 +75,13 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         if (pendingRef.current) { const pending = pendingRef.current; pendingRef.current = null; applyRemote(pending); }
       });
       widget.bind(events.PLAY, () => {
+        playingRef.current = true;
         setPlaying(true);
         if (applyingRemoteRef.current || Date.now() < ignoreUntilRef.current) return;
         widget.getPosition((position: number) => send('play', { positionMs: position }));
       });
       widget.bind(events.PAUSE, () => {
+        playingRef.current = false;
         setPlaying(false);
         if (!applyingRemoteRef.current && Date.now() >= ignoreUntilRef.current) send('pause');
       });
@@ -146,6 +150,24 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       readyRef.current = false;
     };
   }, [chatId]);
+
+
+  useEffect(() => {
+    const onCallState = (event: Event) => {
+      const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active);
+      const widget = widgetRef.current;
+      if (!widget || !readyRef.current) return;
+      if (active) {
+        resumeAfterCallRef.current = playingRef.current;
+        if (playingRef.current) widget.pause();
+      } else if (resumeAfterCallRef.current) {
+        resumeAfterCallRef.current = false;
+        widget.play();
+      }
+    };
+    window.addEventListener("khelghar:call-state", onCallState);
+    return () => window.removeEventListener("khelghar:call-state", onCallState);
+  }, []);
 
   const changeVolume = (value: number) => {
     const next = Math.max(0, Math.min(100, value));

@@ -121,22 +121,22 @@ export default {
       }
       return json({error:"Private Chat route not found"},404);
     }
+    if(path==="/api/call-inbox/poll"&&req.method==="GET"){
+      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
+      const response=await inbox.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid));
+      return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store"}});
+    }
     if(path.startsWith("/api/call-hub/")){
       const callParts=path.slice("/api/call-hub/".length).split("/");
       const chatId=decodeURIComponent(callParts[0]||"");
-      const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
-      if(!chat)return json({error:"Private chat not found"},404);
-      const stub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
-      if(callParts[1]==="poll"&&req.method==="GET"){
-        const response=await stub.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid));
-        return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store"}});
-      }
       if(callParts[1]!=="signal"||req.method!=="POST")return json({error:"Not found"},404);
       const body=await req.json() as any;
       const toUid=String(body.toUid||"");
       const type=String(body.type||"");
       const callId=String(body.callId||"");
-      if(![chat.uid_a,chat.uid_b].includes(toUid)||toUid===user.uid)return json({error:"Invalid call recipient"},403);
+      if(!toUid||toUid===user.uid||[user.uid,toUid].sort().join("_")!==chatId)return json({error:"Invalid call recipient"},403);
+      const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
+      if(!relationship)return json({error:"You can only call an accepted friend"},403);
       if(!["offer","answer","ice","restart","end","reject"].includes(type)||! /^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       const payload=body.payload;
       if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
@@ -150,7 +150,8 @@ export default {
         recipientOnline=!!presence?.updatedAt&&Date.now()-Number(presence.updatedAt)<=150000;
       }
       const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now(),...(recipientOnline===undefined?{}:{recipientOnline})};
-      const response=await stub.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
+      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
+      const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
       if(type==="offer"){try{const pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);if(result.recipientOnline===false&&pushDelivered)result.recipientOnline=true;}catch{}}
       return json(result,response.status);
