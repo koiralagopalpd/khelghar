@@ -306,7 +306,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
     const incoming = { ...packet, type: packet.signalType } as Signal;
     if (incoming.type === "offer") {
-      if ((activeCallFriendUid && activeCallFriendUid !== friend.uid) || (callRef.current && callRef.current.id !== incoming.callId)) {
+      if (activeCallFriendUid || callRef.current) {
         void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
         return;
       }
