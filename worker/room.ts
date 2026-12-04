@@ -52,14 +52,14 @@ export class GameRoomHub {
       const room = await this.state.storage.get<any>("room");
       if (!room) return Response.json({error:"Room not found"},{status:404});
       const actor = request.headers.get("x-user-id") || "";
-      if (!actor || !room.playerUids?.includes(actor)) return Response.json({error:"Only room members can add Khelghar."},{status:403});
-      if (room.status !== "waiting" || room.maxPlayers <= 2) return Response.json({error:"Khelghar लाई Group Room को Waiting अवस्थामा मात्र बोलाउन सकिन्छ।"},{status:409});
+      if (!actor || !room.playerUids?.includes(actor)) return Response.json({error:"Only room members can add G."},{status:403});
+      if (room.status !== "waiting" || room.maxPlayers <= 2) return Response.json({error:"G लाई Group Room को Waiting अवस्थामा मात्र बोलाउन सकिन्छ।"},{status:409});
       if (room.playerUids.includes("khelghar-ai")) return Response.json({room});
       if (room.players.length >= room.maxPlayers) return Response.json({error:"यो रुम भरिइसकेको छ।"},{status:409});
       const players=[...room.players];
       while(players.length<room.maxPlayers){
         const index=players.length;
-        const player={uid:index===room.players.length?"khelghar-ai":`khelghar-ai-${index}`,username:"khelghar",displayName:index===room.players.length?"Khelghar":`Khelghar ${index+1}`,avatarColor:"#8B5CF6",seatIndex:index};
+        const player={uid:index===room.players.length?"khelghar-ai":`khelghar-ai-${index}`,username:"g",displayName:index===room.players.length?"G":`G ${index+1}`,avatarColor:"#8B5CF6",seatIndex:index};
         players.push(player);
       }
       const next = {...room,playerUids:players.map((p:any)=>p.uid),players,updatedAt:Date.now()};
