@@ -50,7 +50,7 @@ import { createInitialTayalChalState } from './games/TayalChalGame';
 import { PrivateRoomMusic } from './PrivateRoomMusic';
 import { PrivateCall } from './PrivateCall';
 
-const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'khelghar', usernameLower: 'khelghar', displayName: 'Khelghar', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
+const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
 
 const VoicePreviewPlayer: React.FC<{ file: File }> = ({ file }) => {
   const [url, setUrl] = useState('');
@@ -620,11 +620,11 @@ export const SocialDrawer: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-black/60 flex justify-end">
+    <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
-      <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#17141D] border-l border-white/[0.08] flex flex-col shadow-2xl shadow-black/40">
+      <div className="w-full min-w-0 max-w-none h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#10141D] flex flex-col">
         {/* Drawer Header */}
-        <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-[#1D1924]/95 backdrop-blur-xl flex items-center justify-between gap-2">
+        <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-[#18212D]/95 backdrop-blur-xl flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
             {tab === 'chat' && (
               <button
@@ -638,7 +638,7 @@ export const SocialDrawer: React.FC<Props> = ({
             )}
             <div className="min-w-0">
               <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight truncate">
-                {tab === 'chat' && activeFriend ? activeFriend.displayName : 'साथी तथा खेलघर रुमहरु'}
+                {tab === 'chat' && activeFriend ? activeFriend.displayName : 'G CHAUTARI'}
               </h2>
               {tab === 'chat' && activeFriend && (
                 <div className="mt-0.5 flex items-center gap-1.5">
@@ -669,7 +669,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   <MoreVertical className="h-4 w-4" />
                 </button>
                 {showChatMenu && (
-                  <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-xl border border-white/15 bg-[#2A2018] p-1.5 shadow-2xl">
+                  <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-xl border border-white/15 bg-[#253342] p-1.5 shadow-2xl">
                     <button
                       type="button"
                       disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
@@ -700,20 +700,13 @@ export const SocialDrawer: React.FC<Props> = ({
                 )}
               </div>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-2 hover:bg-white/10 text-[#F5EFE6] cursor-pointer"
-              aria-label="बन्द गर्नुहोस्"
-            >
-              <X className="h-5 w-5" />
-            </button>
+
           </div>
         </div>
 
         {/* Main navigation is shown only outside a private chat. */}
         {tab !== 'chat' && (
-        <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-[#1D1924]/60 flex items-center gap-2">
+        <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-[#18212D]/80 flex items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('friends')}
@@ -748,7 +741,7 @@ export const SocialDrawer: React.FC<Props> = ({
           ? 'flex-1 min-w-0 min-h-0 w-full overflow-hidden p-2.5 flex flex-col'
           : 'flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto p-3 space-y-4'}>
           {!currentUser ? (
-            <div className="p-5 rounded-2xl bg-black/30 border border-white/10 text-center space-y-3">
+            <div className="p-5 rounded-2xl bg-[#17212D] border border-white/10 text-center space-y-3">
               <p className="text-sm text-[#CBBBA6]">
                 साथी थप्न, फ्रेन्ड रिक्वेस्ट पठाउन र च्याट गर्न पहिले साइन-इन गर्नुहोस्।
               </p>
@@ -775,7 +768,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="username लेख्नुहोस्..."
-                      className="w-full pl-9 pr-3 py-3 rounded-2xl bg-[#211D28] border border-white/[0.08] text-sm text-[#F5EFE6] placeholder:text-[#817987] focus:outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-500/10 transition"
+                      className="w-full pl-9 pr-3 py-3 rounded-2xl bg-[#202B38] border border-white/[0.08] text-sm text-[#F5EFE6] placeholder:text-[#817987] focus:outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-500/10 transition"
                     />
                   </div>
                   <button
@@ -798,7 +791,7 @@ export const SocialDrawer: React.FC<Props> = ({
               )}
 
               {searchResult && (
-                <div className="p-3.5 rounded-xl bg-black/35 border border-amber-500/30 flex items-center justify-between gap-3">
+                <div className="p-3.5 rounded-xl bg-[#0C131C] border border-amber-500/30 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
                       className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold shrink-0"
@@ -875,7 +868,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   {outgoingRequests.map((req) => (
                     <div
                       key={req.id}
-                      className="p-2.5 rounded-xl bg-black/20 border border-white/10 flex items-center justify-between gap-2 text-xs"
+                      className="p-2.5 rounded-xl bg-[#17212D] border border-white/10 flex items-center justify-between gap-2 text-xs"
                     >
                       <span className="text-[#CBBBA6] truncate">
                         {req.toDisplayName} (@{req.toUsername})
@@ -892,15 +885,15 @@ export const SocialDrawer: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Khelghar appears as a normal friend; games are started from inside its Private Room. */}
-              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); } }} className="rounded-xl border border-violet-400/30 bg-violet-950/25 p-3 flex items-center gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
-                <div className="w-9 h-9 rounded-full bg-violet-600 flex items-center justify-center text-lg">🤖</div>
+              {/* G appears as a normal friend; games are started from inside its Private Room. */}
+              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); } }} className="rounded-xl border border-sky-400/30 bg-[#172C3C] p-3 flex items-center gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
+                <div className="w-9 h-9 rounded-full bg-sky-600 flex items-center justify-center text-lg">🤖</div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-bold text-violet-100">Khelghar</span>
+                    <span className="text-sm font-bold text-sky-100">G</span>
                     <span className="text-[10px] text-emerald-300">सधैँ उपलब्ध</span>
                   </div>
-                  <div className="text-[10px] text-violet-200/70">तपाईंको खेल्ने साथी</div>
+                  <div className="text-[10px] text-sky-200/70">तपाईंको खेल्ने साथी</div>
                 </div>
               </div>
 
@@ -934,7 +927,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             setTab('chat');
                           }
                         }}
-                        className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-[#211D28] to-[#1B1821] border border-white/[0.07] flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400/25 hover:bg-white/10 active:bg-white/15 transition-all focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                        className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-[#202B38] to-[#1A2531] border border-white/[0.07] flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400/25 hover:bg-white/10 active:bg-white/15 transition-all focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="relative shrink-0">
@@ -1027,21 +1020,21 @@ export const SocialDrawer: React.FC<Props> = ({
                   {/* Messages Feed */}
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
-                      <div className="rounded-xl border border-violet-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">
-                        🤖 नमस्ते! Khelghar को Private Room खुल्यो। AI कुराकानी अर्को चरणमा जोडिनेछ।
+                      <div className="rounded-xl border border-sky-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">
+                        🤖 नमस्ते! G को Private Room खुल्यो। AI कुराकानी अर्को चरणमा जोडिनेछ।
                       </div>
                       <button type="button" disabled={hasUnresolvedRoom} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
-                      }} className="w-full rounded-xl border border-violet-400/30 bg-violet-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
-                        🎮 Khelghar सँग खेल्नुहोस्
+                      }} className="w-full rounded-xl border border-violet-400/30 bg-sky-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
+                        🎮 G सँग खेल्नुहोस्
                       </button>
                       {showKhelgharGamePicker && (
                         <div className="grid grid-cols-2 gap-2 rounded-xl border border-violet-400/25 bg-violet-950/20 p-2">
                           {GAMES_CATALOG.map((game) => (
                             <button key={game.id} type="button" disabled={hasUnresolvedRoom}
                               onClick={() => { onStartAiGame(game.id); onClose(); }}
-                              className="rounded-lg border border-violet-500/25 bg-violet-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
+                              className="rounded-lg border border-violet-500/25 bg-sky-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
                               {game.titleNe}
                             </button>
                           ))}
