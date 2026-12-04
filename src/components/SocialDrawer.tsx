@@ -290,7 +290,9 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => unsub();
   }, [currentUser, activeFriend, tab, chatHistoryEpoch]);
 
-  if (!isOpen) return null;
+  // Keep one silent call listener mounted for every accepted friend even while the drawer is closed.
+  // Each listener watches that friend's call inbox, so incoming calls are not tied to the chat screen.
+  if (!isOpen) return <>{currentUser && friends.map((friend) => <PrivateCall key={'global-call-' + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}</>;
 
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;
@@ -621,6 +623,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-black/60 flex justify-end">
+      {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
       <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
         {/* Drawer Header */}
         <div className="relative w-full min-w-0 shrink-0 px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
