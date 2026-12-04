@@ -187,6 +187,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
             await pc.setLocalDescription(offer);
             await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
             setPhase("connecting");
+            clearTimer();
+            timeoutRef.current = setTimeout(() => {
+              if (callRef.current?.id === active.id && peerRef.current?.connectionState !== "connected") {
+                void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "reconnect_failed" }).catch(() => {});
+                cleanup();
+                setNotice("नेटवर्क पुनः जडान हुन सकेन। कल समाप्त भयो।");
+              }
+            }, 15000);
           } catch { setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।"); }
         }, pc.iceConnectionState === "failed" ? 300 : 6500);
       }
