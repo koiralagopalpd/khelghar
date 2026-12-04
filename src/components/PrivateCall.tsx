@@ -186,7 +186,10 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const cleanup = () => {
-    if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
+    if (activeCallFriendUid === friend.uid) {
+      activeCallFriendUid = null;
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false } }));
+    }
     clearTimer();
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
@@ -308,6 +311,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         return;
       }
       activeCallFriendUid = friend.uid;
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
       callRef.current = { id: incoming.callId, mode: incoming.mode || "audio", role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
       iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
@@ -376,7 +380,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
+      if (mode === "audio" && remoteStream) {
+        void remoteAudioRef.current.play().then(() => setAudioNeedsTap(false)).catch(() => setAudioNeedsTap(true));
+      } else setAudioNeedsTap(false);
+    }
   }, [remoteStream, phase, mode]);
 
   useEffect(() => {
@@ -485,6 +494,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (phase !== "idle") return;
     if (activeCallFriendUid && activeCallFriendUid !== friend.uid) { setNotice("別ै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।"); return; }
     activeCallFriendUid = friend.uid;
+    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
     try {
       const stream = await getCallMedia(callMode);
       localRef.current = stream;
