@@ -5,18 +5,19 @@ export class GameRoomHub {
     const url = new URL(request.url);
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
+      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","restart","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
+      let recipientOnline=true;
       if(event.signalType==="offer"){
         const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
-        if(now-lastSeen>12000)return Response.json({ok:true,recipientOnline:false});
+        recipientOnline=now-lastSeen<=12000;
       }
       const key="callInbox:"+event.toUid;
       const queue=await this.state.storage.get<any[]>(key)||[];
       const fresh=queue.filter(item=>now-Number(item.createdAt||0)<60000);
       fresh.push(event);
       await this.state.storage.put(key,fresh.slice(-40));
-      return Response.json({ok:true,recipientOnline:true});
+      return Response.json({ok:true,recipientOnline});
     }
     if (url.pathname === "/call/poll" && request.method === "GET") {
       const uid=new URL(request.url).searchParams.get("uid")||"";

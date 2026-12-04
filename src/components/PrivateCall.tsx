@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff } from "lucide-react";
+import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Bell, BellRing, Volume2 } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
-type Signal = { type: "offer" | "answer" | "ice" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
+type Signal = { type: "offer" | "answer" | "ice" | "restart" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
 
 function mediaErrorMessage(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
@@ -40,6 +40,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [elapsed, setElapsed] = useState(0);
   const [notice, setNotice] = useState("");
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -54,6 +57,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
   const loggedCallsRef = useRef<Set<string>>(new Set());
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iceRestartAttemptsRef = useRef(0);
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
     if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
@@ -117,6 +123,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const cleanup = () => {
     clearTimer();
+    if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+    recoveryTimerRef.current = null;
+    iceRestartAttemptsRef.current = 0;
     if (peerRef.current) {
       peerRef.current.ontrack = null;
       peerRef.current.onicecandidate = null;
@@ -141,10 +150,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const makePeer = (callId: string, callMode: Mode, remoteUid: string) => {
     if (peerRef.current) return peerRef.current;
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: "stun:stun.cloudflare.com:3478" },
-        { urls: "stun:stun.l.google.com:19302" },
-      ],
+      iceServers: iceServersRef.current,
       iceCandidatePoolSize: 4,
     });
     peerRef.current = pc;
@@ -163,15 +169,44 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       remoteRef.current = stream;
       setRemoteStream(stream);
     };
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = null;
+        iceRestartAttemptsRef.current = 0;
+        return;
+      }
+      if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
+        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = setTimeout(async () => {
+          const active = callRef.current;
+          if (!active || active.role !== "caller" || peerRef.current !== pc || iceRestartAttemptsRef.current >= 2) return;
+          iceRestartAttemptsRef.current += 1;
+          try {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
+            setPhase("connecting");
+            clearTimer();
+            timeoutRef.current = setTimeout(() => {
+              if (callRef.current?.id === active.id && peerRef.current?.connectionState !== "connected") {
+                void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "reconnect_failed" }).catch(() => {});
+                cleanup();
+                setNotice("नेटवर्क पुनः जडान हुन सकेन। कल समाप्त भयो।");
+              }
+            }, 15000);
+          } catch { setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।"); }
+        }, pc.iceConnectionState === "failed" ? 300 : 6500);
+      }
+    };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
         clearTimer();
-        if (callRef.current) callRef.current.startedAt = Date.now();
+        if (callRef.current && !callRef.current.startedAt) callRef.current.startedAt = Date.now();
         setPhase("connected");
-      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        if (pc.connectionState === "failed") setNotice("नेटवर्कले कल जोड्न सकेन। फेरि प्रयास गर्नुहोस्।");
-        cleanup();
-      }
+      } else if (pc.connectionState === "failed") {
+        setNotice("नेटवर्क कमजोर भयो। पुनः जडान प्रयास हुँदैछ…");
+      } else if (pc.connectionState === "closed") cleanup();
     };
     if (localRef.current) localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
     return pc;
@@ -220,7 +255,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }
       return;
     }
-    if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
+    if (incoming.type === "restart" && active.role === "callee" && incoming.payload && peerRef.current) {
+      void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(async () => {
+        const answer = await peerRef.current!.createAnswer();
+        await peerRef.current!.setLocalDescription(answer);
+        await signal({ type: "answer", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: peerRef.current!.localDescription });
+      }).catch(() => setNotice("नेटवर्क पुनः जडान गर्न सकिएन।"));
+    } else if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
       void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(() => setPhase("connecting")).catch(() => {
         setNotice("कलको जवाफ बुझ्न सकिएन।");
         cleanup();
@@ -231,6 +272,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       else iceQueueRef.current.push(candidate);
     } else if (incoming.type === "end" || incoming.type === "reject") {
       const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
+      if (active.role === "caller") logCall(active, message);
       cleanup();
       setNotice(message);
     }
@@ -256,6 +298,15 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   }, [chatId, currentUser.uid, friend.displayName]);
 
   useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    let live = true;
+    void navigator.serviceWorker.ready.then((registration) => registration.pushManager.getSubscription()).then((subscription) => {
+      if (live) setPushEnabled(!!subscription && "Notification" in window && Notification.permission === "granted");
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
   }, [remoteStream, phase, mode]);
@@ -279,6 +330,45 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const loadIceServers = async () => {
+    try {
+      const response = await fetch("/api/turn-credentials", { credentials: "include", cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
+    } catch { /* STUN remains as a fallback. */ }
+  };
+
+  const enableCallNotifications = async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { setNotice("यो Browser ले Push Notification समर्थन गर्दैन। Chrome मा एप Install गरेर प्रयास गर्नुहोस्।"); return; }
+    setPushBusy(true);
+    try {
+      if (pushEnabled) {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        if (existing) {
+          const removed = await fetch("/api/push/subscribe", { method:"DELETE", credentials:"include", headers:{"content-type":"application/json"}, body:JSON.stringify({endpoint:existing.endpoint}) });
+          if (!removed.ok) throw new Error("Notification बन्द गर्न सकिएन।");
+          await existing.unsubscribe();
+        }
+        setPushEnabled(false); setNotice("कल Notification बन्द भयो।"); return;
+      }
+      const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (permission !== "granted") throw new Error("कल सूचना पठाउन Notification अनुमति दिनुहोस्।");
+      const registration = await navigator.serviceWorker.ready;
+      const keyResponse = await fetch("/api/push/public-key", { credentials: "include", cache: "no-store" });
+      const keyData = await keyResponse.json().catch(() => ({}));
+      if (!keyResponse.ok || !keyData.publicKey) throw new Error(keyData.error || "Push सेवा सेटअप भएको छैन।");
+      const decode = (value: string) => { const base64=value.replace(/-/g,"+").replace(/_/g,"/"); return Uint8Array.from(atob(base64+"=".repeat((4-base64.length%4)%4)),c=>c.charCodeAt(0)); };
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(keyData.publicKey) });
+      const saved = await fetch("/api/push/subscribe", { method:"POST", credentials:"include", headers:{"content-type":"application/json"}, body:JSON.stringify({subscription:subscription.toJSON()}) });
+      const result = await saved.json().catch(()=>({}));
+      if (!saved.ok) throw new Error(result.error || "Notification दर्ता गर्न सकिएन।");
+      setPushEnabled(true); setNotice("कल Notification सक्रिय भयो।");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Notification सक्रिय गर्न सकिएन।"); }
+    finally { setPushBusy(false); }
+  };
+
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
     try {
@@ -288,11 +378,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const callId = crypto.randomUUID();
       callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: friend.uid, startedAt: 0 };
       setMode(callMode);
+      await loadIceServers();
       const pc = makePeer(callId, callMode, friend.uid);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await pc.setLocalDescription(offer);
       const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
       if (!delivery.recipientOnline) {
+        void signal({ type: "end", callId, toUid: friend.uid, reason: "offline" }).catch(() => {});
+        logCall(callRef.current!, "साथी अफलाइन हुनुहुन्छ");
         cleanup();
         setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
         return;
@@ -301,6 +394,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === callId && callRef.current.role === "caller") {
           void signal({ type: "end", callId, toUid: friend.uid, reason: "no_answer" }).catch(() => {});
+          if (callRef.current) logCall(callRef.current, "उठाइएन");
           cleanup();
           setNotice("मिस्ड कल");
         }
@@ -320,6 +414,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const stream = await getCallMedia(active.mode);
       localRef.current = stream;
       setLocalStream(stream);
+      await loadIceServers();
       const pc = makePeer(active.id, active.mode, active.remoteUid);
       await pc.setRemoteDescription(offer);
       await flushIce();
@@ -343,15 +438,36 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const rejectCall = () => {
     const active = callRef.current;
-    if (active) void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
+    if (active) {
+      void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
+      if (active.role === "caller") logCall(active, "कल अस्वीकार गरियो");
+    }
     cleanup();
   };
 
   const hangUp = () => {
     const active = callRef.current;
-    if (active) void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "hangup" }).catch(() => {});
+    if (active) {
+      void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "hangup" }).catch(() => {});
+      logCall(active, "कल समाप्त भयो");
+    }
     cleanup();
     setNotice("कल समाप्त भयो।");
+  };
+
+
+  const toggleSpeaker = async () => {
+    const element = mode === "video" ? remoteVideoRef.current : remoteAudioRef.current;
+    if (!element) return;
+    const media = element as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+    if (!media.setSinkId) { setNotice("यो Browser ले Speaker routing नियन्त्रण समर्थन गर्दैन। फोनको Media volume प्रयोग गर्नुहोस्।"); return; }
+    try {
+      const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "audiooutput");
+      const target = speakerOn ? outputs.find((device) => device.deviceId === "default") : outputs.find((device) => /speaker|loudspeaker/i.test(device.label)) || outputs.find((device) => device.deviceId !== "default");
+      if (!target && !speakerOn) { setNotice("यो Browser ले छुट्टै Speaker उपकरण देखाएको छैन। फोनको Speaker बटन प्रयोग गर्नुहोस्।"); return; }
+      await media.setSinkId(target?.deviceId || "default");
+      setSpeakerOn(!speakerOn);
+    } catch { setNotice("Speaker output बदल्न सकिएन।"); }
   };
 
   const toggleMute = () => {
@@ -364,19 +480,38 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     localRef.current?.getVideoTracks().forEach((track) => { track.enabled = !next; });
     setCameraOff(next);
   };
+  const switchCamera = async () => {
+    const currentStream = localRef.current;
+    const currentTrack = currentStream?.getVideoTracks()[0];
+    const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
+    if (!currentTrack || !sender || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const nextFacing = currentTrack.getSettings().facingMode === "user" ? "environment" : "user";
+      const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacing } }, audio: false });
+      const replacementTrack = replacementStream.getVideoTracks()[0];
+      if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
+      replacementTrack.enabled = !cameraOff;
+      await sender.replaceTrack(replacementTrack);
+      currentStream.removeTrack(currentTrack);
+      currentTrack.stop();
+      currentStream.addTrack(replacementTrack);
+      setLocalStream(new MediaStream(currentStream.getTracks()));
+    } catch (error) { setNotice(error instanceof Error ? error.message : "क्यामेरा बदल्न सकिएन।"); }
+  };
   const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   // Read the active call mode from the call record so JSX narrowing in the video branch does not hide it.
   const displayMode: Mode = callRef.current?.mode ?? mode;
 
   return (
     <div className="flex shrink-0 items-center gap-1">
+      <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "कल सूचना सक्रिय गर्नुहोस्"} title={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "Background Call Notification"}>{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
         <Phone className="h-4 w-4" />
       </button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
         <Video className="h-4 w-4" />
       </button>
-      {notice && <span role="status" className="sr-only">{notice}</span>}
+      {notice && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
       {phase !== "idle" && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-3">
           <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
@@ -403,7 +538,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 </>
               ) : (
                 <>
+                  <button type="button" onClick={() => void toggleSpeaker()} className={"flex h-12 w-12 items-center justify-center rounded-full text-white " + (speakerOn ? "bg-emerald-700" : "bg-white/10")} aria-label="Speaker" title="Speaker"><Volume2 /></button>
                   <button type="button" onClick={toggleMute} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button>
+                  {mode === "video" && localRef.current?.getVideoTracks().length ? <button type="button" onClick={() => void switchCamera()} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="क्यामेरा बदल्नुहोस्" title="अगाडि/पछाडिको क्यामेरा"><SwitchCamera /></button> : null}
                   {mode === "video" && <button type="button" onClick={toggleCamera} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Camera">{cameraOff ? <CameraOff /> : <Camera />}</button>}
                   <button type="button" onClick={hangUp} className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white" aria-label="End call"><PhoneOff /></button>
                 </>

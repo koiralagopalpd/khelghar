@@ -164,6 +164,28 @@ export const SocialDrawer: React.FC<Props> = ({
   }, [selectedGame, isOpen, activeRoom?.id, activeRoom?.status, activeRoom?.maxPlayers]);
 
   useEffect(() => {
+    if (!isOpen || !currentUser) return;
+    const params = new URLSearchParams(window.location.search);
+    const incomingChat = params.get("incomingCall");
+    if (!incomingChat) return;
+    const parts = incomingChat.split("_");
+    const friendUid = parts.find((uid) => uid && uid !== currentUser.uid);
+    if (!friendUid) return;
+    let live = true;
+    setTab("chat");
+    void getUserProfile(friendUid).then((profile) => {
+      if (live && profile) {
+        setActiveFriend(profile);
+        params.delete("incomingCall");
+        params.delete("callId");
+        const query = params.toString();
+        window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+      }
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [isOpen, currentUser?.uid]);
+
+  useEffect(() => {
     try {
       if (activeFriend) localStorage.setItem('khelghar.social.friend', JSON.stringify(activeFriend));
       else localStorage.removeItem('khelghar.social.friend');
