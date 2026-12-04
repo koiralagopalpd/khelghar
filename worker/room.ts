@@ -17,11 +17,17 @@ export class GameRoomHub {
           recipientOnline=now-lastSeen<=150000;
         }
       }
-      const key="callInbox:"+event.toUid;
-      const queue=await this.state.storage.get<any[]>(key)||[];
-      const fresh=queue.filter(item=>now-Number(item.createdAt||0)<60000);
-      fresh.push(event);
-      await this.state.storage.put(key,fresh.slice(-40));
+      const peers=this.state.getWebSockets();
+      if(peers.length){
+        const packet=JSON.stringify(event);
+        for(const peer of peers){try{peer.send(packet);}catch{}}
+      }else{
+        const key="callInbox:"+event.toUid;
+        const queue=await this.state.storage.get<any[]>(key)||[];
+        const fresh=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+        fresh.push(event);
+        await this.state.storage.put(key,fresh.slice(-40));
+      }
       return Response.json({ok:true,recipientOnline});
     }
     if (url.pathname === "/call/poll" && request.method === "GET") {
@@ -163,6 +169,21 @@ export class GameRoomHub {
       if (request.method === "DELETE") { await this.state.storage.delete("room"); const packet=JSON.stringify({type:"room:state",room:null,serverAt:Date.now()}); for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} } return Response.json({ok:true}); }
       return new Response("Method not allowed",{status:405});
     }
+    if (url.pathname === "/call/ws" && request.headers.get("Upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      const client = pair[0], server = pair[1];
+      this.state.acceptWebSocket(server);
+      const uid = url.searchParams.get("uid") || "";
+      if (!uid) { server.close(1008, "missing uid"); return new Response("Missing uid", {status:400}); }
+      server.serializeAttachment({uid});
+      await this.state.storage.put("callPresence:"+uid, Date.now());
+      const key = "callInbox:"+uid;
+      const queued = await this.state.storage.get<any[]>(key) || [];
+      await this.state.storage.delete(key);
+      server.send(JSON.stringify({type:"call:ready",at:Date.now()}));
+      for (const event of queued) { try { server.send(JSON.stringify(event)); } catch {} }
+      return new Response(null,{status:101,webSocket:client} as any);
+    }
     if (url.pathname !== "/ws" || request.headers.get("Upgrade") !== "websocket") return new Response("Not found", {status:404});
     const pair = new WebSocketPair();
     const client = pair[0], server = pair[1];
@@ -179,6 +200,11 @@ export class GameRoomHub {
     if (event?.type === "room:get") {
       const room = await this.state.storage.get("room");
       try { socket.send(JSON.stringify({type:"room:state",room:room ?? null,serverAt:Date.now()})); } catch {}
+      return;
+    }
+    if (event?.type === "call:heartbeat") {
+      const attachment = socket.deserializeAttachment() as {uid?:string} | null;
+      if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
       return;
     }
     if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
