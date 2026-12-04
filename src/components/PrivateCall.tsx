@@ -52,7 +52,7 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
   return stream;
 }
 
-export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile }> = ({ currentUser, friend }) => {
+export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile; backgroundOnly?: boolean }> = ({ currentUser, friend, backgroundOnly = false }) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [mode, setMode] = useState<Mode>("audio");
@@ -583,7 +583,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const displayMode: Mode = callRef.current?.mode ?? mode;
 
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className={backgroundOnly ? "contents" : "flex shrink-0 items-center gap-1"}>
+      {!backgroundOnly && <>
       <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "कल सूचना सक्रिय गर्नुहोस्"} title={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "Background Call Notification"}>{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
         <Phone className="h-4 w-4" />
@@ -591,6 +592,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
         <Video className="h-4 w-4" />
       </button>
+      </>}
       {notice && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
       {phase !== "idle" && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-3">
