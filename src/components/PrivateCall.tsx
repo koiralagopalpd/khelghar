@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera } from "lucide-react";
+import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Bell, BellRing } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 
@@ -40,6 +40,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [elapsed, setElapsed] = useState(0);
   const [notice, setNotice] = useState("");
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -286,6 +288,26 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     } catch { /* STUN remains as a fallback. */ }
   };
 
+  const enableCallNotifications = async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { setNotice("यो Browser ले Push Notification समर्थन गर्दैन। Chrome मा एप Install गरेर प्रयास गर्नुहोस्।"); return; }
+    setPushBusy(true);
+    try {
+      const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (permission !== "granted") throw new Error("कल सूचना पठाउन Notification अनुमति दिनुहोस्।");
+      const registration = await navigator.serviceWorker.ready;
+      const keyResponse = await fetch("/api/push/public-key", { credentials: "include", cache: "no-store" });
+      const keyData = await keyResponse.json().catch(() => ({}));
+      if (!keyResponse.ok || !keyData.publicKey) throw new Error(keyData.error || "Push सेवा सेटअप भएको छैन।");
+      const decode = (value: string) => { const base64=value.replace(/-/g,"+").replace(/_/g,"/"); return Uint8Array.from(atob(base64+"=".repeat((4-base64.length%4)%4)),c=>c.charCodeAt(0)); };
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(keyData.publicKey) });
+      const saved = await fetch("/api/push/subscribe", { method:"POST", credentials:"include", headers:{"content-type":"application/json"}, body:JSON.stringify({subscription:subscription.toJSON()}) });
+      const result = await saved.json().catch(()=>({}));
+      if (!saved.ok) throw new Error(result.error || "Notification दर्ता गर्न सकिएन।");
+      setPushEnabled(true); setNotice("कल Notification सक्रिय भयो।");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Notification सक्रिय गर्न सकिएन।"); }
+    finally { setPushBusy(false); }
+  };
+
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
     try {
@@ -396,7 +418,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
+      <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label="कल सूचना सक्रिय गर्नुहोस्" title="Background Call Notification">{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
+      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio") className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
         <Phone className="h-4 w-4" />
       </button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
