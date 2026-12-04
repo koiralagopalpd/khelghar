@@ -175,7 +175,7 @@ export class GameRoomHub {
       this.state.acceptWebSocket(server);
       const uid = url.searchParams.get("uid") || "";
       if (!uid) { server.close(1008, "missing uid"); return new Response("Missing uid", {status:400}); }
-      server.serializeAttachment({uid});
+      (server as any).serializeAttachment({uid});
       await this.state.storage.put("callPresence:"+uid, Date.now());
       const key = "callInbox:"+uid;
       const queued = await this.state.storage.get<any[]>(key) || [];
@@ -203,7 +203,7 @@ export class GameRoomHub {
       return;
     }
     if (event?.type === "call:heartbeat") {
-      const attachment = socket.deserializeAttachment() as {uid?:string} | null;
+      const attachment = (socket as any).deserializeAttachment() as {uid?:string} | null;
       if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
       return;
     }
