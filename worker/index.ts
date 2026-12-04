@@ -142,7 +142,14 @@ export default {
       if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
       if((type==="offer"||type==="answer"||type==="restart")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>2000))return json({error:"Invalid ICE candidate"},400);
-      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
+      // Global app presence is stored in users.updated_at by the app-wide heartbeat.
+      // Do not infer Offline from the chat Durable Object: a user may be on any game or screen.
+      let recipientOnline: boolean | undefined;
+      if(type==="offer"){
+        const presence=await env.DB.prepare("SELECT updated_at AS updatedAt FROM users WHERE uid=?").bind(toUid).first<any>();
+        recipientOnline=!!presence?.updatedAt&&Date.now()-Number(presence.updatedAt)<=150000;
+      }
+      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now(),...(recipientOnline===undefined?{}:{recipientOnline})};
       const response=await stub.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
       if(type==="offer"){try{const pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);if(result.recipientOnline===false&&pushDelivered)result.recipientOnline=true;}catch{}}
