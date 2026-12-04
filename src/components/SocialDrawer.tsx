@@ -91,7 +91,6 @@ interface Props {
   onClose: () => void;
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
-  leaderboard: UserProfile[];
   hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
@@ -107,7 +106,6 @@ export const SocialDrawer: React.FC<Props> = ({
   onClose,
   currentUser,
   friendRequests,
-  leaderboard,
   hasUnresolvedRoom = false,
   onRequireLogin,
   onEnterRoom,
@@ -117,7 +115,7 @@ export const SocialDrawer: React.FC<Props> = ({
   activeRoom = null,
   onStartAiGame,
 }) => {
-  const [tab, setTab] = useState<'friends' | 'chat' | 'leaderboard'>(() => {
+  const [tab, setTab] = useState<'friends' | 'chat'>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.tab');
       return saved === 'chat' ? saved : 'friends';
@@ -749,7 +747,7 @@ export const SocialDrawer: React.FC<Props> = ({
         <div className={tab === 'chat'
           ? 'flex-1 min-w-0 min-h-0 w-full overflow-hidden p-2.5 flex flex-col'
           : 'flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto p-3 space-y-4'}>
-          {!currentUser && tab !== 'leaderboard' ? (
+          {!currentUser ? (
             <div className="p-5 rounded-2xl bg-black/30 border border-white/10 text-center space-y-3">
               <p className="text-sm text-[#CBBBA6]">
                 साथी थप्न, फ्रेन्ड रिक्वेस्ट पठाउन र च्याट गर्न पहिले साइन-इन गर्नुहोस्।
@@ -812,9 +810,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       <div className="text-sm font-medium text-[#F5EFE6] truncate">
                         {searchResult.displayName}
                       </div>
-                      <div className="text-xs font-mono text-amber-300">
-                        @{searchResult.username} · {searchResult.totalScore} अंक
-                      </div>
+                      <div className="text-xs font-mono text-amber-300">@{searchResult.username}</div>
                     </div>
                   </div>
                   {searchResult.uid !== currentUser?.uid && (
@@ -968,9 +964,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 {online ? 'अनलाइन' : 'अफलाइन'}
                               </span>
                             </div>
-                            <div className="text-xs font-mono text-[#A89682]">
-                              @{fr.username} · {fr.totalScore} अंक
-                            </div>
+                            <div className="text-xs font-mono text-[#A89682]">@{fr.username}</div>
                           </div>
                         </div>
                         {activeRoom?.status === 'waiting' && online && !activeRoom.playerUids.includes(fr.uid) && (
@@ -1181,8 +1175,7 @@ export const SocialDrawer: React.FC<Props> = ({
                 </>
               )}
             </div>
-          ) : (
-            /* Leaderboard Tab */
+          ) : null /* Leaderboard removed */
             <div className="space-y-2.5">
               {statusMsg && <p className="text-xs text-emerald-300">{statusMsg}</p>}
               {searchError && <p className="text-xs text-rose-300">{searchError}</p>}
