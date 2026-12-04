@@ -1,3 +1,15 @@
+function normalizeAiPlayerName(room: any) {
+  if (!room || !Array.isArray(room.players)) return room;
+  return {
+    ...room,
+    players: room.players.map((player: any) =>
+      String(player?.uid || "").startsWith("khelghar-ai")
+        ? { ...player, username: "g", displayName: "G" }
+        : player
+    ),
+  };
+}
+
 export class GameRoomHub {
   state: DurableObjectState;
   constructor(state: DurableObjectState) { this.state = state; }
@@ -85,7 +97,7 @@ export class GameRoomHub {
       return Response.json({room:next});
     }
     if (url.pathname === "/state") {
-      if (request.method === "GET") return Response.json({room: await this.state.storage.get("room") ?? null});
+      if (request.method === "GET") return Response.json({room: normalizeAiPlayerName(await this.state.storage.get("room") ?? null)});
       if (request.method === "PUT") {
         const room = await request.json() as any;
         if (!room || typeof room !== "object" || typeof room.id !== "string" || !["waiting","playing","finished"].includes(room.status) || !Number.isInteger(room.moveCount) || !Number.isInteger(room.currentTurnSeat) || !room.gameState || typeof room.gameState!=="object" || JSON.stringify(room.gameState).length>100000) return new Response("Invalid room state", {status:400});
@@ -190,7 +202,7 @@ export class GameRoomHub {
     this.state.acceptWebSocket(server);
     const room = await this.state.storage.get("room");
     const musicState = await this.state.storage.get<any>("musicState");
-    server.send(JSON.stringify({type:"connected",room:room ?? null,musicState:musicState ?? null,at:Date.now()}));
+    server.send(JSON.stringify({type:"connected",room:normalizeAiPlayerName(room ?? null),musicState:musicState ?? null,at:Date.now()}));
     return new Response(null,{status:101,webSocket:client} as any);
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
