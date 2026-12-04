@@ -14,6 +14,7 @@ import {
   Send,
   UserPlus,
   Users,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -89,6 +90,7 @@ function buildInitialGameState(gameType: GameType): Record<string, unknown> {
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  onOpenProfile: () => void;
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
   hasUnresolvedRoom?: boolean;
@@ -104,6 +106,7 @@ interface Props {
 export const SocialDrawer: React.FC<Props> = ({
   isOpen,
   onClose,
+  onOpenProfile,
   currentUser,
   friendRequests,
   hasUnresolvedRoom = false,
@@ -654,6 +657,11 @@ export const SocialDrawer: React.FC<Props> = ({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {tab !== 'chat' && (
+              <button type="button" onClick={onOpenProfile} className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200 hover:bg-white/10" aria-label="Profile and settings" title="Profile and settings">
+                <User className="h-5 w-5" />
+              </button>
+            )}
             {tab === 'chat' && activeFriend && currentUser && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
               <PrivateCall currentUser={currentUser} friend={activeFriend} />
             )}
