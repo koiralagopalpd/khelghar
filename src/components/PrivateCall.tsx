@@ -6,46 +6,101 @@ import { sendChatMessage } from "../lib/cloudflareService";
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
 type Signal = { type: "offer" | "answer" | "ice" | "restart" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
-// One app-wide call inbox poller per signed-in tab; each friend call controller
-// subscribes locally, avoiding one 900ms network poll per friend.
+// One authenticated WebSocket carries every incoming call signal for this signed-in tab.
+// Polling is retained only as a low-frequency fallback for browsers/proxies that block WebSockets.
 type CallInboxHandler = (packet: any) => void;
 const callInboxSubscribers = new Map<string, Set<CallInboxHandler>>();
-let callInboxTimer: ReturnType<typeof setInterval> | null = null;
+let callInboxSocket: WebSocket | null = null;
+let callInboxSocketUid: string | null = null;
+let callInboxFallbackTimer: ReturnType<typeof setInterval> | null = null;
+let callInboxReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let callInboxHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxBusy = false;
-let activeCallFriendUid: string | null = null;
+
+function dispatchCallInboxPacket(userUid: string, packet: any) {
+  if (packet?.type !== "call:signal" || packet.toUid !== userUid || !packet.fromUid) return;
+  for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) callback(packet);
+}
+
+async function pollCallInbox(userUid: string) {
+  if (callInboxBusy) return;
+  callInboxBusy = true;
+  try {
+    const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (Array.isArray(data.events)) for (const packet of data.events) dispatchCallInboxPacket(userUid, packet);
+  } catch { /* Retry only while the WebSocket is unavailable. */ }
+  finally { callInboxBusy = false; }
+}
+
+function stopCallInboxTransport() {
+  if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
+  if (callInboxReconnectTimer) clearTimeout(callInboxReconnectTimer);
+  if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+  callInboxFallbackTimer = null;
+  callInboxReconnectTimer = null;
+  callInboxHeartbeatTimer = null;
+  const socket = callInboxSocket;
+  callInboxSocket = null;
+  callInboxSocketUid = null;
+  if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "no call listeners");
+}
+
+function startCallInboxTransport(userUid: string) {
+  if (typeof WebSocket === "undefined") {
+    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 5000);
+    void pollCallInbox(userUid);
+    return;
+  }
+  if (callInboxSocketUid === userUid && callInboxSocket && callInboxSocket.readyState <= WebSocket.OPEN) return;
+  if (callInboxSocket) stopCallInboxTransport();
+  callInboxSocketUid = userUid;
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${scheme}//${window.location.host}/api/call-inbox/ws`);
+  callInboxSocket = socket;
+  socket.onopen = () => {
+    if (callInboxSocket !== socket) return;
+    if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
+    callInboxFallbackTimer = null;
+    const heartbeat = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "call:heartbeat" })); };
+    heartbeat();
+    if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+    callInboxHeartbeatTimer = setInterval(heartbeat, 25000);
+    // Drain any signal queued during the WebSocket handshake.
+    void pollCallInbox(userUid);
+  };
+  socket.onmessage = (event) => {
+    try { dispatchCallInboxPacket(userUid, JSON.parse(String(event.data))); } catch { /* Ignore malformed frames. */ }
+  };
+  socket.onerror = () => { try { socket.close(); } catch {} };
+  socket.onclose = () => {
+    if (callInboxSocket !== socket || callInboxSubscribers.size === 0) return;
+    callInboxSocket = null;
+    callInboxSocketUid = null;
+    if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+    callInboxHeartbeatTimer = null;
+    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 5000);
+    void pollCallInbox(userUid);
+    if (!callInboxReconnectTimer) callInboxReconnectTimer = setTimeout(() => {
+      callInboxReconnectTimer = null;
+      if (callInboxSubscribers.size) startCallInboxTransport(userUid);
+    }, 2500);
+  };
+}
+
 function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInboxHandler) {
   const listeners = callInboxSubscribers.get(friendUid) || new Set<CallInboxHandler>();
   listeners.add(handler);
   callInboxSubscribers.set(friendUid, listeners);
-  const poll = async () => {
-    if (callInboxBusy) return;
-    callInboxBusy = true;
-    try {
-      const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store" });
-      if (!response.ok) return;
-      const data = await response.json();
-      if (Array.isArray(data.events)) for (const packet of data.events) {
-        if (packet?.toUid !== userUid || !packet?.fromUid) continue;
-        for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) callback(packet);
-      }
-    } catch { /* Retry on the next shared poll. */ }
-    finally { callInboxBusy = false; }
-  };
-  if (!callInboxTimer) {
-    void poll();
-    callInboxTimer = setInterval(() => { void poll(); }, 900);
-  }
+  startCallInboxTransport(userUid);
   return () => {
     const current = callInboxSubscribers.get(friendUid);
     current?.delete(handler);
     if (current?.size === 0) callInboxSubscribers.delete(friendUid);
-    if (callInboxSubscribers.size === 0 && callInboxTimer) {
-      clearInterval(callInboxTimer);
-      callInboxTimer = null;
-    }
+    if (callInboxSubscribers.size === 0) stopCallInboxTransport();
   };
 }
-
 
 function mediaErrorMessage(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
