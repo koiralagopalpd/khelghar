@@ -2296,6 +2296,7 @@ function GameShell() {
       <SocialDrawer
         isOpen={showSocialDrawer}
         onClose={() => setShowSocialDrawer(false)}
+        onOpenProfile={() => setShowAuthModal(true)}
         currentUser={profile}
         friendRequests={friendRequests}
         hasUnresolvedRoom={hasUnresolvedRoom}
