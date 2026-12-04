@@ -127,8 +127,9 @@ function GameShell() {
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSocialDrawer, setShowSocialDrawer] = useState(() => {
-    try { if (new URLSearchParams(window.location.search).has("incomingCall")) return true; } catch {}
-    try { return localStorage.getItem('khelghar.social.open') === '1'; } catch { return false; }
+    // G CHAUTARI opens directly into Messenger. A restored active game remains in the foreground.
+    if (savedInitialSession?.activeGame) return false;
+    return true;
   });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
   const [gameChoice, setGameChoice] = useState<GameType | null>(null);
