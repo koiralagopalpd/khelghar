@@ -1560,6 +1560,7 @@ function GameShell() {
     }
     setShowExitChoiceModal(false);
     setActiveGame(null);
+    setShowSocialDrawer(true);
     if (activeRoom?.status === 'finished' || activeRoom?.status === 'waiting') {
       setActiveRoom(null);
     }
