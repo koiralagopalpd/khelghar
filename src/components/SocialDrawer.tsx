@@ -622,9 +622,9 @@ export const SocialDrawer: React.FC<Props> = ({
   return (
     <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-black/60 flex justify-end">
       {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
-      <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#19130F] border-l border-amber-500/25 flex flex-col shadow-2xl">
+      <div className="w-full min-w-0 max-w-md h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#17141D] border-l border-white/[0.08] flex flex-col shadow-2xl shadow-black/40">
         {/* Drawer Header */}
-        <div className="relative w-full min-w-0 shrink-0 px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-[#1D1924]/95 backdrop-blur-xl flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
             {tab === 'chat' && (
               <button
@@ -713,14 +713,14 @@ export const SocialDrawer: React.FC<Props> = ({
 
         {/* Main navigation is shown only outside a private chat. */}
         {tab !== 'chat' && (
-        <div className="px-4 pt-3 pb-2 border-b border-white/10 flex items-center gap-1.5">
+        <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-[#1D1924]/60 flex items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('friends')}
             aria-label="साथीहरू"
             title="साथीहरू"
             className={`flex-1 py-2 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              tab === 'friends' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+              tab === 'friends' ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-950/30' : 'bg-white/[0.05] text-[#CBBBA6] hover:bg-white/10'
             }`}
           >
             <Users className="w-5 h-5" />
@@ -736,7 +736,7 @@ export const SocialDrawer: React.FC<Props> = ({
             onClick={onOpenMultiplayer}
             aria-label="Group Chat Room"
             title="Group Chat Room"
-            className="flex-1 min-w-0 py-2 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-600/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-600/30"
+            className="flex-1 min-w-0 py-2.5 px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-500/10 text-emerald-200 border border-emerald-400/20 hover:bg-emerald-500/20 transition-colors"
           >
             <Gamepad2 className="w-5 h-5 shrink-0" />
           </button>
@@ -775,7 +775,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="username लेख्नुहोस्..."
-                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                      className="w-full pl-9 pr-3 py-3 rounded-2xl bg-[#211D28] border border-white/[0.08] text-sm text-[#F5EFE6] placeholder:text-[#817987] focus:outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-500/10 transition"
                     />
                   </div>
                   <button
@@ -934,7 +934,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             setTab('chat');
                           }
                         }}
-                        className="w-full text-left p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3 cursor-pointer hover:bg-white/10 active:bg-white/15 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500/60"
+                        className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-[#211D28] to-[#1B1821] border border-white/[0.07] flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400/25 hover:bg-white/10 active:bg-white/15 transition-all focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="relative shrink-0">
