@@ -1657,12 +1657,12 @@ function GameShell() {
 
   return (
     <div
-      className={`w-full bg-[#120E0B] text-[#F5EFE6] flex flex-col ${
+      className={`w-full bg-[#100E13] text-[#F5EFE6] flex flex-col ${
         activeGame ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
       }`}
     >
       {/* Compact Game HUD Header */}
-      <header className="sticky top-0 h-16 min-h-16 px-3 sm:px-6 border-b border-amber-500/15 bg-[#17120E]/95 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 z-50 shadow-lg">
+      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#18151D]/95 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
         <button
           type="button"
           onClick={handleExitGame}
@@ -1800,24 +1800,24 @@ function GameShell() {
       ) : (
         <main className="flex-1 overflow-y-auto">
           {/* Atmospheric Hero Title Stage */}
-          <section className="relative w-full min-h-[340px] lg:min-h-[390px] flex items-center overflow-hidden border-b border-amber-500/15">
+          <section className="relative w-full min-h-[390px] sm:min-h-[430px] lg:min-h-[470px] flex items-center overflow-hidden border-b border-white/[0.07] bg-[#100E13]">
             <img
               src="/src/assets/images/hero_chautari_lounge_1795956146967.jpg"
               alt="नेपाली चौतारी खेल बैठक"
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover object-center"
             />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#120E0B] via-[#120E0B]/85 to-[#120E0B]/30" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#100E13] via-[#100E13]/85 to-[#100E13]/35" />
 
-            <div className="relative z-10 max-w-6xl mx-auto w-full px-5 sm:px-8 py-10">
-              <div className="max-w-xl space-y-4">
+            <div className="relative z-10 max-w-6xl mx-auto w-full px-5 sm:px-8 py-12">
+              <div className="max-w-xl space-y-5">
                 <div className="flex items-center gap-3 text-amber-300/90 text-xs font-medium tracking-wide">
                   <span>नेपाली मल्टिप्लेयर खेल चौतारी</span>
                   <span aria-hidden="true">·</span>
                   <span>६ मौलिक खेल</span>
                 </div>
 
-                <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#FAF5EB] leading-tight text-balance">
+                <h1 className="font-display text-[2rem] sm:text-5xl font-extrabold tracking-tight text-[#FAF5EB] leading-[1.15] text-balance drop-shadow-lg">
                   साथीभाइसँग खेल्ने मौलिक नेपाली खेल घर
                 </h1>
 
@@ -1845,7 +1845,7 @@ function GameShell() {
           </section>
 
           {/* 5-Game Gallery */}
-          <section className="max-w-6xl mx-auto px-5 sm:px-8 py-8 space-y-6">
+          <section className="max-w-6xl mx-auto px-4 sm:px-8 py-8 sm:py-10 space-y-7">
             {/* Ongoing / Paused / Waiting Games Strip (must resolve before starting a new game) */}
             {profile && unresolvedOnlineRooms.length > 0 && (
               <div className="bg-[#1E1610] border border-amber-500/45 rounded-2xl p-4 space-y-3">
@@ -1926,7 +1926,7 @@ function GameShell() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
               {GAMES_CATALOG.map((game) => (
                 <article
                   key={game.id}
@@ -1934,9 +1934,9 @@ function GameShell() {
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setGameChoice(game.id); } }}
-                  className="min-w-0 cursor-pointer bg-[#1C1510] border border-amber-500/20 rounded-xl sm:rounded-2xl overflow-hidden flex flex-col shadow-lg hover:border-amber-400/45 transition-colors"
+                  className="min-w-0 cursor-pointer bg-gradient-to-b from-[#211D27] to-[#19161F] border border-white/[0.08] rounded-2xl sm:rounded-[24px] overflow-hidden flex flex-col shadow-[0_12px_30px_rgba(0,0,0,0.22)] hover:border-amber-400/45 hover:-translate-y-0.5 active:scale-[0.99] transition-all duration-200"
                 >
-                  <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full bg-[#261C15] overflow-hidden">
+                  <div className="relative aspect-[16/11] sm:aspect-[16/10] w-full bg-[#17131E] overflow-hidden">
                     <img
                       src={game.image}
                       alt={game.titleNe}
@@ -1946,7 +1946,7 @@ function GameShell() {
                     <div className="absolute inset-0 bg-gradient-to-t from-[#1C1510] via-transparent to-transparent" />
                   </div>
 
-                  <div className="p-2 sm:p-5 flex-1 flex flex-col justify-between gap-2 sm:gap-4">
+                  <div className="p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4">
                     <div className="space-y-1 sm:space-y-1.5">
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 text-[9px] sm:text-xs text-[#A89682]">
                         <span>{game.titleEn}</span>
