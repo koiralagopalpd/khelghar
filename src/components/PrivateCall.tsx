@@ -343,6 +343,16 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { setNotice("यो Browser ले Push Notification समर्थन गर्दैन। Chrome मा एप Install गरेर प्रयास गर्नुहोस्।"); return; }
     setPushBusy(true);
     try {
+      if (pushEnabled) {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        if (existing) {
+          const removed = await fetch("/api/push/subscribe", { method:"DELETE", credentials:"include", headers:{"content-type":"application/json"}, body:JSON.stringify({endpoint:existing.endpoint}) });
+          if (!removed.ok) throw new Error("Notification बन्द गर्न सकिएन।");
+          await existing.unsubscribe();
+        }
+        setPushEnabled(false); setNotice("कल Notification बन्द भयो।"); return;
+      }
       const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
       if (permission !== "granted") throw new Error("कल सूचना पठाउन Notification अनुमति दिनुहोस्।");
       const registration = await navigator.serviceWorker.ready;
@@ -494,7 +504,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label="कल सूचना सक्रिय गर्नुहोस्" title="Background Call Notification">{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
+      <button type="button" disabled={pushBusy} onClick={() => void enableCallNotifications()} className={"flex h-9 w-9 items-center justify-center rounded-full text-white " + (pushEnabled ? "bg-emerald-700" : "bg-white/10")} aria-label={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "कल सूचना सक्रिय गर्नुहोस्"} title={pushEnabled ? "कल सूचना बन्द गर्नुहोस्" : "Background Call Notification"}>{pushEnabled ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
       <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
         <Phone className="h-4 w-4" />
       </button>
