@@ -9,7 +9,6 @@ import {
   PauseCircle,
   Play,
   Trash2,
-  Trophy,
   User,
   Volume2,
   VolumeX,
@@ -32,7 +31,6 @@ import {
   startGameRoom,
   subscribeChatMessages,
   subscribeFriendRequests,
-  subscribeLeaderboard,
   subscribeMyActiveRooms,
   subscribeMyChats,
   subscribePublicWaitingRooms,
@@ -111,7 +109,6 @@ function GameShell() {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
-  const [leaderboard, setLeaderboard] = useState<UserProfile[]>([]);
   const [publicRooms, setPublicRooms] = useState<GameRoom[]>([]);
   const [myActiveRooms, setMyActiveRooms] = useState<GameRoom[]>([]);
 
@@ -427,7 +424,6 @@ function GameShell() {
       }
     });
     const unsubFriends = subscribeFriendRequests(authUser.uid, setFriendRequests);
-    const unsubBoard = subscribeLeaderboard(setLeaderboard);
     const unsubRooms = subscribePublicWaitingRooms(setPublicRooms);
 
     // Restore saved online room ONLY on page refresh if it is still actively playing
@@ -460,7 +456,6 @@ function GameShell() {
     return () => {
       unsubProfile();
       unsubFriends();
-      unsubBoard();
       unsubRooms();
       unsubMyActive();
     };
@@ -1715,7 +1710,7 @@ function GameShell() {
           >
             <User className="w-4 h-4" />
             <span>
-              {profile ? `${profile.displayName} · ${profile.totalScore}` : 'साइन-इन'}
+              {profile ? profile.displayName : 'साइन-इन'}
             </span>
           </button>
         </div>
@@ -1930,15 +1925,6 @@ function GameShell() {
                   नेपाली लुडो, बाघचाल, क्याराम बोर्ड, तायलचाल र यात्रा
                 </p>
               </div>
-              {profile && (
-                <div className="flex items-center gap-4 text-xs text-[#CBBBA6] font-mono-tabular">
-                  <span>तपाईंको स्कोर: {profile.totalScore}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>जीत: {profile.wins}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>खेल: {profile.gamesPlayed}</span>
-                </div>
-              )}
             </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
