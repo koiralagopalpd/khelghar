@@ -202,7 +202,7 @@ function GameShell() {
         window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
         return;
       }
-      setShowSocialDrawer(false);
+      window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
     };
     window.addEventListener('popstate', handleBack);
     return () => {
