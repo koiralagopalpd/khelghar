@@ -445,6 +445,32 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     return () => clearInterval(timer);
   }, [phase]);
 
+  // Keep the display awake during an active call where the browser supports Screen Wake Lock.
+  // Android may release the lock when the tab is backgrounded; reacquire it when the call tab becomes visible again.
+  useEffect(() => {
+    if (phase === "idle") return;
+    const wakeLockApi = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock;
+    if (!wakeLockApi) return;
+    let live = true;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    const acquire = async () => {
+      if (!live || document.visibilityState !== "visible" || sentinel) return;
+      try { sentinel = await wakeLockApi.request("screen"); }
+      catch { /* Wake Lock is optional; the call continues without it. */ }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void acquire();
+      else if (sentinel) { const current = sentinel; sentinel = null; void current.release().catch(() => {}); }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void acquire();
+    return () => {
+      live = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (sentinel) { const current = sentinel; sentinel = null; void current.release().catch(() => {}); }
+    };
+  }, [phase]);
+
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4500);
