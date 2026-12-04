@@ -48,6 +48,7 @@ import {
 } from './lib/sessionStorage';
 import { soundFX } from './lib/sound';
 import {
+  ChatThread,
   FriendRequest,
   GAMES_CATALOG,
   GameRoom,
@@ -109,6 +110,7 @@ function GameShell() {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [publicRooms, setPublicRooms] = useState<GameRoom[]>([]);
   const [myActiveRooms, setMyActiveRooms] = useState<GameRoom[]>([]);
 
@@ -402,6 +404,7 @@ function GameShell() {
       if (!user) {
         setProfile(null);
         setFriendRequests([]);
+        setChatThreads([]);
         setPublicRooms([]);
         setMyActiveRooms([]);
         setActiveRoom(null);
@@ -480,6 +483,7 @@ function GameShell() {
     if (!authReady || !authUser?.emailVerified) return;
     const myUid = authUser.uid;
     const unsub = subscribeMyChats(myUid, async (threads) => {
+      setChatThreads(threads);
       const serverNow = getServerNowMs();
       const isInitialSnapshot = !threadsInitializedRef.current;
       threadsInitializedRef.current = true;
@@ -2299,6 +2303,7 @@ function GameShell() {
         onOpenProfile={() => setShowAuthModal(true)}
         currentUser={profile}
         friendRequests={friendRequests}
+        chatThreads={chatThreads}
         hasUnresolvedRoom={hasUnresolvedRoom}
         onRequireLogin={() => {
           setShowSocialDrawer(false);
