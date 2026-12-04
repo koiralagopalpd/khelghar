@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   ChatMessage,
+  ChatThread,
   FriendRequest,
   GAMES_CATALOG,
   GameRoom,
@@ -42,6 +43,7 @@ import {
   sendFriendRequest,
   subscribeChatMessages,
   updateGameRoom,
+  toMillis,
 } from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
@@ -93,6 +95,7 @@ interface Props {
   onOpenProfile: () => void;
   currentUser: UserProfile | null;
   friendRequests: FriendRequest[];
+  chatThreads: ChatThread[];
   hasUnresolvedRoom?: boolean;
   onRequireLogin: () => void;
   onEnterRoom: (room: GameRoom) => void;
@@ -109,6 +112,7 @@ export const SocialDrawer: React.FC<Props> = ({
   onOpenProfile,
   currentUser,
   friendRequests,
+  chatThreads,
   hasUnresolvedRoom = false,
   onRequireLogin,
   onEnterRoom,
@@ -200,6 +204,16 @@ export const SocialDrawer: React.FC<Props> = ({
       ),
     [friendRequests, currentUser]
   );
+
+  const orderedFriends = useMemo(() => {
+    if (!currentUser) return friends;
+    const latestByChat = new Map(chatThreads.map((thread) => [thread.id, toMillis(thread.lastMessageAt)]));
+    return [...friends].sort((a, b) => {
+      const aId = [currentUser.uid, a.uid].sort().join('_');
+      const bId = [currentUser.uid, b.uid].sort().join('_');
+      return (latestByChat.get(bId) || 0) - (latestByChat.get(aId) || 0);
+    });
+  }, [friends, chatThreads, currentUser?.uid]);
 
   const outgoingRequests = useMemo(
     () =>
@@ -909,15 +923,20 @@ export const SocialDrawer: React.FC<Props> = ({
               {/* Accepted Friends List */}
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold text-[#CBBBA6]">
-                  मेरा साथीहरू ({friends.length + 1})
+                  Chats ({friends.length + 1})
                 </h3>
                 {friends.length === 0 ? (
                   <p className="text-xs text-[#8C7A68] py-3">
                     माथि username खोजेर वा लिडरबोर्डबाट साथी थप्नुहोस्।
                   </p>
                 ) : (
-                  friends.map((fr) => {
+                  orderedFriends.map((fr) => {
                     const online = isUserOnline(fr, nowTick);
+                    const chatId = [currentUser?.uid || '', fr.uid].sort().join('_');
+                    const latestThread = chatThreads.find((thread) => thread.id === chatId);
+                    const preview = latestThread?.lastMessage
+                      ? (latestThread.lastSenderUid === currentUser?.uid ? 'You: ' : '') + latestThread.lastMessage
+                      : '@' + fr.username;
                     return (
                       <div
                         key={fr.uid}
@@ -966,7 +985,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 {online ? 'अनलाइन' : 'अफलाइन'}
                               </span>
                             </div>
-                            <div className="text-xs font-mono text-[#A89682]">@{fr.username}</div>
+                            <div className="text-xs text-[#9BA9B8] truncate">{preview}</div>
                           </div>
                         </div>
                         {activeRoom?.status === 'waiting' && online && !activeRoom.playerUids.includes(fr.uid) && (
