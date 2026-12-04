@@ -121,6 +121,10 @@ export default {
       }
       return json({error:"Private Chat route not found"},404);
     }
+    if(path==="/api/call-inbox/ws"&&req.method==="GET"&&req.headers.get("Upgrade")==="websocket"){
+      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
+      return inbox.fetch("https://room.internal/call/ws?uid="+encodeURIComponent(user.uid),{headers:{Upgrade:"websocket"}});
+    }
     if(path==="/api/call-inbox/poll"&&req.method==="GET"){
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
       const response=await inbox.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid));
