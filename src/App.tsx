@@ -393,7 +393,6 @@ function GameShell() {
       if (!user) {
         setProfile(null);
         setFriendRequests([]);
-        setLeaderboard([]);
         setPublicRooms([]);
         setMyActiveRooms([]);
         setActiveRoom(null);
