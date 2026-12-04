@@ -16,6 +16,8 @@ let callInboxFallbackTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let callInboxHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxBusy = false;
+// One active peer-to-peer call per signed-in tab, shared by every hidden friend listener.
+let activeCallFriendUid: string | null = null;
 
 function dispatchCallInboxPacket(userUid: string, packet: any) {
   if (packet?.type !== "call:signal" || packet.toUid !== userUid || !packet.fromUid) return;
