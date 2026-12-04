@@ -23,9 +23,33 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
     throw new Error("यो मोबाइल Browser ले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन। Browser अपडेट गर्नुहोस् वा Chrome प्रयोग गर्नुहोस्।");
   }
-  // Keep constraints basic for compatibility with Xiaomi/Android built-in browsers.
-  // Calling getUserMedia directly from the user's call/accept tap triggers the native permission prompt.
-  return navigator.mediaDevices.getUserMedia({ audio: true, video: mode === "video" });
+  // Capture microphone only. The SoundCloud iframe/player audio is deliberately NOT added
+  // to the outgoing WebRTC stream; browser AEC/NS/AGC reduce speaker music leaking acoustically
+  // back into the microphone. Keep these as ideal/advanced processing hints for Android support.
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: { ideal: true },
+      noiseSuppression: { ideal: true },
+      autoGainControl: { ideal: true },
+      channelCount: { ideal: 1 },
+    },
+    video: mode === "video"
+      ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 24, max: 30 } }
+      : false,
+  });
+  const mic = stream.getAudioTracks()[0];
+  if (mic) {
+    mic.contentHint = "speech";
+    try {
+      await mic.applyConstraints({
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      });
+    } catch { /* Some mobile browsers expose processing but reject applyConstraints; capture hints remain. */ }
+  }
+  return stream;
 }
 
 export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile }> = ({ currentUser, friend }) => {
@@ -209,6 +233,18 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       } else if (pc.connectionState === "closed") cleanup();
     };
     if (localRef.current) localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
+    // Keep audio as the priority stream. Video is the first thing reduced when bandwidth is poor.
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== "video") continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings?.length) params.encodings = [{}];
+        params.degradationPreference = "maintain-framerate";
+        params.encodings[0].maxBitrate = 1_200_000;
+        params.encodings[0].maxFramerate = 24;
+        void sender.setParameters(params).catch(() => {});
+      } catch { /* Browser may not support sender encoding controls. */ }
+    }
     return pc;
   };
 
@@ -314,6 +350,50 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
   }, [localStream, phase]);
+
+  // Adapt outgoing video to real network conditions without sacrificing the audio track.
+  // Audio is never disabled by this controller; only video bitrate/resolution is reduced.
+  useEffect(() => {
+    if (phase !== "connected") return;
+    const pc = peerRef.current;
+    if (!pc) return;
+    let stopped = false;
+    let busy = false;
+    let lastLevel = "";
+    const timer = setInterval(async () => {
+      if (stopped || busy || peerRef.current !== pc) return;
+      busy = true;
+      try {
+        const stats = await pc.getStats();
+        let rtt = 0;
+        let loss = 0;
+        stats.forEach((item: any) => {
+          if (item.type === "candidate-pair" && item.state === "succeeded" && item.nominated) rtt = Math.max(rtt, Number(item.currentRoundTripTime) || 0);
+          if (item.type === "remote-inbound-rtp" && item.kind === "video") loss = Math.max(loss, Number(item.fractionLost) || 0);
+        });
+        const poor = rtt > 0.45 || loss > 0.08;
+        const moderate = rtt > 0.25 || loss > 0.03;
+        const level = poor ? "poor" : moderate ? "moderate" : "good";
+        if (level !== lastLevel) {
+          lastLevel = level;
+          for (const sender of pc.getSenders()) {
+            if (sender.track?.kind !== "video") continue;
+            try {
+              const params = sender.getParameters();
+              if (!params.encodings?.length) params.encodings = [{}];
+              params.degradationPreference = "maintain-framerate";
+              params.encodings[0].maxBitrate = poor ? 180_000 : moderate ? 450_000 : 1_200_000;
+              params.encodings[0].maxFramerate = poor ? 12 : moderate ? 18 : 24;
+              params.encodings[0].scaleResolutionDownBy = poor ? 3 : moderate ? 2 : 1;
+              void sender.setParameters(params).catch(() => {});
+            } catch {}
+          }
+        }
+      } catch {}
+      finally { busy = false; }
+    }, 3000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [phase]);
 
   useEffect(() => {
     if (phase !== "connected") return;
