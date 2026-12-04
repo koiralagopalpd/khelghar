@@ -367,11 +367,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         const stats = await pc.getStats();
         let rtt = 0;
         let loss = 0;
-        let received = 0;
         stats.forEach((item: any) => {
           if (item.type === "candidate-pair" && item.state === "succeeded" && item.nominated) rtt = Math.max(rtt, Number(item.currentRoundTripTime) || 0);
           if (item.type === "remote-inbound-rtp" && item.kind === "video") loss = Math.max(loss, Number(item.fractionLost) || 0);
-          if (item.type === "inbound-rtp" && item.kind === "audio") received += Number(item.packetsReceived) || 0;
         });
         const poor = rtt > 0.45 || loss > 0.08;
         const moderate = rtt > 0.25 || loss > 0.03;
