@@ -161,11 +161,19 @@ function GameShell() {
   const bubbleTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const outgoingHandledRef = useRef<string | null>(null);
   const reopenHandledRef = useRef<string | null>(null);
+  const previousActiveGameRef = useRef<GameType | null>(activeGame);
   const autoPausedExitKeyRef = useRef<string | null>(null);
   const autoExpiredReopenKeyRef = useRef<string | null>(null);
   const lastRoomControlPhaseRef = useRef<string | null>(null);
   const exitLocalDeadlinesRef = useRef<Record<string, number>>({});
   const reopenLocalDeadlinesRef = useRef<Record<string, number>>({});
+
+  // Whenever a game ends, returns to paused state, or is dismissed, land back on Messenger.
+  useEffect(() => {
+    const previous = previousActiveGameRef.current;
+    previousActiveGameRef.current = activeGame;
+    if (previous && !activeGame && profile) setShowSocialDrawer(true);
+  }, [activeGame, profile?.uid]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'success' = 'info') => {
     setToastBanner({ text, tone });
