@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Bell, BellRing } from "lucide-react";
+import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Bell, BellRing, Volume2 } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 
@@ -42,6 +42,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -193,12 +194,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
         clearTimer();
-        if (callRef.current) callRef.current.startedAt = Date.now();
+        if (callRef.current && !callRef.current.startedAt) callRef.current.startedAt = Date.now();
         setPhase("connected");
-      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        if (pc.connectionState === "failed") setNotice("नेटवर्कले कल जोड्न सकेन। फेरि प्रयास गर्नुहोस्।");
-        cleanup();
-      }
+      } else if (pc.connectionState === "failed") {
+        setNotice("नेटवर्क कमजोर भयो। पुनः जडान प्रयास हुँदैछ…");
+      } else if (pc.connectionState === "closed") cleanup();
     };
     if (localRef.current) localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
     return pc;
@@ -264,6 +264,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       else iceQueueRef.current.push(candidate);
     } else if (incoming.type === "end" || incoming.type === "reject") {
       const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
+      if (active.role === "caller") logCall(active, message);
       cleanup();
       setNotice(message);
     }
@@ -292,7 +293,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (!("serviceWorker" in navigator)) return;
     let live = true;
     void navigator.serviceWorker.ready.then((registration) => registration.pushManager.getSubscription()).then((subscription) => {
-      if (live) setPushEnabled(!!subscription && Notification.permission === "granted");
+      if (live) setPushEnabled(!!subscription && "Notification" in window && Notification.permission === "granted");
     }).catch(() => {});
     return () => { live = false; };
   }, []);
@@ -365,6 +366,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       await pc.setLocalDescription(offer);
       const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
       if (!delivery.recipientOnline) {
+        logCall(callRef.current!, "साथी अफलाइन हुनुहुन्छ");
         cleanup();
         setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
         return;
@@ -373,6 +375,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === callId && callRef.current.role === "caller") {
           void signal({ type: "end", callId, toUid: friend.uid, reason: "no_answer" }).catch(() => {});
+          if (callRef.current) logCall(callRef.current, "उठाइएन");
           cleanup();
           setNotice("मिस्ड कल");
         }
@@ -416,18 +419,38 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const rejectCall = () => {
     const active = callRef.current;
-    if (active) void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
+    if (active) {
+      void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
+      if (active.role === "caller") logCall(active, "कल अस्वीकार गरियो");
+    }
     cleanup();
   };
 
   const hangUp = () => {
     const active = callRef.current;
-    if (active) void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "hangup" }).catch(() => {});
+    if (active) {
+      void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "hangup" }).catch(() => {});
+      logCall(active, "कल समाप्त भयो");
+    }
     cleanup();
     setNotice("कल समाप्त भयो।");
   };
 
-  const toggleMute = () => {
+
+  const toggleSpeaker = async () => {
+    const element = remoteAudioRef.current;
+    if (!element) return;
+    const media = element as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+    if (!media.setSinkId) { setNotice("यो Browser ले Speaker routing नियन्त्रण समर्थन गर्दैन। फोनको Media volume प्रयोग गर्नुहोस्।"); return; }
+    try {
+      const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "audiooutput");
+      const target = speakerOn ? outputs.find((device) => device.deviceId === "default") : outputs.find((device) => /speaker|loudspeaker/i.test(device.label));
+      if (!target && !speakerOn) { setNotice("यो Browser ले छुट्टै Speaker उपकरण देखाएको छैन। फोनको Speaker बटन प्रयोग गर्नुहोस्।"); return; }
+      await media.setSinkId(target?.deviceId || "default");
+      setSpeakerOn(!speakerOn);
+    } catch { setNotice("Speaker output बदल्न सकिएन।"); }
+  };
+\n  const toggleMute = () => {
     const next = !muted;
     localRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
@@ -443,10 +466,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
     if (!currentTrack || !sender || !navigator.mediaDevices?.getUserMedia) return;
     try {
-      const nextFacing = currentTrack.getSettings().facingMode === "environment" ? "user" : "environment";
+      const nextFacing = currentTrack.getSettings().facingMode === "user" ? "environment" : "user";
       const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacing } }, audio: false });
       const replacementTrack = replacementStream.getVideoTracks()[0];
       if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
+      replacementTrack.enabled = !cameraOff;
       await sender.replaceTrack(replacementTrack);
       currentStream.removeTrack(currentTrack);
       currentTrack.stop();
@@ -494,6 +518,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 </>
               ) : (
                 <>
+                  <button type="button" onClick={() => void toggleSpeaker()} className={"flex h-12 w-12 items-center justify-center rounded-full text-white " + (speakerOn ? "bg-emerald-700" : "bg-white/10")} aria-label="Speaker" title="Speaker"><Volume2 /></button>
                   <button type="button" onClick={toggleMute} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button>
                   {mode === "video" && localRef.current?.getVideoTracks().length ? <button type="button" onClick={() => void switchCamera()} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="क्यामेरा बदल्नुहोस्" title="अगाडि/पछाडिको क्यामेरा"><SwitchCamera /></button> : null}
                   {mode === "video" && <button type="button" onClick={toggleCamera} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Camera">{cameraOff ? <CameraOff /> : <Camera />}</button>}
