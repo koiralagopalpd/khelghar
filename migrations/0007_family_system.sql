@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS family_members (
   UNIQUE(family_id,uid)
 );
 CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status);
+CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS family_child_usage (
   member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE,
