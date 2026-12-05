@@ -90,7 +90,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
      const r=await childApi('child_unlock',{familyId:selected.familyId,memberId:selected.id,pin});
      sessionStorage.setItem('gchautari.childSession',r.childToken);setToken(r.childToken);
      const data=await childApi('child_profile_get',{childToken:r.childToken});applySession(data);
-   }catch(e){setError(e instanceof Error?e.message:'PIN मिलेन।');}
+   }catch(e){sessionStorage.removeItem('gchautari.childSession');setToken('');setChild(null);setProfile(null);setError(e instanceof Error?e.message:'PIN मिलेन।');}
    finally{setBusy(false);}
  };
  const save=async()=>{
