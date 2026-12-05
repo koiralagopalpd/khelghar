@@ -36,3 +36,23 @@ CREATE TABLE IF NOT EXISTS family_child_usage (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(member_id,usage_date)
 );
+
+CREATE TABLE IF NOT EXISTS family_child_sessions (
+  token_hash TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE,
+  family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  last_tick_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS family_child_profiles (
+  member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE,
+  preferred_name TEXT NOT NULL DEFAULT '',
+  about TEXT NOT NULL DEFAULT '',
+  language TEXT NOT NULL DEFAULT 'नेपाली',
+  interests TEXT NOT NULL DEFAULT '[]',
+  behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी',
+  memory_consent INTEGER NOT NULL DEFAULT 0,
+  onboarding_complete INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
