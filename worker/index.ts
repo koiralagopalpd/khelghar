@@ -69,22 +69,27 @@ export default {
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
-      await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+      try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}
       if(req.method==="GET"){
-        const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
+        const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
         return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:null});
       }
       const b=await req.json() as any;
       const preferredName=String(b.preferredName||"").trim().slice(0,60);
       const about=String(b.about||"").trim().slice(0,500);
-      const ageRange=String(b.ageRange||"").slice(0,24);
+      const ageRange=String(b.ageRange||"").trim().slice(0,24);
+      const ageNumber=Number(ageRange);
+      const legacyAgeBands=["Under 13","13–15","13-15","16–17","16-17","under 18","18–24","18-24","25–34","25-34","35–44","35-44","45–54","45-54","55+"];
+      const validAge=(/^\\d{1,3}$/.test(ageRange)&&Number.isInteger(ageNumber)&&ageNumber>=5&&ageNumber<=120)||legacyAgeBands.includes(ageRange);
+      const schoolGrade=String(b.schoolGrade||"").trim().slice(0,24);
       const language=String(b.language||"").slice(0,32);
       const interests=Array.isArray(b.interests)?b.interests.map((x:any)=>String(x).trim().slice(0,40)).filter(Boolean).slice(0,12):[];
       const behaviorStyle=String(b.behaviorStyle||"").slice(0,80);
       const memoryConsent=b.memoryConsent===true?1:0;
       const onboardingComplete=b.onboardingComplete===true?1:0;
-      if(onboardingComplete&&(!preferredName||!language||!memoryConsent))return json({error:"नाम, भाषा र मेमोरी सहमति आवश्यक छ।"},400);
-      await env.DB.prepare("INSERT INTO g_ai_profiles(uid,preferred_name,about,age_range,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET preferred_name=excluded.preferred_name,about=excluded.about,age_range=excluded.age_range,language=excluded.language,interests=excluded.interests,behavior_style=excluded.behavior_style,memory_consent=excluded.memory_consent,onboarding_complete=excluded.onboarding_complete,updated_at=excluded.updated_at").bind(user.uid,preferredName,about,ageRange,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,Date.now(),Date.now()).run();
+      if(onboardingComplete&&(!preferredName||!validAge||!language))return json({error:"नाम, उमेर र भाषा आवश्यक छन्।"},400);
+      await env.DB.prepare("INSERT INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET preferred_name=excluded.preferred_name,about=excluded.about,age_range=excluded.age_range,school_grade=excluded.school_grade,language=excluded.language,interests=excluded.interests,behavior_style=excluded.behavior_style,memory_consent=excluded.memory_consent,onboarding_complete=excluded.onboarding_complete,updated_at=excluded.updated_at").bind(user.uid,preferredName,about,ageRange,schoolGrade,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,Date.now(),Date.now()).run();
       return json({ok:true});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
