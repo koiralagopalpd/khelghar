@@ -244,8 +244,7 @@ export default {
         const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
       }
       if(req.method==="GET"){
-        // Chat-room content is private: membership or a direct pending invitation is required.
-        // Public/waiting status must never grant access to conversation or room state.
+        // Room state is private: only accepted members can read it. Invitations grant join permission, not pre-acceptance room access.
         const canAccess=(room:any)=>!!room&&Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid);
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){
