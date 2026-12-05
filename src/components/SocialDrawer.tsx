@@ -1266,6 +1266,7 @@ export const SocialDrawer: React.FC<Props> = ({
             </div>
           ) : null}
         </div>
+      </div>
       </div>}
     </>
   );
