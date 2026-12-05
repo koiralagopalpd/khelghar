@@ -133,3 +133,14 @@ export function subscribePublicWaitingRooms(cb:(r:GameRoom[])=>void):Unsubscribe
 export async function recordMatchResult(p:{uid:string;gameType:GameType;won:boolean;roomId?:string}):Promise<number>{const id=p.roomId?p.roomId+'_'+p.uid:crypto.randomUUID();if(p.roomId)await new Promise(resolve=>setTimeout(resolve,350));let lastError:unknown;for(let attempt=0;attempt<(p.roomId?5:1);attempt++){try{const r=await api<{points:number}>('/data/scoreClaims','POST',{claim:{id,uid:p.uid,roomId:p.roomId||'',gameType:p.gameType,won:p.won}});return r.points;}catch(error){lastError=error;if(!p.roomId||attempt===4)break;await new Promise(resolve=>setTimeout(resolve,300));}}throw lastError instanceof Error?lastError:new Error('Score could not be saved');}
 export async function getFriendsProfiles(reqs:FriendRequest[],uid:string):Promise<UserProfile[]>{const ids=[...new Set(reqs.filter(r=>r.status==='accepted').map(r=>r.fromUid===uid?r.toUid:r.fromUid))];const result=await Promise.all(ids.map(getUserProfile));return result.filter((x):x is UserProfile=>!!x);}
 export async function fetchAllPublicUsers():Promise<UserProfile[]>{const r=await api<{items:UserProfile[]}>('/data/users');return r.items.sort((a,b)=>b.totalScore-a.totalScore).slice(0,30);}
+
+
+export interface AppNotification {
+ id:string; type:string; title:string; body:string; actorUid?:string|null; actorName?:string|null;
+ targetId?:string|null; actionData?:Record<string,unknown>; createdAt:number; readAt:number|null; actedAt:number|null;
+}
+export async function getNotifications():Promise<AppNotification[]>{const r=await api<{items:AppNotification[]}>('/notifications');return r.items||[];}
+export async function markNotificationRead(id:string,acted=false):Promise<void>{await api('/notifications/'+encodeURIComponent(id),'PATCH',{acted});}
+export async function markAllNotificationsRead():Promise<void>{await api('/notifications/read-all','POST',{});}
+export async function savePushSubscription(subscription:PushSubscriptionJSON):Promise<void>{await api('/push/subscribe','POST',{subscription});}
+export interface PushSubscriptionJSON {endpoint:string;expirationTime?:number|null;keys:{p256dh:string;auth:string};}
