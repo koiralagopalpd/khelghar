@@ -186,10 +186,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     loggedCallsRef.current.add(call.id);
     const duration = call.startedAt ? Math.max(0, Math.floor((Date.now() - call.startedAt) / 1000)) : 0;
     const missed = result.includes("उठाइएन");
+    const offline = result.includes("अफलाइन");
     const busy = result.includes("अर्को कल");
     const rejected = result.includes("अस्वीकार");
-    const label = missed ? "📞 मिस्ड कल" : busy ? "📞 व्यस्त" : rejected ? "📞 अस्वीकार" : call.mode === "video" ? "📹 भिडियो कल" : "📞 आवाज कल";
-    const time = !missed && !busy && !rejected && duration ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}` : "";
+    const label = missed ? "📞 मिस्ड कल" : offline ? "📞 अफलाइन" : busy ? "📞 व्यस्त" : rejected ? "📞 अस्वीकार" : call.mode === "video" ? "📹 भिडियो कल" : "📞 आवाज कल";
+    const time = !missed && !offline && !busy && !rejected && duration ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}` : "";
     void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
   };
 
