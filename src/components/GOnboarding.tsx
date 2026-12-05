@@ -82,15 +82,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
    }
    return()=>{live=false;};
  },[]);
- useEffect(()=>{
-   if(!token)return;
-   let live=true;
-   const tick=async()=>{try{const r=await childApi('child_tick',{childToken:token});if(live)setRemaining(Number(r.remainingMinutes)||0);}catch(e){if(!live)return;sessionStorage.removeItem('gchautari.childSession');setToken('');setChild(null);setProfile(null);setDone(false);onComplete?.(false);onChildModeChange?.(false);setError(e instanceof Error?e.message:'बच्चाको समय सकियो।');}};
-   const timer=setInterval(()=>void tick(),60000);
-   const onVisible=()=>{if(document.visibilityState==='visible')void tick();};
-   document.addEventListener('visibilitychange',onVisible);
-   return()=>{live=false;clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);};
- },[token]);
+
  const unlock=async()=>{
    const selected=children.find(x=>x.id===selectedId);if(!selected){setError('बच्चाको Profile छान्नुहोस्।');return;}
    setBusy(true);setError('');
@@ -145,12 +137,12 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  </div>;
 };
 export const GOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildModeChange?:(active:boolean)=>void}>=({onComplete,onChildModeChange})=>{
- const [choice,setChoice]=useState<'ask'|'adult'|'child'>(()=>sessionStorage.getItem('gchautari.childSession')?'child':'ask');
+ const [choice,setChoice]=useState<'ask'|'adult'|'child'>(()=>sessionStorage.getItem('gchautari.childSession')?'child':localStorage.getItem('gchautari.gMode')==='adult'?'adult':'ask');
  if(choice==='adult')return <GAdultOnboarding onComplete={onComplete}/>;
  if(choice==='child')return <GChildOnboarding onComplete={onComplete} onChildModeChange={onChildModeChange}/>;
  return <div className="rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
   <div className="text-sm font-bold text-violet-100">नमस्ते! म G हुँ। 💜</div>
   <p className="text-xs leading-relaxed text-sky-100/80">G सँग कुरा सुरु गर्नुअघि एउटा कुरा सोध्छु — के तपाईं बच्चा हुनुहुन्छ?</p>
-  <div className="grid grid-cols-2 gap-3"><button type="button" onClick={()=>setChoice('child')} className="rounded-xl border border-violet-300/30 bg-violet-500/20 py-3 text-sm font-bold text-white">हो, बच्चा हुँ</button><button type="button" onClick={()=>setChoice('adult')} className="rounded-xl border border-sky-300/30 bg-sky-500/20 py-3 text-sm font-bold text-white">होइन</button></div>
+  <div className="grid grid-cols-2 gap-3"><button type="button" onClick={()=>setChoice('child')} className="rounded-xl border border-violet-300/30 bg-violet-500/20 py-3 text-sm font-bold text-white">हो, बच्चा हुँ</button><button type="button" onClick={()=>{localStorage.setItem('gchautari.gMode','adult');setChoice('adult');}} className="rounded-xl border border-sky-300/30 bg-sky-500/20 py-3 text-sm font-bold text-white">होइन</button></div>
  </div>;
 };
