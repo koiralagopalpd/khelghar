@@ -24,12 +24,16 @@ export class GameRoomHub {
         if(typeof event.recipientOnline==="boolean"){
           recipientOnline=event.recipientOnline;
         }else{
-          // Backward-compatible fallback for older clients/routes.
+          // A live authenticated call-inbox WebSocket is stronger evidence than
+          // a throttled page heartbeat (Android may suspend timers on screen lock).
           const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
-          recipientOnline=now-lastSeen<=150000;
+          recipientOnline=now-lastSeen<=300000;
         }
       }
       const peers=this.state.getWebSockets();
+      // Do not report a connected browser as Offline just because its page-level
+      // presence timer was throttled while the phone was locked/backgrounded.
+      if(peers.length) recipientOnline=true;
       if(peers.length){
         const packet=JSON.stringify(event);
         for(const peer of peers){try{peer.send(packet);}catch{}}
