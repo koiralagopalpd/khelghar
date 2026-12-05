@@ -266,10 +266,14 @@ export const SocialDrawer: React.FC<Props> = ({
         .catch(() => {});
     };
     loadFriends();
-    if (!isOpen) return;
+    // Friend-profile polling is useful on the friends list, but repeatedly
+    // replacing profile objects while a chat is open causes needless chat
+    // rerenders that look like a visible heartbeat/refresh. App presence and
+    // call-inbox heartbeats continue independently in App/PrivateCall.
+    if (!isOpen || tab === 'chat') return;
     const poll = setInterval(loadFriends, 12_000);
     return () => clearInterval(poll);
-  }, [friendRequests, currentUser, isOpen]);
+  }, [friendRequests, currentUser, isOpen, tab]);
 
   // Close the chat options menu whenever the user taps outside it.
   useEffect(() => {
