@@ -165,7 +165,7 @@ export default {
         const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
         const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
         if(!parent||!await familyPinMatches(env.DB,familyId,pin))return json({error:"PIN मिलेन वा अभिभावक अनुमति छैन।"},403);
-        const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
+        const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade,daily_minutes AS dailyMinutes FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
         if(!child)return json({error:"स्वीकृत बच्चाको Profile भेटिएन।"},404);
         const date=new Date(now).toISOString().slice(0,10);
         await env.DB.prepare("INSERT OR IGNORE INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,0,?)").bind(memberId,date,now).run();
@@ -182,7 +182,12 @@ export default {
         const tokenHash=await digest(childToken);
         const session=await env.DB.prepare("SELECT s.member_id AS memberId,s.family_id AS familyId,s.expires_at AS expiresAt,s.last_tick_at AS lastTickAt,fm.display_name AS displayName,fm.grade,fm.daily_minutes AS dailyMinutes FROM family_child_sessions s JOIN family_members fm ON fm.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND fm.status='accepted' AND fm.role='child'").bind(tokenHash,now).first<any>();
         if(!session)return json({error:"बच्चाको Session सकियो। अभिभावकको PIN फेरि राख्नुहोस्।"},401);
-        if(action==="child_exit"){await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({ok:true});}
+        if(action==="child_exit"){
+          if(!await familyPinMatches(env.DB,session.familyId,String(b.pin||"")))return json({error:"अभिभावक PIN मिलेन।"},403);
+          const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(session.familyId,user.uid).first<any>();
+          if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
+          await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({ok:true});
+        }
         const date=new Date(now).toISOString().slice(0,10);
         const elapsed=Math.max(0,Math.min(10,Math.floor((now-Number(session.lastTickAt||now))/60000)));
         if(elapsed>0){
