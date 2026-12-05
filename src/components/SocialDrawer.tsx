@@ -1033,7 +1033,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
                   {/* Direct Game Challenge feedback and game picker */}
                   {activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
-                    <div className="mb-2 space-y-2">
+                    <div className="relative z-[100] isolate mb-2 space-y-2">
                       {inviteError && (
                         <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
                           {inviteError}
