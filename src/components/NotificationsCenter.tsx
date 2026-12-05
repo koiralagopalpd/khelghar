@@ -9,10 +9,12 @@ function decodeKey(value: string) {
   return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
 }
 async function syncPushSubscription() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return;
-  const keyResponse = await fetch('/api/push/public-key', { credentials: 'include' });
-  if (!keyResponse.ok) return;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('यो Browser मा Push उपलब्ध छैन।');
+  if (Notification.permission !== 'granted') throw new Error('Notification permission दिइएको छैन।');
+  const keyResponse = await fetch('/api/push/public-key', { credentials: 'include', cache: 'no-store' });
+  if (!keyResponse.ok) throw new Error('VAPID Push Key Cloudflare Worker मा सेट भएको छैन।');
   const { publicKey } = await keyResponse.json() as { publicKey: string };
+  if (!publicKey) throw new Error('VAPID Public Key उपलब्ध छैन।');
   const registration = await navigator.serviceWorker.register('/sw.js');
   let subscription = await registration.pushManager.getSubscription();
   if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeKey(publicKey) });
@@ -43,7 +45,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     return () => { if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh, currentUser?.uid]);
   useEffect(() => {
-    if (!currentUser || !('Notification' in window)) { setPushState('unsupported'); return; }
+    if (!currentUser || !('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
     if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
     else if (Notification.permission === 'denied') setPushState('denied');
   }, [currentUser?.uid]);
