@@ -1,5 +1,3 @@
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS families (
   id TEXT PRIMARY KEY,
   created_by TEXT NOT NULL REFERENCES users(uid),
