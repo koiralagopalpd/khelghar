@@ -33,7 +33,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   useEffect(() => {
     if (!currentUser) { setItems([]); return; }
     void refresh();
-    let timer: ReturnType<typeof setInterval> | null = null;
+    let timer: number | null = null;
     const schedule = () => {
       if (timer) clearInterval(timer);
       timer = null;
