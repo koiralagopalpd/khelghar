@@ -116,10 +116,21 @@ export default {
         if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
         const id=String(req.headers.get("x-message-id")||crypto.randomUUID());if(!/^[a-f0-9-]{36}$/i.test(id))return json({error:"Invalid message id"},400);const key="private-chat/"+chatId+"/"+id;
         await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
+        const createdAt=Date.now();
         try{
-          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack) VALUES(?,?,?,?,?,?,?,?,?,1,0)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,Date.now()).run();
+          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack) VALUES(?,?,?,?,?,?,?,?,?,1,0)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,createdAt).run();
         }catch(error){await env.CHAT_MEDIA.delete(key);throw error;}
-        return json({ok:true,id,createdAt:Date.now()});
+        const sender=await env.DB.prepare("SELECT display_name AS displayName,username FROM users WHERE uid=?").bind(user.uid).first<any>();
+        const senderName=String(sender?.displayName||sender?.username||"साथी").slice(0,40);
+        const isText=contentType.toLowerCase().startsWith("text/plain")&&!fileName;
+        const isVoice=contentType.toLowerCase().startsWith("audio/");
+        const preview=isText?"सन्देश":isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
+        await env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(preview,user.uid,createdAt,createdAt,chatId).run();
+        await addNotification(env.DB,{uid:recipientUid,type:"message",title:isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो",body:senderName+" · "+preview,actorUid:user.uid,actorName:senderName,targetId:chatId,actionData:{chatId,messageId:id,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||""},dedupeKey:"message:"+id});
+        const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
+        const message={id,chatId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:preview,inviteRoomId:"",inviteGameType:"",createdAt,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||undefined,contentType};
+        await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message})});
+        return json({ok:true,id,createdAt});
       }
       if(req.method==="GET"&&parts.length===2){
         const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all();
@@ -179,7 +190,7 @@ export default {
         const presence=await env.DB.prepare("SELECT updated_at AS updatedAt FROM users WHERE uid=?").bind(toUid).first<any>();
         recipientOnline=!!presence?.updatedAt&&Date.now()-Number(presence.updatedAt)<=150000;
       }
-      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now(),...(recipientOnline===undefined?{}:{recipientOnline})};if(type==="offer")await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:body.mode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});
+      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now(),...(recipientOnline===undefined?{}:{recipientOnline})};if(type==="offer")await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:body.mode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});if(type==="end"&&event.reason==="no_answer")await addNotification(env.DB,{uid:toUid,type:"missed_call",title:"मिस्ड कल",body:event.fromName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
