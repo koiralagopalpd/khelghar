@@ -314,10 +314,6 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => unsub();
   }, [currentUser, activeFriend, tab, chatHistoryEpoch]);
 
-  // Keep one silent call listener mounted for every accepted friend even while the drawer is closed.
-  // Each listener watches that friend's call inbox, so incoming calls are not tied to the chat screen.
-  if (!isOpen) return <>{currentUser && friends.map((friend) => <PrivateCall key={'global-call-' + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}</>;
-
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;
     const chatId = [currentUser.uid, activeFriend.uid].sort().join('_');
@@ -657,8 +653,9 @@ export const SocialDrawer: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
-      {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
+    <>
+      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly={!(isOpen && tab === "chat" && activeFriend?.uid === friend.uid)} />)}
+      {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {showDeleteConfirm && createPortal(
         <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="च्याट इतिहास मेटाउने पुष्टि">
           <div className="w-full max-w-sm rounded-2xl border border-rose-300/30 bg-[#17212D] p-4 shadow-2xl">
@@ -721,9 +718,6 @@ export const SocialDrawer: React.FC<Props> = ({
               <button type="button" onClick={onOpenProfile} className="rounded-xl border border-cyan-300/20 bg-gradient-to-br from-cyan-400/15 to-violet-400/15 p-2.5 text-cyan-100 shadow-lg shadow-cyan-950/20 hover:border-cyan-200/40 hover:bg-cyan-300/20 transition-all" aria-label="Profile and settings" title="Profile and settings">
                 <User className="h-5 w-5" />
               </button>
-            )}
-            {tab === 'chat' && activeFriend && currentUser && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
-              <PrivateCall currentUser={currentUser} friend={activeFriend} />
             )}
             {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
               <div ref={chatMenuRef} className="relative">
@@ -1264,7 +1258,7 @@ export const SocialDrawer: React.FC<Props> = ({
             </div>
           ) : null}
         </div>
-      </div>
-    </div>
+      </div>}
+    </>
   );
 };
