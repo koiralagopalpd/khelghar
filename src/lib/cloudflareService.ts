@@ -142,5 +142,5 @@ export interface AppNotification {
 export async function getNotifications():Promise<AppNotification[]>{const r=await api<{items:AppNotification[]}>('/notifications');return r.items||[];}
 export async function markNotificationRead(id:string,acted=false):Promise<void>{await api('/notifications/'+encodeURIComponent(id),'PATCH',{acted});}
 export async function markAllNotificationsRead():Promise<void>{await api('/notifications/read-all','POST',{});}
-export async function savePushSubscription(subscription:PushSubscriptionJSON):Promise<void>{await api('/push/subscribe','POST',{subscription});}
-export interface PushSubscriptionJSON {endpoint:string;expirationTime?:number|null;keys:{p256dh:string;auth:string};}
+export async function savePushSubscription(subscription:CloudflarePushSubscriptionPayload):Promise<void>{await api('/push/subscribe','POST',{subscription});}
+export interface CloudflarePushSubscriptionPayload {endpoint:string;expirationTime?:number|null;keys:{p256dh:string;auth:string};}
