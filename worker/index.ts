@@ -337,7 +337,14 @@ export default {
       }
       if(table==="rooms"){
         if(req.method==="GET"){
-          if(id){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();if(!row)return json({item:null});const room=JSON.parse(row.data);return json({item:room});}
+          if(id){
+            const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();
+            if(!row)return json({item:null});
+            let room:any;try{room=JSON.parse(row.data);}catch{return json({error:"Room data is invalid"},500);}
+            const invitedUid=(room.gameState as any)?._invite?.toUid;
+            if(!room.playerUids?.includes(user.uid)&&!(room.status==="waiting"&&invitedUid===user.uid))return json({error:"Forbidden"},403);
+            return json({item:room});
+          }
           const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.isPublic||r.playerUids?.includes(user.uid))});
         }
         if(req.method==="POST"){
