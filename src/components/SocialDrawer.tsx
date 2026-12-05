@@ -665,6 +665,39 @@ export const SocialDrawer: React.FC<Props> = ({
     <>
       {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
       {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
+      {!currentUser && (
+        <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#10141D] text-white">
+          <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] px-4 py-4 shadow-lg">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-200/20 bg-gradient-to-br from-cyan-400/25 via-blue-500/20 to-violet-500/30 text-xl font-black text-cyan-100 shadow-lg">G</div>
+              <div className="min-w-0"><h1 className="truncate text-base font-black tracking-wide">G CHAUTARI</h1><p className="text-[10px] tracking-wider text-cyan-100/65">CONNECT · TALK · SHARE</p></div>
+            </div>
+            <button type="button" onClick={onRequireLogin} className="shrink-0 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-blue-950/30">Login / Sign Up</button>
+          </header>
+          <section className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-5 py-8">
+            <div className="mb-8 text-center">
+              <div className="mx-auto mb-5 flex h-24 w-24 items-center justify-center rounded-[2rem] border border-cyan-200/20 bg-gradient-to-br from-cyan-400/20 via-blue-500/20 to-violet-500/25 text-5xl font-black text-cyan-100 shadow-2xl shadow-blue-950/30">G</div>
+              <p className="mb-2 text-xs font-semibold tracking-[0.24em] text-cyan-200/70">WELCOME TO</p>
+              <h2 className="text-3xl font-black tracking-tight text-white">G Chautari</h2>
+              <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-slate-300">Stay connected with friends, make voice and video calls, and talk with your AI companion G.</p>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-500/20 to-blue-700/20 px-2 py-4 text-center">
+                <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-500 text-white shadow-lg"><MessageSquare className="h-6 w-6"/></span><strong className="block text-sm">Chat</strong><span className="mt-1 block text-[10px] text-sky-100/70">Private & Group</span>
+              </div>
+              <div className="rounded-2xl border border-emerald-300/15 bg-gradient-to-br from-emerald-500/20 to-green-700/20 px-2 py-4 text-center">
+                <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-lg"><Phone className="h-6 w-6"/></span><strong className="block text-sm">Call</strong><span className="mt-1 block text-[10px] text-emerald-100/70">Voice & Video</span>
+              </div>
+              <div className="rounded-2xl border border-violet-300/15 bg-gradient-to-br from-violet-500/20 to-purple-700/20 px-2 py-4 text-center">
+                <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-lg"><Bot className="h-6 w-6"/></span><strong className="block text-sm">G</strong><span className="mt-1 block text-[10px] text-violet-100/70">AI Companion</span>
+              </div>
+            </div>
+            <button type="button" onClick={onRequireLogin} className="mt-8 w-full rounded-2xl bg-gradient-to-r from-cyan-600 via-blue-600 to-violet-600 py-4 text-sm font-bold text-white shadow-xl shadow-blue-950/30">Get Started · Login / Create Account</button>
+            <p className="mt-4 text-center text-[11px] text-slate-500">Sign in to access your private and group spaces.</p>
+          </section>
+        </main>
+      )}
+
       {showDeleteConfirm && createPortal(
         <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="च्याट इतिहास मेटाउने पुष्टि">
           <div className="w-full max-w-sm rounded-2xl border border-rose-300/30 bg-[#17212D] p-4 shadow-2xl">
