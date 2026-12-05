@@ -180,7 +180,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   const needsEmailVerification = false;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[90] bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-xl font-semibold text-amber-100">
