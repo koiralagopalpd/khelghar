@@ -124,7 +124,8 @@ export default {
         const senderName=String(sender?.displayName||sender?.username||"साथी").slice(0,40);
         const isText=contentType.toLowerCase().startsWith("text/plain")&&!fileName;
         const isVoice=contentType.toLowerCase().startsWith("audio/");
-        const preview=isText?"सन्देश":isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
+        const textPreview=isText?await req.clone().text().catch(()=>""): "";
+        const preview=isText?(textPreview.trim().slice(0,120)||"सन्देश"):isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
         await env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(preview,user.uid,createdAt,createdAt,chatId).run();
         await addNotification(env.DB,{uid:recipientUid,type:"message",title:isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो",body:senderName+" · "+preview,actorUid:user.uid,actorName:senderName,targetId:chatId,actionData:{chatId,messageId:id,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||""},dedupeKey:"message:"+id});
         const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
