@@ -701,8 +701,8 @@ export const SocialDrawer: React.FC<Props> = ({
                 >
                   <MoreVertical className="h-4 w-4" />
                 </button>
-                {showChatMenu && (
-                  <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-xl border border-white/15 bg-[#253342] p-1.5 shadow-2xl">
+                {showChatMenu && createPortal(
+                  <div className="fixed right-3 top-[4.5rem] z-[10000] w-52 rounded-xl border border-white/15 bg-[#253342] p-1.5 shadow-2xl">
                     <button
                       type="button"
                       disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
@@ -729,7 +729,8 @@ export const SocialDrawer: React.FC<Props> = ({
                       <Trash2 className="h-4 w-4" />
                       {deletingChat ? 'हटाउँदै…' : 'च्याट हिस्ट्री मेटाउनुहोस्'}
                     </button>
-                  </div>
+                  </div>,
+                  document.body
                 )}
               </div>
             )}
