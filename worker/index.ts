@@ -11,6 +11,7 @@ async function ensureFamilySchema(db:D1Database){
   await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid), pin_salt TEXT, pin_hash TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid), invited_to_uid TEXT REFERENCES users(uid), grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
  })().catch(e=>{familySchemaReady=null;throw e;});
  await familySchemaReady;
@@ -110,6 +111,7 @@ export default {
       if(action==="invite_parent"){
         const targetUid=String(b.targetUid||""),ownRelation=["father","mother"].includes(b.ownRelation)?b.ownRelation:"parent",targetRelation=["father","mother"].includes(b.targetRelation)?b.targetRelation:"parent";
         if(!targetUid||targetUid===user.uid)return json({error:"आफूलाई परिवारमा जोड्न मिल्दैन।"},400);
+        const targetFamily=await env.DB.prepare("SELECT family_id FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(targetUid).first<any>();if(targetFamily)return json({error:"यो प्रयोगकर्ता पहिले नै अर्को Family मा अभिभावकको रूपमा जोडिनुभएको छ।"},409);
         const friendship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?))").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
         if(!friendship)return json({error:"परिवारमा जोड्नुअघि उहाँसँग साथी बन्नु आवश्यक छ।"},403);
         let parent=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();
@@ -129,6 +131,7 @@ export default {
         const memberId=String(b.memberId||"");
         const invite=await env.DB.prepare("SELECT family_id AS familyId,invited_by AS invitedBy FROM family_members WHERE id=? AND uid=? AND role='parent' AND status='pending'").bind(memberId,user.uid).first<any>();
         if(!invite)return json({error:"अनुरोध उपलब्ध छैन।"},404);
+        const existingFamily=await env.DB.prepare("SELECT family_id FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();if(existingFamily&&existingFamily.family_id!==invite.familyId)return json({error:"तपाईं पहिले नै अर्को Family मा अभिभावक हुनुहुन्छ।"},409);
         const friendship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?))").bind(user.uid,invite.invitedBy,invite.invitedBy,user.uid).first<any>();
         if(!friendship)return json({error:"दुवै पहिले साथी हुनुपर्छ।"},403);
         const count=await env.DB.prepare("SELECT COUNT(*) AS n FROM family_members WHERE family_id=? AND role='parent' AND status='accepted'").bind(invite.familyId).first<any>();
