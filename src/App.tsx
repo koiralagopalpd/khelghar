@@ -134,7 +134,6 @@ function GameShell() {
     return true;
   });
   const [showLobbyModal, setShowLobbyModal] = useState(false);
-  const [gameChoice, setGameChoice] = useState<GameType | null>(null);
   const [selectedGameForSocial, setSelectedGameForSocial] = useState<GameType | null>(null);
   const [muted, setMuted] = useState(() => soundFX.isMuted());
 
@@ -1671,9 +1670,7 @@ function GameShell() {
 
   return (
     <div
-      className={`w-full bg-[#100E13] text-[#F5EFE6] flex flex-col ${
-        activeGame ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
-      }`}
+      className="h-[100dvh] w-full overflow-hidden bg-[#100E13] text-[#F5EFE6] flex flex-col"
     >
       {activeGame && (
         <>
