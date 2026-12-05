@@ -654,7 +654,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
   return (
     <>
-      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly={!(isOpen && tab === "chat" && activeFriend?.uid === friend.uid)} />)}
+      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly={!(isOpen && tab === "chat" && activeFriend?.uid === friend.uid && friend.uid !== KHELGHAR_CONTACT.uid)} />)}
       {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {showDeleteConfirm && createPortal(
         <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="च्याट इतिहास मेटाउने पुष्टि">
