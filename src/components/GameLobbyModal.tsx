@@ -262,6 +262,7 @@ export const GameLobbyModal: React.FC<Props> = ({
               const control = (room.gameState?._roomControl || {}) as RoomControlMeta;
               const game = GAMES_CATALOG.find((item) => item.id === room.gameType);
               const pending = control.phase === 'reopen_pending';
+              const waiting = room.status === 'waiting';
               const active = control.phase === 'active' || (!control.phase && room.status === 'playing');
               return (
                 <div key={room.id} className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
@@ -270,13 +271,13 @@ export const GameLobbyModal: React.FC<Props> = ({
                       <div className="truncate text-sm font-semibold text-white">{game?.titleNe || 'Group Game'}</div>
                       <div className="mt-0.5 text-[10px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
                       <div className="mt-1 text-[10px] font-medium `${pending ? 'text-amber-300' : active ? 'text-emerald-300' : 'text-slate-300'}`">
-                        {pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
+                        {waiting ? 'खेलाडीहरू जोडिन पर्खँदै' : pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-col gap-1.5">
-                      <button type="button" disabled={loading || pending} onClick={() => onReopenRoom?.(room)}
+                      <button type="button" disabled={loading || pending} onClick={() => waiting ? onRoomJoined(room) : onReopenRoom?.(room)}
                         className="rounded-lg bg-emerald-600 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40">
-                        {pending ? 'पर्खनुहोस्…' : active ? 'खोल्नुहोस्' : '▶ फेरि खेल्नुहोस्'}
+                        {pending ? 'पर्खनुहोस्…' : waiting ? 'रुममा फर्कनुहोस्' : active ? 'खोल्नुहोस्' : '▶ फेरि खेल्नुहोस्'}
                       </button>
                       <button type="button" disabled={loading} onClick={() => {
                         if (window.confirm('यो Group Room स्थायी रूपमा खारेज गर्ने?')) onDismissRoom?.(room);
