@@ -1675,6 +1675,8 @@ function GameShell() {
         activeGame ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
       }`}
     >
+      {activeGame && (
+        <>
       {/* Compact Game HUD Header */}
       <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#18151D]/95 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
         <button
@@ -1728,6 +1730,9 @@ function GameShell() {
           </button>
         </div>
       </header>
+
+        </>
+      )}
 
       {/* Non-blocking Status Banner */}
       {toastBanner && (
@@ -1811,219 +1816,7 @@ function GameShell() {
             </div>
           )}
         </main>
-      ) : (
-        <main className="flex-1 overflow-y-auto">
-          {/* Atmospheric Hero Title Stage */}
-          <section className="relative w-full min-h-[390px] sm:min-h-[430px] lg:min-h-[470px] flex items-center overflow-hidden border-b border-white/[0.07] bg-[#100E13]">
-            <img
-              src="/src/assets/images/hero_chautari_lounge_1795956146967.jpg"
-              alt="नेपाली चौतारी खेल बैठक"
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover object-center"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#100E13] via-[#100E13]/85 to-[#100E13]/35" />
-
-            <div className="relative z-10 max-w-6xl mx-auto w-full px-5 sm:px-8 py-12">
-              <div className="max-w-xl space-y-5">
-                <div className="flex items-center gap-3 text-amber-300/90 text-xs font-medium tracking-wide">
-                  <span>नेपाली मल्टिप्लेयर खेल चौतारी</span>
-                  <span aria-hidden="true">·</span>
-                  <span>६ मौलिक खेल</span>
-                </div>
-
-                <h1 className="font-display text-[2rem] sm:text-5xl font-extrabold tracking-tight text-[#FAF5EB] leading-[1.15] text-balance drop-shadow-lg">
-                  साथीभाइसँग खेल्ने मौलिक नेपाली खेल घर
-                </h1>
-
-                <p className="text-sm sm:text-base text-[#D6C7B2] leading-relaxed">
-                  पासा लुडो, कौडी चाँगा-पो, बाघचाल, क्याराम बोर्ड र तायलचाल — साथीहरूलाई फ्रेन्ड रिक्वेस्ट पठाउनुहोस्, लाइभ च्याट गर्नुहोस् र आमनेसामने प्रतिस्पर्धा गर्नुहोस्।
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  {!profile && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAuthModal(true)}
-                      className="px-5 py-3 rounded-xl bg-[#241B14]/90 hover:bg-[#32261D] border border-amber-500/35 text-amber-100 text-sm font-medium cursor-pointer whitespace-nowrap"
-                    >
-                      प्रोफाइल बनाउनुहोस्
-                    </button>
-                  )}
-                </div>
-
-                <p className="text-xs text-[#A89682] pt-1">
-                  क्लिक वा टचबाट खेल छान्नुहोस् · AI विरुद्ध वा साथीसँग अनलाइन मल्टिप्लेयर
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* 5-Game Gallery */}
-          <section className="max-w-6xl mx-auto px-4 sm:px-8 py-8 sm:py-10 space-y-7">
-            {/* Ongoing / Paused / Waiting Games Strip (must resolve before starting a new game) */}
-            {profile && unresolvedOnlineRooms.length > 0 && (
-              <div className="bg-[#1E1610] border border-amber-500/45 rounded-2xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-base font-semibold text-amber-200 flex items-center gap-2">
-                    <PauseCircle className="w-4 h-4 text-amber-400" />
-                    <span>चालु तथा रोकिएका खेलहरू ({unresolvedOnlineRooms.length})</span>
-                  </h3>
-                  <span className="text-[11px] text-amber-300/90">
-                    नयाँ खेल खेल्नुअघि यो खेल Replay वा खारेज (Dismiss) गर्नुहोस्
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {unresolvedOnlineRooms.map((rm) => {
-                    const meta = GAMES_CATALOG.find((g) => g.id === rm.gameType);
-                    const ctrl = getRoomControl(rm);
-                    const isPaused = rm.status === 'playing' && ctrl?.phase === 'paused';
-                    const isReopenPending = rm.status === 'playing' && ctrl?.phase === 'reopen_pending';
-                    const others = rm.players
-                      .filter((p) => p.uid !== profile.uid)
-                      .map((p) => p.displayName)
-                      .join(', ');
-                    return (
-                      <div
-                        key={rm.id}
-                        className="p-3 rounded-xl bg-black/30 border border-white/10 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-[#F5EFE6] truncate">
-                            {meta?.titleNe} · {others || rm.roomCode}
-                          </div>
-                          <div className="text-xs font-mono text-[#A89682]">
-                            Room: {rm.roomCode} ·{' '}
-                            {rm.status === 'waiting'
-                              ? 'प्रतीक्षारत (Waiting)'
-                              : isPaused
-                              ? 'रोकिएको (Paused)'
-                              : isReopenPending
-                              ? 'Replay अनुरोध...'
-                              : 'चालु (Active)'}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {!isReopenPending && (
-                            <button
-                              type="button"
-                              onClick={() => (isPaused ? handleRequestReplayPausedRoom(rm) : handleEnterRoom(rm))}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Play className="w-3.5 h-3.5" />
-                              <span>{isPaused ? 'फेरि खेल्नुहोस्' : 'खोल्नुहोस्'}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleDismissOrCancelRoom(rm)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-200 text-xs font-medium cursor-pointer flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>खारेज</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-amber-100">
-                  खेल छान्नुहोस्
-                </h2>
-                <p className="text-xs text-[#A89682] mt-1">
-                  नेपाली लुडो, बाघचाल, क्याराम बोर्ड, तायलचाल र यात्रा
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-              {GAMES_CATALOG.map((game) => (
-                <article
-                  key={game.id}
-                  onClick={() => setGameChoice(game.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setGameChoice(game.id); } }}
-                  className="min-w-0 cursor-pointer bg-gradient-to-b from-[#211D27] to-[#19161F] border border-white/[0.08] rounded-2xl sm:rounded-[24px] overflow-hidden flex flex-col shadow-[0_12px_30px_rgba(0,0,0,0.22)] hover:border-amber-400/45 hover:-translate-y-0.5 active:scale-[0.99] transition-all duration-200"
-                >
-                  <div className="relative aspect-[16/11] sm:aspect-[16/10] w-full bg-[#17131E] overflow-hidden">
-                    <img
-                      src={game.image}
-                      alt={game.titleNe}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-300 hover:scale-[1.03]"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#1C1510] via-transparent to-transparent" />
-                  </div>
-
-                  <div className="p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4">
-                    <div className="space-y-1 sm:space-y-1.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 text-[9px] sm:text-xs text-[#A89682]">
-                        <span>{game.titleEn}</span>
-                        <span>{game.playersLabel}</span>
-                      </div>
-                      <h3 className="font-display text-xs sm:text-xl font-semibold text-[#FAF5EB] leading-tight">
-                        {game.titleNe}
-                      </h3>
-                      <p className="hidden sm:block text-sm text-[#CBBBA6] leading-snug">{game.subtitle}</p>
-                    </div>
-
-                    {/* Game action will be selected from the Chat Room tabs. */}
-                  </div>
-                </article>
-              ))}
-            </div>
-
-          </section>
-        </main>
-      )}
-
-      {gameChoice && (
-        <div className="fixed inset-0 z-[66] bg-black/85 flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-lg max-h-[92dvh] flex flex-col rounded-2xl border border-amber-500/35 bg-[#1E1712] shadow-2xl overflow-hidden">
-            <div className="shrink-0 flex items-center justify-between gap-3 p-4 border-b border-white/10">
-              <h3 className="text-base font-semibold text-amber-100">{GAMES_CATALOG.find((g) => g.id === gameChoice)?.titleNe}</h3>
-              <button type="button" onClick={() => setGameChoice(null)} className="p-2 rounded-lg text-[#CBBBA6] hover:bg-white/10" aria-label="बन्द"><X className="w-5 h-5" /></button>
-            </div>
-            <div className="shrink-0 p-4">
-              <button
-                type="button"
-                onClick={() => {
-                  if (gameChoice === 'yatra') {
-                    setGameChoice(null);
-                    handleStartAiGame('yatra');
-                    return;
-                  }
-                  setSelectedGameForSocial(gameChoice);
-                  setGameChoice(null);
-                  setShowSocialDrawer(true);
-                }}
-                className="w-full min-h-14 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-lg font-semibold flex items-center justify-center gap-2"
-                aria-label="यो खेल खेल्नुहोस्"
-                title="खेल"
-              >
-                {gameChoice === 'yatra' ? '🗺️ यात्रा सुरु गर्नुहोस्' : '🎮'}
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-5">
-              <h4 className="text-sm font-semibold text-amber-200 mb-3">खेलका नियम तथा जानकारी</h4>
-              <div className="text-sm leading-7 text-[#E6D9C7] space-y-3">
-                {gameChoice === 'pasa_ludo' && <p>आफ्नो सबै गोटी सुरक्षित रूपमा घरसम्म पुर्‍याउने लक्ष्य हुन्छ। पासा फ्याँकेर आएको अंकअनुसार गोटी चलाइन्छ। विपक्षीको गोटी काट्न सकिने स्थानमा पुगेमा काटिन्छ। सबै गोटी पहिले घर पुर्‍याउने खेलाडी विजेता हुन्छ।</p>}
-                {gameChoice === 'kaudi_ludo' && <p>कौडी फ्याँकेर प्राप्त चालअनुसार आफ्ना गोटी अगाडि बढाइन्छ। सुरक्षित स्थान, काट्ने चाल र घर पुग्ने नियम खेलको बोर्डअनुसार लागू हुन्छन्। आफ्नो सबै गोटी पहिले लक्ष्यमा पुर्‍याउने खेलाडी विजेता हुन्छ।</p>}
-                {gameChoice === 'bagh_chal' && <p>यो बाघ र बाख्राबीचको रणनीतिक खेल हो। बाघले बाख्रा उफ्रेर काट्ने प्रयास गर्छ; बाख्राले बाघलाई चाल चल्न नसक्ने गरी घेर्ने प्रयास गर्छ। बाख्राको पक्षले बाघलाई रोक्न सके जित्छ, बाघले आवश्यक बाख्रा काटे जित्छ।</p>}
-                {gameChoice === 'carrom' && <p>आफ्नो पक्षका गोटी स्ट्राइकरले पकेटमा हाल्ने लक्ष्य हुन्छ। पालोअनुसार स्ट्राइकर चलाइन्छ। क्वीन पकेट गरेपछि नियमअनुसार कभर गर्नुपर्छ। खेलको स्कोर र बाँकी गोटीअनुसार विजेता निर्धारण हुन्छ।</p>}
-                {gameChoice === 'yatra' && <p>आफ्नो जिल्ला नेपाली वा English मा खोज्नुहोस्। OpenStreetMap सडक मार्गबाट काठमाडौंसम्म यात्रा गर्दै १०० भन्दा बढी चौतारीमा Candy मिलाउनुहोस्, वास्तविक पुल, बजार, होटल तथा पर्यटकीय स्थान चिन्नुहोस्। सजिलो बाटोबाट सुरु भएर चरणसँगै कठिनाइ बढ्छ। स्टार कमाएर हथौडा, बम र रकेट किन्न सकिन्छ।</p>}
-                {gameChoice === 'tayal_chal' && <p>तायलचालमा पालोअनुसार आफ्नो गोटी बोर्डका मान्य बिन्दु र रेखामा चलाइन्छ। विपक्षीको चाल रोक्ने, रणनीतिक स्थान नियन्त्रण गर्ने र खेलको निर्धारित लक्ष्य पूरा गर्ने प्रयास गरिन्छ।</p>}
-                <p className="text-xs text-[#A89682] pt-2 border-t border-white/10">विस्तृत नियम, खेल्ने तरिका, रणनीति र अन्य जानकारी पछि यही पेजमा थपिनेछ।</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      ) : null}
 
       {/* Player A: Choose Exit Type (Pause vs Dismiss) Modal */}
       {showExitChoiceModal && playMode === 'online' && activeRoom && (
@@ -2298,7 +2091,7 @@ function GameShell() {
       />
 
       <SocialDrawer
-        isOpen={showSocialDrawer}
+        isOpen={!activeGame}
         onClose={() => setShowSocialDrawer(false)}
         onOpenProfile={() => setShowAuthModal(true)}
         currentUser={profile}
