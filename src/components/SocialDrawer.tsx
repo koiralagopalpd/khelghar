@@ -647,7 +647,7 @@ export const SocialDrawer: React.FC<Props> = ({
       {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
       <div className="w-full min-w-0 max-w-none h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#10141D] flex flex-col">
         {/* Drawer Header */}
-        <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-[#18212D]/95 backdrop-blur-xl flex items-center justify-between gap-2">
+        <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] backdrop-blur-xl shadow-lg shadow-black/20 flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
             {tab === 'chat' && (
               <button
@@ -678,7 +678,7 @@ export const SocialDrawer: React.FC<Props> = ({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {tab !== 'chat' && (
-              <button type="button" onClick={onOpenProfile} className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200 hover:bg-white/10" aria-label="Profile and settings" title="Profile and settings">
+              <button type="button" onClick={onOpenProfile} className="rounded-xl border border-cyan-300/20 bg-gradient-to-br from-cyan-400/15 to-violet-400/15 p-2.5 text-cyan-100 shadow-lg shadow-cyan-950/20 hover:border-cyan-200/40 hover:bg-cyan-300/20 transition-all" aria-label="Profile and settings" title="Profile and settings">
                 <User className="h-5 w-5" />
               </button>
             )}
@@ -734,7 +734,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
         {/* Main navigation is shown only outside a private chat. */}
         {tab !== 'chat' && (
-        <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-[#18212D]/80 flex items-center gap-2">
+        <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] to-[#20283A] flex items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('friends')}
@@ -1039,14 +1039,14 @@ export const SocialDrawer: React.FC<Props> = ({
                       )}
 
                       {showInvitePicker && (
-                        <div className="grid grid-cols-2 gap-2 p-2 rounded-xl bg-black/40 border border-white/10">
+                        <div className="relative z-20 grid grid-cols-2 gap-2 p-2 rounded-xl bg-[#101B2A] border border-cyan-300/25 shadow-xl shadow-black/40">
                           {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
                             <button
                               key={g.id}
                               type="button"
                               disabled={inviting}
                               onClick={() => handleInviteFriendToGame(g.id)}
-                              className="p-2 rounded-lg bg-white/5 hover:bg-amber-600/30 text-left text-xs text-[#F5EFE6] cursor-pointer transition-colors"
+                              className="p-3 rounded-xl bg-gradient-to-br from-[#263B50] to-[#252342] border border-white/10 hover:border-cyan-300/40 hover:from-[#304C65] text-left text-xs text-[#F5EFE6] cursor-pointer transition-all shadow-md"
                             >
                               <div className="font-semibold">{g.titleNe}</div>
                               <div className="text-[10px] text-[#A89682]">{g.titleEn}</div>
@@ -1074,7 +1074,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         🎮 G सँग खेल्नुहोस्
                       </button>
                       {showKhelgharGamePicker && (
-                        <div className="grid grid-cols-2 gap-2 rounded-xl border border-violet-400/25 bg-violet-950/20 p-2">
+                        <div className="relative z-20 grid grid-cols-2 gap-2 rounded-xl border border-violet-300/30 bg-[#171B31] p-2 shadow-xl">
                           {GAMES_CATALOG.map((game) => (
                             <button key={game.id} type="button" disabled={hasUnresolvedRoom}
                               onClick={() => { onStartAiGame(game.id); onClose(); }}
