@@ -162,6 +162,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showChatMenu, setShowChatMenu] = useState(false);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const [deletingChat, setDeletingChat] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -284,6 +285,7 @@ export const SocialDrawer: React.FC<Props> = ({
       if (tab === 'chat') {
         setTab('friends');
         setShowInvitePicker(false);
+        setShowDeleteConfirm(false);
         setInviteError('');
       }
     };
@@ -515,17 +517,22 @@ export const SocialDrawer: React.FC<Props> = ({
         return;
       }
       const baseState = buildInitialGameState(gameType);
-      const inviteExpiresAtMs = Date.now() + 45_000;
+      // Create the room first; start the 45-second response window only after
+      // the room is available in both D1 and the Durable Object.
       const room = await createGameRoom({
         host: currentUser,
         gameType,
         maxPlayers: 2,
         isPublic: false,
-        initialGameState: {
-          ...baseState,
+        initialGameState: baseState,
+      });
+      const inviteExpiresAtMs = getServerNowMs() + 45_000;
+      const invitedRoom = await updateGameRoom(room, {
+        gameState: {
+          ...room.gameState,
           _invite: {
-            toUid: activeFriend.uid,
-            toName: activeFriend.displayName,
+            toUid: freshFriend.uid,
+            toName: freshFriend.displayName,
             fromUid: currentUser.uid,
             fromName: currentUser.displayName,
             expiresAtMs: inviteExpiresAtMs,
@@ -535,7 +542,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
       try {
         localStorage.setItem('khelghar.outgoingChallenge', JSON.stringify({
-          roomId: room.id,
+          roomId: invitedRoom.id,
           gameType,
           targetUser: freshFriend,
           expiresAtMs: inviteExpiresAtMs,
@@ -544,13 +551,13 @@ export const SocialDrawer: React.FC<Props> = ({
 
       await sendChatMessage({
         sender: currentUser,
-        recipientUid: activeFriend.uid,
-        text: `🎮 ${gameMeta.titleNe} खेल्न अनुरोध पठाइयो (Room: ${room.roomCode})`,
-        inviteRoomId: room.id,
+        recipientUid: freshFriend.uid,
+        text: `🎮 ${gameMeta.titleNe} खेल्न अनुरोध पठाइयो (Room: ${invitedRoom.roomCode})`,
+        inviteRoomId: invitedRoom.id,
         inviteGameType: 'CHALLENGE',
       });
 
-      onStartOutgoingChallenge(room, freshFriend);
+      onStartOutgoingChallenge(invitedRoom, freshFriend);
       onClose();
     } catch (err) {
       try { localStorage.removeItem('khelghar.outgoingChallenge'); } catch {}
@@ -650,6 +657,18 @@ export const SocialDrawer: React.FC<Props> = ({
   return (
     <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {currentUser && friends.filter((friend) => !(tab === "chat" && activeFriend?.uid === friend.uid)).map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
+      {showDeleteConfirm && createPortal(
+        <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="च्याट इतिहास मेटाउने पुष्टि">
+          <div className="w-full max-w-sm rounded-2xl border border-rose-300/30 bg-[#17212D] p-4 shadow-2xl">
+            <h3 className="text-sm font-bold text-white">च्याट हिस्ट्री मेटाउने?</h3>
+            <p className="mt-2 text-xs leading-5 text-white/70">यो च्याटको इतिहास तपाईंको खाताबाट मात्र हट्छ। अर्को व्यक्तिको च्याटमा असर पर्दैन।</p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button type="button" disabled={deletingChat} onClick={() => setShowDeleteConfirm(false)} className="rounded-xl bg-white/10 px-3 py-2.5 text-xs font-semibold text-white">रद्द गर्नुहोस्</button>
+              <button type="button" disabled={deletingChat} onClick={() => { setShowDeleteConfirm(false); void handleDeleteChatHistory(); }} className="rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50">{deletingChat ? 'हटाउँदै…' : 'मेटाउनुहोस्'}</button>
+            </div>
+          </div>
+        </div>, document.body
+      )}
       <div className="w-full min-w-0 max-w-none h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#10141D] flex flex-col">
         {/* Drawer Header */}
         <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] backdrop-blur-xl shadow-lg shadow-black/20 flex items-center justify-between gap-2">
@@ -736,7 +755,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       disabled={deletingChat}
                       onClick={() => {
                         setShowChatMenu(false);
-                        if (window.confirm('यो साथीसँगको पुरानो च्याट इतिहास तपाईंको खाताबाट हटाउने? अर्को व्यक्तिको च्याटमा असर पर्दैन।')) void handleDeleteChatHistory();
+                        setShowDeleteConfirm(true);
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15 disabled:opacity-50"
                     >
