@@ -252,8 +252,46 @@ export const GameLobbyModal: React.FC<Props> = ({
           </button>
         </div>
         {error && <div className="mb-2 rounded-lg bg-rose-500/15 border border-rose-400/40 p-2 text-xs text-rose-200">{error}</div>}
+        {pausedRooms.length > 0 && (
+          <section className="mb-3 space-y-2 rounded-xl border border-amber-300/20 bg-[#111B29] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-amber-100">तपाईंका चालु / रोकिएका खेल</h3>
+              <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] text-amber-200">{pausedRooms.length}</span>
+            </div>
+            {pausedRooms.map((room) => {
+              const control = (room.gameState?._roomControl || {}) as RoomControlMeta;
+              const game = GAMES_CATALOG.find((item) => item.id === room.gameType);
+              const pending = control.phase === 'reopen_pending';
+              const active = control.phase === 'active' || (!control.phase && room.status === 'playing');
+              return (
+                <div key={room.id} className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-white">{game?.titleNe || 'Group Game'}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
+                      <div className="mt-1 text-[10px] font-medium `${pending ? 'text-amber-300' : active ? 'text-emerald-300' : 'text-slate-300'}`">
+                        {pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-col gap-1.5">
+                      <button type="button" disabled={loading || pending} onClick={() => onReopenRoom?.(room)}
+                        className="rounded-lg bg-emerald-600 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40">
+                        {pending ? 'पर्खनुहोस्…' : active ? 'खोल्नुहोस्' : '▶ फेरि खेल्नुहोस्'}
+                      </button>
+                      <button type="button" disabled={loading} onClick={() => {
+                        if (window.confirm('यो Group Room स्थायी रूपमा खारेज गर्ने?')) onDismissRoom?.(room);
+                      }} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40">
+                        खारेज गर्नुहोस्
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        )}
         {hasUnresolvedRoom ? (
-          <p className="py-6 text-center text-xs text-amber-200">पहिले चालु वा रोकिएको खेल खोल्नुहोस् वा खारेज गर्नुहोस्।</p>
+          <p className="py-3 text-center text-xs text-amber-200">माथिको खेल खोल्नुहोस् वा खारेज गरेपछि मात्र नयाँ Group Room बनाउन सकिन्छ।</p>
         ) : (
           <>
             <div className="grid grid-cols-4 gap-2">
