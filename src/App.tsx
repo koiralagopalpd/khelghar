@@ -181,7 +181,8 @@ function GameShell() {
   }, []);
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).has("incomingCall")) setShowSocialDrawer(true);
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("incomingCall") || params.has("openChat")) setShowSocialDrawer(true);
   }, []);
 
   useEffect(() => {
