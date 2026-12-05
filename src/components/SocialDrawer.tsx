@@ -697,7 +697,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
   return (
     <>
-      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
+      {currentUser && !childMode && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
       {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {!currentUser && (
         <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#10141D] text-white">
