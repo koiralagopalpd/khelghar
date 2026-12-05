@@ -4,6 +4,7 @@ interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 let chatHidesReady:Promise<void>|null=null;
 let pushTableReady:Promise<void>|null=null;
+let gAiProfileSchemaReady:Promise<void>|null=null;
 async function ensurePushTable(db:D1Database){if(!pushTableReady)pushTableReady=db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{pushTableReady=null;throw e;});await pushTableReady;}
 function b64urlDecode(value:string){const s=value.replace(/-/g,"+").replace(/_/g,"/");return Uint8Array.from(atob(s+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
 function b64urlEncode(value:Uint8Array){return btoa(String.fromCharCode(...value)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
@@ -69,8 +70,8 @@ export default {
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
-      await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
-      try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}
+      if(!gAiProfileSchemaReady)gAiProfileSchemaReady=(async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}})().catch(e=>{gAiProfileSchemaReady=null;throw e;});
+      await gAiProfileSchemaReady;
       if(req.method==="GET"){
         const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
         return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:null});
