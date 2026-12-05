@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CloudflareUser, createAccountWithEmail, signInWithEmail, signOutCloudflare, startGoogleSignIn } from '../lib/cloudflareAuth';
+import { CloudflareUser, createAccountWithEmail, completeLegalAcceptance, signInWithEmail, signOutCloudflare, startGoogleSignIn } from '../lib/cloudflareAuth';
 import { Award, Check, Copy, Edit3, LogOut, Mail, RefreshCw, ShieldCheck, Trophy, UserCheck, X } from 'lucide-react';
 
 import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/cloudflareService';
@@ -26,6 +26,9 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
 
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState(authUser?.displayName || '');
@@ -83,7 +86,7 @@ export const AuthProfileModal: React.FC<Props> = ({
     setInfoMsg('');
     try {
       if (emailMode === 'signup') {
-        await createAccountWithEmail(emailInput.trim(), passwordInput);
+        await createAccountWithEmail(emailInput.trim(), passwordInput, dateOfBirth, acceptTerms, acceptPrivacy);
         setInfoMsg('खाता सफलतापूर्वक बन्यो। अब प्रोफाइल पूरा गर्नुहोस्।');
       } else {
         await signInWithEmail(emailInput.trim(), passwordInput);
@@ -105,6 +108,8 @@ export const AuthProfileModal: React.FC<Props> = ({
       setLoading(false);
     }
   };
+
+  const handleCompleteLegal = async (e: React.FormEvent) => { e.preventDefault(); setLoading(true); setError(''); try { await completeLegalAcceptance(dateOfBirth, acceptTerms, acceptPrivacy); setInfoMsg('जन्ममिति र कानुनी सर्तहरू सुरक्षित भए।'); onAuthRefreshed?.(); } catch(err) { setError(err instanceof Error ? err.message : 'जानकारी सुरक्षित गर्न सकिएन।'); } finally { setLoading(false); } };
 
   const handleCheckVerification = async () => {
     if (!authUser) return;
@@ -303,6 +308,12 @@ export const AuthProfileModal: React.FC<Props> = ({
                   placeholder="yourname@example.com"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
                 />
+                {emailMode === 'signup' && <>
+                  <label className="block text-xs text-[#CBBBA6]">जन्ममिति (१८ वर्ष वा माथि)
+                    <input type="date" required max={new Date(Date.now()-18*365.2425*24*60*60*1000).toISOString().slice(0,10)} value={dateOfBirth} onChange={e=>setDateOfBirth(e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6]" />
+                  </label>
+                  <div className="rounded-xl bg-black/30 border border-white/10 p-3 space-y-2 text-xs text-[#CBBBA6]"><p><strong className="text-amber-200">Terms & Conditions:</strong> नियमसम्मत प्रयोग, अरूको अधिकार र गोपनीयताको सम्मान तथा दुरुपयोग नगर्ने सहमति।</p><p><strong className="text-amber-200">Privacy Policy:</strong> खाता र सेवा सञ्चालनका लागि आवश्यक डेटा सुरक्षित Cloudflare सेवामा प्रशोधन हुन सक्छ।</p><label className="flex gap-2"><input type="checkbox" required checked={acceptTerms} onChange={e=>setAcceptTerms(e.target.checked)}/>Terms & Conditions स्वीकार गर्छु।</label><label className="flex gap-2"><input type="checkbox" required checked={acceptPrivacy} onChange={e=>setAcceptPrivacy(e.target.checked)}/>Privacy Policy स्वीकार गर्छु।</label></div>
+                </>}
                 <input
                   type="password"
                   required
@@ -337,6 +348,21 @@ export const AuthProfileModal: React.FC<Props> = ({
               अहिले AI विरुद्ध खेल्नुहोस्
             </button>
           </div>
+        ) : (!authUser.dateOfBirth || authUser.termsVersion !== '2026-12-05' || !authUser.termsAcceptedAt) ? (
+          <form onSubmit={handleCompleteLegal} className="space-y-4">
+            <p className="text-sm text-[#CBBBA6]">पुरानो खाता भएका सबै प्रयोगकर्ताले नयाँ सुरक्षा नियम पूरा गर्नुपर्छ। जन्ममिति निजी रहनेछ र १८ वर्ष वा माथिका व्यक्तिले मात्र एप प्रयोग गर्न पाउनेछन्।</p>
+            <label className="block text-xs text-[#CBBBA6]">जन्ममिति (Date of Birth)
+              <input type="date" required max={new Date(Date.now()-18*365.2425*24*60*60*1000).toISOString().slice(0,10)} value={dateOfBirth} onChange={e=>setDateOfBirth(e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6]" />
+            </label>
+            <div className="rounded-xl bg-black/30 border border-white/10 p-3 space-y-3 text-xs text-[#CBBBA6]">
+              <p><strong className="text-amber-200">Terms & Conditions:</strong> एप प्रयोग गर्दा कानुनसम्मत व्यवहार गर्ने, अरूको अधिकार र गोपनीयताको सम्मान गर्ने, दुरुपयोग वा हानिकारक गतिविधि नगर्ने र नियम उल्लङ्घनमा पहुँच सीमित हुन सक्ने कुरामा सहमति जनाउनुहुन्छ।</p>
+              <p><strong className="text-amber-200">Privacy Policy:</strong> खाता, प्रोफाइल, सन्देश/कल र एप सञ्चालनका लागि आवश्यक डेटा Cloudflare सेवामा प्रशोधन तथा सुरक्षित हुन सक्छ। निजी सामग्री अनधिकृत व्यक्तिसँग साझा गरिने छैन। उपलब्ध डेटा व्यवस्थापन/मेटाउने अनुरोधका लागि एपको सहायता माध्यम प्रयोग गर्न सकिन्छ।</p>
+              <label className="flex gap-2 items-start"><input type="checkbox" required checked={acceptTerms} onChange={e=>setAcceptTerms(e.target.checked)} className="mt-0.5"/><span>मैले Terms & Conditions पढेँ र स्वीकार गर्छु।</span></label>
+              <label className="flex gap-2 items-start"><input type="checkbox" required checked={acceptPrivacy} onChange={e=>setAcceptPrivacy(e.target.checked)} className="mt-0.5"/><span>मैले Privacy Policy पढेँ र स्वीकार गर्छु।</span></label>
+            </div>
+            <button type="submit" disabled={loading || !dateOfBirth || !acceptTerms || !acceptPrivacy} className="w-full py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm disabled:opacity-60">{loading?'सुरक्षित हुँदैछ...':'स्वीकार गरेर अगाडि बढ्नुहोस्'}</button>
+            <button type="button" onClick={handleLogout} className="w-full text-xs text-rose-300">स्वीकार नगर्ने / लगआउट</button>
+          </form>
         ) : needsEmailVerification ? (
           <div className="space-y-4">
             <p className="text-sm text-[#CBBBA6] leading-relaxed">
