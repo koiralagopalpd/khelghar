@@ -7,6 +7,8 @@ import {
   Gamepad2,
   MessageSquare,
   MoreVertical,
+  Phone,
+  Video,
   Trash2,
   Mic,
   Paperclip,
@@ -654,7 +656,7 @@ export const SocialDrawer: React.FC<Props> = ({
 
   return (
     <>
-      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly={!(isOpen && tab === "chat" && activeFriend?.uid === friend.uid && friend.uid !== KHELGHAR_CONTACT.uid)} />)}
+      {currentUser && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
       {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {showDeleteConfirm && createPortal(
         <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="च्याट इतिहास मेटाउने पुष्टि">
@@ -718,6 +720,12 @@ export const SocialDrawer: React.FC<Props> = ({
               <button type="button" onClick={onOpenProfile} className="rounded-xl border border-cyan-300/20 bg-gradient-to-br from-cyan-400/15 to-violet-400/15 p-2.5 text-cyan-100 shadow-lg shadow-cyan-950/20 hover:border-cyan-200/40 hover:bg-cyan-300/20 transition-all" aria-label="Profile and settings" title="Profile and settings">
                 <User className="h-5 w-5" />
               </button>
+            )}
+            {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'audio' } }))} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल"><Phone className="h-4 w-4" /></button>
+                <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'video' } }))} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल"><Video className="h-4 w-4" /></button>
+              </div>
             )}
             {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
               <div ref={chatMenuRef} className="relative">
