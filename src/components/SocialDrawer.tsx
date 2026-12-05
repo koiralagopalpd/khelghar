@@ -782,7 +782,7 @@ export const SocialDrawer: React.FC<Props> = ({
         </div>
 
         {/* Main navigation is shown only outside a private chat. */}
-        {tab !== 'chat' && (
+        {currentUser && tab !== 'chat' && (
         <div className="px-4 pt-3 pb-3 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] to-[#20283A] flex items-center gap-2">
           <button
             type="button"
@@ -816,7 +816,7 @@ export const SocialDrawer: React.FC<Props> = ({
         )}
 
         {/* Home quick actions: presentation only; existing features remain unchanged. */}
-        {tab !== 'chat' && (
+        {currentUser && tab !== 'chat' && (
           <div className="grid grid-cols-3 gap-2 px-4 py-3 border-b border-white/[0.06] bg-[#111B29]">
             <button type="button" onClick={() => { setTab('friends'); setStatusMsg('साथी छानेर च्याट सुरु गर्नुहोस्।'); }} className="min-w-0 rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-500/20 to-blue-700/20 px-2 py-3 text-center shadow-lg shadow-blue-950/15 active:scale-[0.98]">
               <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-500 text-white shadow-md"><MessageSquare className="h-5 w-5" /></span>
@@ -838,17 +838,20 @@ export const SocialDrawer: React.FC<Props> = ({
           ? 'flex-1 min-w-0 min-h-0 w-full overflow-hidden p-2.5 flex flex-col'
           : 'flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto p-3 space-y-4'}>
           {!currentUser ? (
-            <div className="p-5 rounded-2xl bg-[#17212D] border border-white/10 text-center space-y-3">
-              <p className="text-sm text-[#CBBBA6]">
-                साथी थप्न, फ्रेन्ड रिक्वेस्ट पठाउन र च्याट गर्न पहिले साइन-इन गर्नुहोस्।
-              </p>
-              <button
-                type="button"
-                onClick={onRequireLogin}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
-              >
-                साइन-इन / प्रोफाइल बनाउनुहोस्
-              </button>
+            <div className="flex-1 min-h-0 overflow-y-auto bg-gradient-to-b from-[#101E35] via-[#111B2B] to-[#17162F] px-5 py-7">
+              <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center text-center">
+                <div className="mb-5 flex h-24 w-24 items-center justify-center rounded-[2rem] border border-cyan-200/30 bg-gradient-to-br from-cyan-400/25 via-blue-500/25 to-violet-500/35 text-5xl font-black text-white shadow-2xl shadow-blue-950/40">G</div>
+                <p className="text-[11px] font-bold tracking-[0.28em] text-cyan-200/75">WELCOME TO</p>
+                <h1 className="mt-2 text-3xl font-black tracking-tight text-white">G Chautari</h1>
+                <p className="mt-3 max-w-xs text-sm leading-6 text-slate-300">साथीहरूसँग जोडिनुहोस्, कुरा गर्नुहोस् र आफ्नो AI साथी G सँग भेट्नुहोस्।</p>
+                <div className="mt-8 grid w-full grid-cols-3 gap-2">
+                  <div className="rounded-2xl border border-sky-300/15 bg-sky-400/10 px-2 py-4"><MessageSquare className="mx-auto h-6 w-6 text-sky-300"/><span className="mt-2 block text-xs font-semibold text-white">Chat</span></div>
+                  <div className="rounded-2xl border border-emerald-300/15 bg-emerald-400/10 px-2 py-4"><Phone className="mx-auto h-6 w-6 text-emerald-300"/><span className="mt-2 block text-xs font-semibold text-white">Call</span></div>
+                  <div className="rounded-2xl border border-violet-300/15 bg-violet-400/10 px-2 py-4"><Bot className="mx-auto h-6 w-6 text-violet-300"/><span className="mt-2 block text-xs font-semibold text-white">G AI</span></div>
+                </div>
+                <button type="button" onClick={onRequireLogin} className="mt-8 w-full rounded-2xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-4 text-sm font-bold text-white shadow-xl shadow-blue-950/30 active:scale-[0.99]">Login / Sign Up</button>
+                <p className="mt-3 text-[11px] text-slate-400">Private र Group Chat मा प्रवेश गर्न Login गर्नुहोस्।</p>
+              </div>
             </div>
           ) : tab === 'friends' ? (
             <>
