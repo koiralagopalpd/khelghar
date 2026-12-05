@@ -53,6 +53,8 @@ import { createInitialCarromState } from './games/CarromGame';
 import { createInitialTayalChalState } from './games/TayalChalGame';
 import { PrivateRoomMusic } from './PrivateRoomMusic';
 import { PrivateCall } from './PrivateCall';
+import { NotificationsCenter } from './NotificationsCenter';
+import type { AppNotification } from '../lib/cloudflareService';
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
 
@@ -682,6 +684,16 @@ export const SocialDrawer: React.FC<Props> = ({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {tab !== 'chat' && currentUser && (
+              <NotificationsCenter currentUser={currentUser} onOpenNotification={async (item: AppNotification) => {
+                if (item.type === 'friend_request') { setTab('friends'); setStatusMsg('नयाँ साथी अनुरोध आएको छ। Friend Requests मा हेर्नुहोस्।'); return; }
+                const uid = item.actorUid;
+                if (uid) {
+                  const friend = await getUserProfile(uid).catch(() => null);
+                  if (friend) { setActiveFriend(friend); setTab('chat'); }
+                }
+              }} />
+            )}
             {tab !== 'chat' && (
               <button type="button" onClick={onOpenProfile} className="rounded-xl border border-cyan-300/20 bg-gradient-to-br from-cyan-400/15 to-violet-400/15 p-2.5 text-cyan-100 shadow-lg shadow-cyan-950/20 hover:border-cyan-200/40 hover:bg-cyan-300/20 transition-all" aria-label="Profile and settings" title="Profile and settings">
                 <User className="h-5 w-5" />
