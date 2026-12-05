@@ -659,10 +659,14 @@ export const SocialDrawer: React.FC<Props> = ({
                 <ArrowLeft className="h-4 w-4" />
               </button>
             )}
+            {tab !== 'chat' && (
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-cyan-200/20 bg-gradient-to-br from-cyan-400/25 via-blue-500/20 to-violet-500/30 text-lg font-black text-cyan-100 shadow-lg shadow-cyan-950/30">G</div>
+            )}
             <div className="min-w-0">
-              <h2 className="font-display text-sm font-semibold text-amber-100 leading-tight truncate">
+              <h2 className="font-display text-sm font-bold tracking-wide text-white leading-tight truncate">
                 {tab === 'chat' && activeFriend ? activeFriend.displayName : 'G CHAUTARI'}
               </h2>
+              {tab !== 'chat' && <p className="mt-0.5 text-[10px] tracking-wide text-cyan-100/60">MESSAGES · CALLS · GAMES</p>}
               {tab === 'chat' && activeFriend && (
                 <div className="mt-0.5 flex items-center gap-1.5">
                   <span
@@ -785,7 +789,7 @@ export const SocialDrawer: React.FC<Props> = ({
           ) : tab === 'friends' ? (
             <>
               {/* Search by exact @username */}
-              <form onSubmit={handleSearch} className="space-y-2">
+              <form onSubmit={handleSearch} className="space-y-2 rounded-2xl border border-cyan-300/10 bg-gradient-to-br from-[#1A2A3A] to-[#1B2032] p-3 shadow-lg shadow-black/10">
                 <label className="block text-xs font-medium text-[#CBBBA6]">
                   साथी खोज्नुहोस् (@username)
                 </label>
@@ -925,8 +929,8 @@ export const SocialDrawer: React.FC<Props> = ({
               )}
 
               {/* G appears as a normal friend; games are started from inside its Private Room. */}
-              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); } }} className="rounded-xl border border-sky-400/30 bg-[#172C3C] p-3 flex items-center gap-3 cursor-pointer hover:bg-violet-900/30 focus:outline-none focus:ring-2 focus:ring-violet-400/60">
-                <div className="w-9 h-9 rounded-full bg-sky-600 flex items-center justify-center text-lg">🤖</div>
+              <div role="button" tabIndex={0} onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveFriend(KHELGHAR_CONTACT); setMessages([]); setInviteError(''); setShowKhelgharGamePicker(false); setTab('chat'); } }} className="rounded-2xl border border-violet-300/20 bg-gradient-to-r from-[#252345] via-[#1C2940] to-[#172C3C] p-3.5 flex items-center gap-3 cursor-pointer shadow-lg shadow-violet-950/20 hover:border-violet-200/40 hover:brightness-110 transition-all focus:outline-none focus:ring-2 focus:ring-violet-400/60">
+                <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-violet-500 to-cyan-500 flex items-center justify-center text-lg font-black text-white shadow-md">G</div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-bold text-sky-100">G</span>
@@ -938,9 +942,10 @@ export const SocialDrawer: React.FC<Props> = ({
 
               {/* Accepted Friends List */}
               <div className="space-y-2">
-                <h3 className="text-xs font-semibold text-[#CBBBA6]">
-                  Chats ({friends.length + 1})
-                </h3>
+                <div className="flex items-center justify-between px-1">
+                  <h3 className="text-xs font-bold tracking-wide text-slate-100">RECENT CHATS</h3>
+                  <span className="rounded-full border border-cyan-300/15 bg-cyan-300/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-100">{friends.length + 1}</span>
+                </div>
                 {friends.length === 0 ? (
                   <p className="text-xs text-[#8C7A68] py-3">
                     माथि username खोजेर साथी थप्नुहोस्।
@@ -971,12 +976,12 @@ export const SocialDrawer: React.FC<Props> = ({
                             setTab('chat');
                           }
                         }}
-                        className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-[#202B38] to-[#1A2531] border border-white/[0.07] flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400/25 hover:bg-white/10 active:bg-white/15 transition-all focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                        className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-[#1D2B3B] via-[#202A3A] to-[#202238] border border-white/[0.08] flex items-center justify-between gap-3 cursor-pointer hover:border-cyan-300/25 hover:from-[#263A4F] hover:to-[#292844] active:bg-white/15 transition-all shadow-md shadow-black/10 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="relative shrink-0">
                             <div
-                              className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold"
+                              className="w-10 h-10 rounded-2xl flex items-center justify-center text-white text-sm font-bold shadow-md ring-1 ring-white/15"
                               style={{ backgroundColor: fr.avatarColor }}
                             >
                               {fr.displayName.slice(0, 1).toUpperCase()}
