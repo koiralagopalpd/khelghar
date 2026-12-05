@@ -168,6 +168,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
+  const [gProfileComplete, setGProfileComplete] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -1123,17 +1124,17 @@ export const SocialDrawer: React.FC<Props> = ({
                   {/* Messages Feed */}
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
-                      <GOnboarding />
-                      <button type="button" disabled={hasUnresolvedRoom} onClick={() => {
+                      <GOnboarding onComplete={setGProfileComplete} />
+                      <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
                       }} className="w-full rounded-xl border border-violet-400/30 bg-sky-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
-                        🎮 G सँग खेल्नुहोस्
+                        {gProfileComplete ? '🎮 G सँग खेल्नुहोस्' : '🔒 नाम र उमेर बताएपछि खेल्न मिल्छ'}
                       </button>
                       {showKhelgharGamePicker && (
                         <div className="relative z-20 grid grid-cols-2 gap-2 rounded-xl border border-violet-300/30 bg-[#171B31] p-2 shadow-xl">
                           {GAMES_CATALOG.map((game) => (
-                            <button key={game.id} type="button" disabled={hasUnresolvedRoom}
+                            <button key={game.id} type="button" disabled={hasUnresolvedRoom || !gProfileComplete}
                               onClick={() => { onStartAiGame(game.id); onClose(); }}
                               className="rounded-lg border border-violet-500/25 bg-sky-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
                               {game.titleNe}
