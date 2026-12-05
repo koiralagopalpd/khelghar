@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -1043,21 +1044,31 @@ export const SocialDrawer: React.FC<Props> = ({
                         <div className="px-2 py-1 text-[10px] text-emerald-300">{statusMsg}</div>
                       )}
 
-                      {showInvitePicker && (
-                        <div className="relative z-20 grid grid-cols-2 gap-2 p-2 rounded-xl bg-[#101B2A] border border-cyan-300/25 shadow-xl shadow-black/40">
-                          {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
-                            <button
-                              key={g.id}
-                              type="button"
-                              disabled={inviting}
-                              onClick={() => handleInviteFriendToGame(g.id)}
-                              className="p-3 rounded-xl bg-gradient-to-br from-[#263B50] to-[#252342] border border-white/10 hover:border-cyan-300/40 hover:from-[#304C65] text-left text-xs text-[#F5EFE6] cursor-pointer transition-all shadow-md"
-                            >
-                              <div className="font-semibold">{g.titleNe}</div>
-                              <div className="text-[10px] text-[#A89682]">{g.titleEn}</div>
-                            </button>
-                          ))}
-                        </div>
+                      {showInvitePicker && createPortal(
+                        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 p-4" role="dialog" aria-modal="true" aria-label="खेल छान्नुहोस्">
+                          <button type="button" aria-label="बन्द गर्नुहोस्" className="absolute inset-0 h-full w-full cursor-default" onClick={() => setShowInvitePicker(false)} />
+                          <div className="relative z-[1] max-h-[75dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-cyan-300/30 bg-[#101B2A] p-3 shadow-2xl shadow-black/70">
+                            <div className="mb-3 flex items-center justify-between">
+                              <span className="text-sm font-bold text-cyan-100">खेल छान्नुहोस्</span>
+                              <button type="button" onClick={() => setShowInvitePicker(false)} className="rounded-lg px-3 py-1.5 text-xs text-white/75 hover:bg-white/10">बन्द ✕</button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
+                                <button
+                                  key={g.id}
+                                  type="button"
+                                  disabled={inviting}
+                                  onClick={() => handleInviteFriendToGame(g.id)}
+                                  className="min-h-16 rounded-xl border border-white/10 bg-gradient-to-br from-[#263B50] to-[#252342] p-3 text-left text-xs text-[#F5EFE6] shadow-md transition-all hover:border-cyan-300/40 hover:from-[#304C65] disabled:opacity-50"
+                                >
+                                  <div className="font-semibold">{g.titleNe}</div>
+                                  <div className="text-[10px] text-[#A89682]">{g.titleEn}</div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>,
+                        document.body
                       )}
                     </div>
                   )}
