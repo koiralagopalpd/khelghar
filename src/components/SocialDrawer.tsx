@@ -55,6 +55,8 @@ import { PrivateRoomMusic } from './PrivateRoomMusic';
 import { PrivateCall } from './PrivateCall';
 import { NotificationsCenter } from './NotificationsCenter';
 import type { AppNotification } from '../lib/cloudflareService';
+import { GOnboarding } from './GOnboarding';
+
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
 
@@ -1093,9 +1095,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   {/* Messages Feed */}
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
-                      <div className="rounded-xl border border-sky-400/25 bg-violet-950/20 p-3 text-center text-xs text-violet-100">
-                        🤖 नमस्ते! G को Private Room खुल्यो। AI कुराकानी अर्को चरणमा जोडिनेछ।
-                      </div>
+                      <GOnboarding />
                       <button type="button" disabled={hasUnresolvedRoom} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
