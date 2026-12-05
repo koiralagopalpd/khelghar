@@ -1,0 +1,37 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS families (
+  id TEXT PRIMARY KEY,
+  created_by TEXT NOT NULL REFERENCES users(uid),
+  pin_salt TEXT,
+  pin_hash TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS family_members (
+  id TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+  uid TEXT REFERENCES users(uid) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('parent','child')),
+  relation TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','accepted')),
+  invited_by TEXT REFERENCES users(uid),
+  invited_to_uid TEXT REFERENCES users(uid),
+  grade TEXT NOT NULL DEFAULT '',
+  daily_minutes INTEGER NOT NULL DEFAULT 30,
+  created_at INTEGER NOT NULL,
+  accepted_at INTEGER,
+  UNIQUE(family_id,uid)
+);
+CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status);
+
+CREATE TABLE IF NOT EXISTS family_child_usage (
+  member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE,
+  usage_date TEXT NOT NULL,
+  used_minutes INTEGER NOT NULL DEFAULT 0,
+  extra_minutes INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(member_id,usage_date)
+);
