@@ -78,11 +78,14 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         <div className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {
             const Icon = iconFor(item.type);
-            return <button key={item.id} type="button" onClick={() => void openItem(item)} className={`flex w-full items-start gap-3 border-b border-white/[0.06] px-4 py-3 text-left hover:bg-white/[0.05] ${item.readAt ? 'opacity-65' : 'bg-cyan-400/[0.06]'}`}>
-              <span className="mt-0.5 rounded-xl bg-cyan-400/10 p-2 text-cyan-200"><Icon className="h-4 w-4"/></span>
-              <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-cyan-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
-              {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-cyan-300"/>}
-            </button>;
+            return <div key={item.id} className={`border-b border-white/[0.06] ${item.readAt ? 'opacity-65' : 'bg-cyan-400/[0.06]'}`}>
+              <button type="button" onClick={() => void openItem(item)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-white/[0.05]">
+                <span className="mt-0.5 rounded-xl bg-cyan-400/10 p-2 text-cyan-200"><Icon className="h-4 w-4"/></span>
+                <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-cyan-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
+                {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-cyan-300"/>}
+              </button>
+              {item.type === 'missed_call' && item.actorUid && <div className="flex justify-end px-4 pb-3"><button type="button" onClick={() => { void markNotificationRead(item.id, true).catch(() => {}); setItems(prev => prev.map(x => x.id === item.id ? { ...x, readAt: Date.now(), actedAt: Date.now() } : x)); setOpen(false); window.dispatchEvent(new CustomEvent('khelghar:start-call', { detail: { friendUid: item.actorUid, mode: item.actionData?.mode === 'video' ? 'video' : 'audio' } })); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500">Call Back</button></div>}
+            </div>;
           })}
         </div>
       </section>
