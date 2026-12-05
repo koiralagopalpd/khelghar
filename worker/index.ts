@@ -5,6 +5,22 @@ const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,
 let chatHidesReady:Promise<void>|null=null;
 let pushTableReady:Promise<void>|null=null;
 let gAiProfileSchemaReady:Promise<void>|null=null;
+let familySchemaReady:Promise<void>|null=null;
+async function ensureFamilySchema(db:D1Database){
+ if(!familySchemaReady)familySchemaReady=(async()=>{
+  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid), pin_salt TEXT, pin_hash TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid), invited_to_uid TEXT REFERENCES users(uid), grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
+ })().catch(e=>{familySchemaReady=null;throw e;});
+ await familySchemaReady;
+}
+async function familyPinMatches(db:D1Database,familyId:string,pin:string){
+ const row=await db.prepare("SELECT pin_salt,pin_hash FROM families WHERE id=?").bind(familyId).first<any>();
+ if(!row?.pin_salt||!row?.pin_hash)return false;
+ return await digest(String(row.pin_salt)+":"+pin)===row.pin_hash;
+}
+
 async function ensurePushTable(db:D1Database){if(!pushTableReady)pushTableReady=db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{pushTableReady=null;throw e;});await pushTableReady;}
 function b64urlDecode(value:string){const s=value.replace(/-/g,"+").replace(/_/g,"/");return Uint8Array.from(atob(s+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
 function b64urlEncode(value:Uint8Array){return btoa(String.fromCharCode(...value)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
@@ -75,6 +91,102 @@ export default {
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);if(!user.dateOfBirth||user.termsVersion!==LEGAL_VERSION||!user.termsAcceptedAt)return json({error:"एप प्रयोग गर्नुअघि जन्ममिति, Terms & Conditions र Privacy Policy पूरा गर्नुहोस्।",code:"LEGAL_PROFILE_REQUIRED"},403);
 
+
+    if(path==="/api/family"&&(req.method==="GET"||req.method==="POST")){
+      await ensureFamilySchema(env.DB);
+      if(req.method==="GET"){
+        const rows=await env.DB.prepare("SELECT fm.id,fm.family_id AS familyId,fm.uid,fm.role,fm.relation,fm.display_name AS displayName,fm.status,fm.invited_by AS invitedBy,fm.invited_to_uid AS invitedToUid,fm.grade,fm.daily_minutes AS dailyMinutes,fm.created_at AS createdAt,fm.accepted_at AS acceptedAt FROM family_members fm WHERE fm.uid=? OR (fm.role='child' AND fm.family_id IN (SELECT family_id FROM family_members WHERE uid=? AND status='accepted' AND role='parent')) ORDER BY fm.created_at").bind(user.uid,user.uid).all<any>();
+        const members=rows.results||[];
+        const familyIds=[...new Set(members.map((x:any)=>x.familyId))];
+        const families=[];
+        for(const familyId of familyIds){
+          const family=await env.DB.prepare("SELECT id,created_by AS createdBy,pin_hash IS NOT NULL AS pinConfigured,created_at AS createdAt FROM families WHERE id=?").bind(familyId).first<any>();
+          const all=await env.DB.prepare("SELECT id,uid,role,relation,display_name AS displayName,status,invited_by AS invitedBy,invited_to_uid AS invitedToUid,grade,daily_minutes AS dailyMinutes,created_at AS createdAt,accepted_at AS acceptedAt FROM family_members WHERE family_id=? ORDER BY role,created_at").bind(familyId).all<any>();
+          families.push({...family,members:all.results||[]});
+        }
+        return json({families});
+      }
+      const b=await req.json() as any,action=String(b.action||""),now=Date.now();
+      if(action==="invite_parent"){
+        const targetUid=String(b.targetUid||""),ownRelation=["father","mother"].includes(b.ownRelation)?b.ownRelation:"parent",targetRelation=["father","mother"].includes(b.targetRelation)?b.targetRelation:"parent";
+        if(!targetUid||targetUid===user.uid)return json({error:"आफूलाई परिवारमा जोड्न मिल्दैन।"},400);
+        const friendship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?))").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
+        if(!friendship)return json({error:"परिवारमा जोड्नुअघि उहाँसँग साथी बन्नु आवश्यक छ।"},403);
+        let parent=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();
+        let familyId=parent?.familyId;
+        if(!familyId){familyId=crypto.randomUUID();await env.DB.prepare("INSERT INTO families(id,created_by,created_at,updated_at) VALUES(?,?,?,?)").bind(familyId,user.uid,now,now).run();await env.DB.prepare("INSERT INTO family_members(id,family_id,uid,role,relation,display_name,status,created_at,accepted_at) VALUES(?,?,?,'parent',?,?,'accepted',?,?)").bind(crypto.randomUUID(),familyId,user.uid,ownRelation,String(user.displayName||user.username||"अभिभावक").slice(0,60),now,now).run();}
+        const count=await env.DB.prepare("SELECT COUNT(*) AS n FROM family_members WHERE family_id=? AND role='parent' AND status IN ('pending','accepted')").bind(familyId).first<any>();
+        if(Number(count?.n||0)>=2)return json({error:"यो परिवारमा दुई अभिभावक पहिले नै जोडिएका छन्।"},409);
+        const target=await env.DB.prepare("SELECT username,display_name AS displayName FROM users WHERE uid=? AND username IS NOT NULL").bind(targetUid).first<any>();
+        if(!target)return json({error:"प्रयोगकर्ता भेटिएन।"},404);
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO family_members(id,family_id,uid,role,relation,display_name,status,invited_by,created_at) VALUES(?,?,?,'parent',?,?, 'pending',?,?)").bind(id,familyId,targetUid,targetRelation,String(target.displayName||target.username).slice(0,60),user.uid,now).run();
+        await addNotification(env.DB,{uid:targetUid,type:"family_invite",title:"Family मा जोडिने अनुरोध",body:String(user.displayName||user.username)+" ले तपाईंलाई परिवारमा जोड्न अनुरोध पठाउनुभयो।",actorUid:user.uid,actorName:String(user.displayName||user.username),targetId:familyId,actionData:{familyId,memberId:id},dedupeKey:"family-invite:"+id});
+        await sendPushToUser(env,targetUid,{title:"G CHAUTARI · Family",body:"तपाईंलाई परिवारमा जोडिने अनुरोध आएको छ।",tag:"family-"+id,url:"/"});
+        return json({ok:true,familyId,memberId:id});
+      }
+      if(action==="accept_parent"){
+        const memberId=String(b.memberId||"");
+        const invite=await env.DB.prepare("SELECT family_id AS familyId,invited_by AS invitedBy FROM family_members WHERE id=? AND uid=? AND role='parent' AND status='pending'").bind(memberId,user.uid).first<any>();
+        if(!invite)return json({error:"अनुरोध उपलब्ध छैन।"},404);
+        const friendship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?))").bind(user.uid,invite.invitedBy,invite.invitedBy,user.uid).first<any>();
+        if(!friendship)return json({error:"दुवै पहिले साथी हुनुपर्छ।"},403);
+        const count=await env.DB.prepare("SELECT COUNT(*) AS n FROM family_members WHERE family_id=? AND role='parent' AND status='accepted'").bind(invite.familyId).first<any>();
+        if(Number(count?.n||0)>=2)return json({error:"परिवारमा दुई अभिभावक पहिल्यै छन्।"},409);
+        await env.DB.prepare("UPDATE family_members SET status='accepted',accepted_at=? WHERE id=? AND uid=?").bind(now,memberId,user.uid).run();
+        return json({ok:true,familyId:invite.familyId});
+      }
+      if(action==="add_child"){
+        const familyId=String(b.familyId||""),name=String(b.displayName||"").trim().slice(0,60),grade=String(b.grade||"").trim().slice(0,24);
+        if(!name)return json({error:"बच्चाको नाम आवश्यक छ।"},400);
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent)return json({error:"परिवारको अभिभावक मात्र बच्चा थप्न सक्छ।"},403);
+        const other=await env.DB.prepare("SELECT uid FROM family_members WHERE family_id=? AND role='parent' AND status='accepted' AND uid<>? LIMIT 1").bind(familyId,user.uid).first<any>();
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO family_members(id,family_id,role,relation,display_name,status,invited_by,invited_to_uid,grade,created_at,accepted_at) VALUES(?,?,'child','child',?,?,?,?,?,?,?)").bind(id,familyId,name,other?"pending":"accepted",user.uid,other?.uid||null,grade,now,other?null:now).run();
+        if(other)await addNotification(env.DB,{uid:other.uid,type:"family_child_approval",title:"बच्चाको Profile स्वीकृति",body:name+" लाई परिवारको बच्चाको रूपमा जोड्न स्वीकृति चाहिन्छ।",actorUid:user.uid,actorName:String(user.displayName||user.username),targetId:id,actionData:{familyId,memberId:id},dedupeKey:"family-child:"+id});
+        return json({ok:true,memberId:id,status:other?"pending":"accepted"});
+      }
+      if(action==="respond_child"){
+        const memberId=String(b.memberId||""),approve=b.approve===true;
+        const child=await env.DB.prepare("SELECT family_id AS familyId,invited_by AS invitedBy FROM family_members WHERE id=? AND role='child' AND status='pending' AND invited_to_uid=?").bind(memberId,user.uid).first<any>();
+        if(!child)return json({error:"स्वीकृति अनुरोध भेटिएन।"},404);
+        if(approve)await env.DB.prepare("UPDATE family_members SET status='accepted',accepted_at=? WHERE id=?").bind(now,memberId).run();
+        else await env.DB.prepare("DELETE FROM family_members WHERE id=?").bind(memberId).run();
+        return json({ok:true});
+      }
+      if(action==="set_pin"){
+        const familyId=String(b.familyId||""),pin=String(b.pin||""),oldPin=String(b.oldPin||"");
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
+        if(!/^\d{4,8}$/.test(pin))return json({error:"PIN ४ देखि ८ अंकको हुनुपर्छ।"},400);
+        const existing=await env.DB.prepare("SELECT pin_hash FROM families WHERE id=?").bind(familyId).first<any>();
+        if(existing?.pin_hash&&!await familyPinMatches(env.DB,familyId,oldPin))return json({error:"पुरानो PIN मिलेन।"},403);
+        const salt=b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
+        await env.DB.prepare("UPDATE families SET pin_salt=?,pin_hash=?,updated_at=? WHERE id=?").bind(salt,await digest(salt+":"+pin),now,familyId).run();
+        return json({ok:true});
+      }
+      if(action==="set_child_limit"||action==="grant_extra"){
+        const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
+        if(!await familyPinMatches(env.DB,familyId,pin))return json({error:"PIN मिलेन।"},403);
+        const child=await env.DB.prepare("SELECT id FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
+        if(!child)return json({error:"बच्चाको Profile भेटिएन।"},404);
+        if(action==="set_child_limit"){
+          const minutes=Number(b.minutes);
+          if(!Number.isInteger(minutes)||minutes<5||minutes>30)return json({error:"दैनिक समय ५ देखि ३० मिनेट हुनुपर्छ।"},400);
+          await env.DB.prepare("UPDATE family_members SET daily_minutes=? WHERE id=?").bind(minutes,memberId).run();
+        }else{
+          const extra=Number(b.minutes||15);
+          if(!Number.isInteger(extra)||extra<1||extra>15)return json({error:"थप समय बढीमा १५ मिनेट हुन सक्छ।"},400);
+          const date=new Date().toISOString().slice(0,10);
+          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,?,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET extra_minutes=MIN(15,extra_minutes+excluded.extra_minutes),updated_at=excluded.updated_at").bind(memberId,date,extra,now).run();
+        }
+        return json({ok:true});
+      }
+      return json({error:"Family operation not supported"},400);
+    }
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
       if(!gAiProfileSchemaReady)gAiProfileSchemaReady=(async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}})().catch(e=>{gAiProfileSchemaReady=null;throw e;});
       await gAiProfileSchemaReady;
