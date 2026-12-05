@@ -217,15 +217,14 @@ export class GameRoomHub {
     let event: any;
     try { event = JSON.parse(message); } catch { return; }
     const attachment=(socket as any).deserializeAttachment() as {uid?:string}|null;
+    if (event?.type === "call:heartbeat") {
+      if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
+      return;
+    }
     const roomNow=await this.state.storage.get<any>("room");
     if(!attachment?.uid||!roomNow?.playerUids?.includes(attachment.uid)){try{socket.close(1008,"room membership required");}catch{}return;}
     if (event?.type === "room:get") {
       try { socket.send(JSON.stringify({type:"room:state",room:normalizeAiPlayerName(roomNow),serverAt:Date.now()})); } catch {}
-      return;
-    }
-    if (event?.type === "call:heartbeat") {
-      const attachment = (socket as any).deserializeAttachment() as {uid?:string} | null;
-      if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
       return;
     }
     if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
