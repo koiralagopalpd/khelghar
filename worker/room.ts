@@ -103,10 +103,11 @@ export class GameRoomHub {
         if (!room || typeof room !== "object" || typeof room.id !== "string" || !["waiting","playing","finished"].includes(room.status) || !Number.isInteger(room.moveCount) || !Number.isInteger(room.currentTurnSeat) || !room.gameState || typeof room.gameState!=="object" || JSON.stringify(room.gameState).length>100000) return new Response("Invalid room state", {status:400});
         const existing = await this.state.storage.get<any>("room");
         const actor = request.headers.get("x-user-id") || "";
+        const newIds:string[] = room.playerUids || [];
         if (existing) {
           if (existing.status === "finished") return Response.json({error:"खेल सकिएको छ। अब परिवर्तन गर्न मिल्दैन।"},{status:409});
           if (room.id !== existing.id || room.roomCode !== existing.roomCode || room.hostUid !== existing.hostUid || room.hostName !== existing.hostName || room.gameType !== existing.gameType || room.maxPlayers !== existing.maxPlayers || room.isPublic !== existing.isPublic || room.createdAt !== existing.createdAt) return new Response("Immutable room fields cannot change",{status:403});
-          const oldIds:string[] = existing.playerUids || [], newIds:string[] = room.playerUids || [];
+          const oldIds:string[] = existing.playerUids || [];
           const idsChanged=JSON.stringify(oldIds)!==JSON.stringify(newIds);
           if (idsChanged) {
             const removed=oldIds.filter(x=>!newIds.includes(x)), added=newIds.filter(x=>!oldIds.includes(x));
