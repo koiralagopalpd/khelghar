@@ -4,6 +4,7 @@ import { Award, Check, Copy, Edit3, LogOut, Mail, RefreshCw, ShieldCheck, Trophy
 
 import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/cloudflareService';
 import { UserProfile } from '../types/game';
+import FamilyProfilePanel from './FamilyProfilePanel';
 
 interface Props {
   isOpen: boolean;
@@ -589,6 +590,8 @@ export const AuthProfileModal: React.FC<Props> = ({
                 <span className="font-mono-tabular text-[#F5EFE6]">{profile.carromWins} जीत</span>
               </div>
             </div>
+
+            <FamilyProfilePanel uid={profile.uid} />
 
             <div className="flex items-center justify-between pt-2 border-t border-white/10">
               <span className="text-xs text-[#A89682] flex items-center gap-1">
