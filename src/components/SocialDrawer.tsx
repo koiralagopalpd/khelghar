@@ -750,7 +750,7 @@ export const SocialDrawer: React.FC<Props> = ({
             {tab === 'chat' && !childMode && (
               <button
                 type="button"
-                onClick={() => setTab('friends')
+                onClick={() => setTab('friends')}
                 aria-label="साथी सूचीमा फर्कनुहोस्"
                 className="shrink-0 rounded-lg p-1.5 text-amber-200 hover:bg-white/10"
               >
