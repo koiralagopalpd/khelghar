@@ -1,0 +1,91 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
+import type { UserProfile } from '../types/game';
+import { getNotifications, markAllNotificationsRead, markNotificationRead, savePushSubscription, type AppNotification } from '../lib/cloudflareService';
+
+type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
+function decodeKey(value: string) {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+}
+async function syncPushSubscription() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return;
+  const keyResponse = await fetch('/api/push/public-key', { credentials: 'include' });
+  if (!keyResponse.ok) return;
+  const { publicKey } = await keyResponse.json() as { publicKey: string };
+  const registration = await navigator.serviceWorker.register('/sw.js');
+  let subscription = await registration.pushManager.getSubscription();
+  if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeKey(publicKey) });
+  const json = subscription.toJSON();
+  if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
+    await savePushSubscription({ endpoint: json.endpoint, expirationTime: json.expirationTime, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } });
+  }
+}
+const iconFor = (type: string) => type === 'message' ? MessageCircle : type === 'incoming_call' || type === 'missed_call' ? Phone : type === 'friend_request' ? UserPlus : type === 'game_invite' ? Gamepad2 : Users;
+export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotification }) => {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<AppNotification[]>([]);
+  const [pushState, setPushState] = useState<'idle'|'working'|'enabled'|'denied'|'unsupported'|'error'>('idle');
+  const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
+  const refresh = useCallback(async () => { if (!currentUser) { setItems([]); return; } try { setItems(await getNotifications()); } catch {} }, [currentUser?.uid]);
+  useEffect(() => { void refresh(); if (!currentUser) return; const timer = window.setInterval(refresh, 12000); return () => clearInterval(timer); }, [refresh, currentUser?.uid]);
+  useEffect(() => {
+    if (!currentUser || !('Notification' in window)) { setPushState('unsupported'); return; }
+    if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
+    else if (Notification.permission === 'denied') setPushState('denied');
+  }, [currentUser?.uid]);
+  const enablePush = async () => {
+    if (!('Notification' in window)) { setPushState('unsupported'); return; }
+    setPushState('working');
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === 'granted') { await syncPushSubscription(); setPushState('enabled'); }
+      else if (permission === 'denied') setPushState('denied');
+      else setPushState('idle');
+    } catch { setPushState('error'); }
+  };
+  const openItem = async (item: AppNotification) => {
+    if (!item.readAt) {
+      await markNotificationRead(item.id, true).catch(() => {});
+      setItems(prev => prev.map(x => x.id === item.id ? { ...x, readAt: Date.now(), actedAt: Date.now() } : x));
+    }
+    setOpen(false);
+    onOpenNotification(item);
+  };
+  const markAll = async () => {
+    await markAllNotificationsRead().catch(() => {});
+    setItems(prev => prev.map(x => ({ ...x, readAt: x.readAt || Date.now() })));
+  };
+  if (!currentUser) return null;
+  return <>
+    <button type="button" onClick={() => setOpen(true)} aria-label="Notifications" title="Notifications" className="relative rounded-xl border border-cyan-300/20 bg-white/5 p-2.5 text-cyan-100 hover:bg-white/10">
+      <Bell className="h-5 w-5" />
+      {unread > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white">{unread > 99 ? '99+' : unread}</span>}
+    </button>
+    {open && <div className="fixed inset-0 z-[12000] flex items-start justify-center bg-black/70 p-3 pt-[max(12px,env(safe-area-inset-top))]" onPointerDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
+      <section className="mt-2 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#111923] shadow-2xl">
+        <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+          <div><h2 className="font-bold text-white">Notifications</h2><p className="text-[11px] text-slate-400">{unread} unread · saved to your account</p></div>
+          <div className="flex items-center gap-2"><button onClick={markAll} disabled={!unread} className="rounded-lg p-2 text-cyan-200 disabled:opacity-30" title="Mark all read"><CheckCheck className="h-4 w-4"/></button><button onClick={() => setOpen(false)} className="rounded-lg p-2 text-slate-300"><X className="h-5 w-5"/></button></div>
+        </header>
+        <div className="border-b border-white/10 px-4 py-3">
+          {pushState === 'enabled' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Push notifications enabled</div> :
+           pushState === 'denied' ? <p className="text-xs text-amber-200">Browser notifications are blocked. Allow them in your browser's Site settings.</p> :
+           pushState === 'unsupported' ? <p className="text-xs text-slate-400">Push notifications are not supported in this browser.</p> :
+           <button onClick={enablePush} disabled={pushState === 'working'} className="w-full rounded-xl bg-cyan-500/15 px-3 py-2 text-left text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25">{pushState === 'working' ? 'Enabling…' : 'Enable push notifications'}</button>}
+          {pushState === 'error' && <p className="mt-1 text-[11px] text-rose-300">Could not enable push. Please try again.</p>}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {
+            const Icon = iconFor(item.type);
+            return <button key={item.id} type="button" onClick={() => void openItem(item)} className={`flex w-full items-start gap-3 border-b border-white/[0.06] px-4 py-3 text-left hover:bg-white/[0.05] ${item.readAt ? 'opacity-65' : 'bg-cyan-400/[0.06]'}`}>
+              <span className="mt-0.5 rounded-xl bg-cyan-400/10 p-2 text-cyan-200"><Icon className="h-4 w-4"/></span>
+              <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-cyan-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
+              {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-cyan-300"/>}
+            </button>;
+          })}
+        </div>
+      </section>
+    </div>}
+  </>;
+};
