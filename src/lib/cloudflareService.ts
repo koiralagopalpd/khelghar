@@ -144,3 +144,15 @@ export async function markNotificationRead(id:string,acted=false):Promise<void>{
 export async function markAllNotificationsRead():Promise<void>{await api('/notifications/read-all','POST',{});}
 export async function savePushSubscription(subscription:CloudflarePushSubscriptionPayload):Promise<void>{await api('/push/subscribe','POST',{subscription});}
 export interface CloudflarePushSubscriptionPayload {endpoint:string;expirationTime?:number|null;keys:{p256dh:string;auth:string};}
+
+export interface GAIProfile {
+ preferredName:string; about:string; ageRange:string; language:string;
+ interests:string[]; behaviorStyle:string; memoryConsent:boolean; onboardingComplete:boolean; updatedAt?:number;
+}
+export async function getGAIProfile():Promise<GAIProfile|null>{
+ const r=await api<{profile:GAIProfile|null}>('/g/profile');
+ return r.profile;
+}
+export async function saveGAIProfile(profile:GAIProfile):Promise<void>{
+ await api('/g/profile','PUT',profile);
+}
