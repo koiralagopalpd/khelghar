@@ -13,6 +13,8 @@ async function ensureFamilySchema(db:D1Database){
   await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_sessions (token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, last_tick_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_profiles (member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
  })().catch(e=>{familySchemaReady=null;throw e;});
  await familySchemaReady;
 }
@@ -157,6 +159,50 @@ export default {
         if(approve)await env.DB.prepare("UPDATE family_members SET status='accepted',accepted_at=? WHERE id=?").bind(now,memberId).run();
         else await env.DB.prepare("DELETE FROM family_members WHERE id=?").bind(memberId).run();
         return json({ok:true});
+      }
+
+      if(action==="child_unlock"){
+        const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent||!await familyPinMatches(env.DB,familyId,pin))return json({error:"PIN मिलेन वा अभिभावक अनुमति छैन।"},403);
+        const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
+        if(!child)return json({error:"स्वीकृत बच्चाको Profile भेटिएन।"},404);
+        const date=new Date(now).toISOString().slice(0,10);
+        await env.DB.prepare("INSERT OR IGNORE INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,0,?)").bind(memberId,date,now).run();
+        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(memberId,date).first<any>();
+        const limit=Number(child.dailyMinutes||30)+Number(usage?.extraMinutes||0),remaining=Math.max(0,limit-Number(usage?.usedMinutes||0));
+        if(remaining<=0)return json({error:"आजको G प्रयोग समय सकियो। भोलि फेरि आउनुहोस्।",remainingMinutes:0},403);
+        const childToken=b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+        await env.DB.prepare("INSERT INTO family_child_sessions(token_hash,member_id,family_id,expires_at,last_tick_at,created_at) VALUES(?,?,?,?,?,?)").bind(await digest(childToken),memberId,familyId,now+8*60*60*1000,now,now).run();
+        return json({ok:true,childToken,child,remainingMinutes:remaining});
+      }
+      if(["child_profile_get","child_profile_save","child_tick","child_exit"].includes(action)){
+        const childToken=String(b.childToken||"");
+        if(!childToken)return json({error:"बच्चाको Session उपलब्ध छैन।"},401);
+        const tokenHash=await digest(childToken);
+        const session=await env.DB.prepare("SELECT s.member_id AS memberId,s.family_id AS familyId,s.expires_at AS expiresAt,s.last_tick_at AS lastTickAt,fm.display_name AS displayName,fm.grade,fm.daily_minutes AS dailyMinutes FROM family_child_sessions s JOIN family_members fm ON fm.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND fm.status='accepted' AND fm.role='child'").bind(tokenHash,now).first<any>();
+        if(!session)return json({error:"बच्चाको Session सकियो। अभिभावकको PIN फेरि राख्नुहोस्।"},401);
+        if(action==="child_exit"){await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({ok:true});}
+        const date=new Date(now).toISOString().slice(0,10);
+        const elapsed=Math.max(0,Math.min(10,Math.floor((now-Number(session.lastTickAt||now))/60000)));
+        if(elapsed>0){
+          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,?,0,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET used_minutes=used_minutes+excluded.used_minutes,updated_at=excluded.updated_at").bind(session.memberId,date,elapsed,now).run();
+          await env.DB.prepare("UPDATE family_child_sessions SET last_tick_at=? WHERE token_hash=?").bind(now,tokenHash).run();
+        }
+        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(session.memberId,date).first<any>();
+        const remaining=Math.max(0,Number(session.dailyMinutes||30)+Number(usage?.extraMinutes||0)-Number(usage?.usedMinutes||0));
+        if(remaining<=0){await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({error:"आजको G प्रयोग समय सकियो।",remainingMinutes:0},403);}
+        if(action==="child_profile_get"){
+          const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete FROM family_child_profiles WHERE member_id=?").bind(session.memberId).first<any>();
+          return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:{preferredName:session.displayName,about:"",language:"नेपाली",interests:[],behaviorStyle:"मिल्ने साथी",memoryConsent:false,onboardingComplete:false},child:{id:session.memberId,displayName:session.displayName,grade:session.grade},remainingMinutes:remaining});
+        }
+        if(action==="child_profile_save"){
+          const p=b.profile||{},preferredName=String(p.preferredName||session.displayName).trim().slice(0,60),about=String(p.about||"").trim().slice(0,300),language=String(p.language||"नेपाली").slice(0,32),interests=Array.isArray(p.interests)?p.interests.map((x:any)=>String(x).slice(0,40)).slice(0,12):[],behaviorStyle=String(p.behaviorStyle||"मिल्ने साथी").slice(0,80),memoryConsent=p.memoryConsent===true?1:0,onboardingComplete=p.onboardingComplete===true?1:0;
+          if(onboardingComplete&&!preferredName)return json({error:"नाम आवश्यक छ।"},400);
+          await env.DB.prepare("INSERT INTO family_child_profiles(member_id,preferred_name,about,language,interests,behavior_style,memory_consent,onboarding_complete,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(member_id) DO UPDATE SET preferred_name=excluded.preferred_name,about=excluded.about,language=excluded.language,interests=excluded.interests,behavior_style=excluded.behavior_style,memory_consent=excluded.memory_consent,onboarding_complete=excluded.onboarding_complete,updated_at=excluded.updated_at").bind(session.memberId,preferredName,about,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,now).run();
+          return json({ok:true,remainingMinutes:remaining});
+        }
+        return json({ok:true,remainingMinutes:remaining});
       }
       if(action==="set_pin"){
         const familyId=String(b.familyId||""),pin=String(b.pin||""),oldPin=String(b.oldPin||"");
