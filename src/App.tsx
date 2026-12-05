@@ -379,12 +379,18 @@ function GameShell() {
     const beat = () => {
       if (!stopped && navigator.onLine) void touchUserPresence(profile);
     };
-    beat();
-    const interval = window.setInterval(beat, 20_000);
+    let interval: ReturnType<typeof window.setInterval>;
+    const schedule = () => {
+      window.clearInterval(interval);
+      interval = window.setInterval(beat, document.visibilityState === 'visible' ? 20_000 : 60_000);
+    };
     const onOnline = () => beat();
     const onVisible = () => {
       if (document.visibilityState === 'visible') beat();
+      schedule();
     };
+    beat();
+    schedule();
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
