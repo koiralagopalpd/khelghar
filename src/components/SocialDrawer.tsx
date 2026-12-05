@@ -161,6 +161,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showChatMenu, setShowChatMenu] = useState(false);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
+  const chatMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const [deletingChat, setDeletingChat] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
@@ -271,9 +272,10 @@ export const SocialDrawer: React.FC<Props> = ({
   useEffect(() => {
     if (!showChatMenu) return;
     const closeOnOutsideTap = (event: PointerEvent) => {
-      if (chatMenuRef.current && !chatMenuRef.current.contains(event.target as Node)) {
-        setShowChatMenu(false);
-      }
+      const target = event.target as Node;
+      const insideTrigger = !!chatMenuRef.current?.contains(target);
+      const insidePortal = !!chatMenuPortalRef.current?.contains(target);
+      if (!insideTrigger && !insidePortal) setShowChatMenu(false);
     };
     document.addEventListener('pointerdown', closeOnOutsideTap);
     return () => document.removeEventListener('pointerdown', closeOnOutsideTap);
@@ -735,7 +737,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   <MoreVertical className="h-4 w-4" />
                 </button>
                 {showChatMenu && createPortal(
-                  <div className="fixed right-3 top-[4.5rem] z-[10000] w-52 rounded-xl border border-white/15 bg-[#253342] p-1.5 shadow-2xl">
+                  <div ref={chatMenuPortalRef} className="fixed right-3 top-[4.5rem] z-[10000] w-52 rounded-xl border border-white/15 bg-[#253342] p-1.5 shadow-2xl">
                     <button
                       type="button"
                       disabled={inviting || (hasUnresolvedRoom && !(activeRoom?.status === 'waiting' && activeRoom.playerUids.includes(currentUser?.uid || '')))}
