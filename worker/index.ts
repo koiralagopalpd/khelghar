@@ -246,8 +246,7 @@ export default {
       if(req.method==="GET"){
         // Chat-room content is private: membership or a direct pending invitation is required.
         // Public/waiting status must never grant access to conversation or room state.
-        const canAccess=(room:any)=>!!room&&(Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid)||
-          (room.status==="waiting"&&(room.gameState as any)?._invite?.toUid===user.uid));
+        const canAccess=(room:any)=>!!room&&Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid);
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){
           const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();
@@ -341,11 +340,10 @@ export default {
             const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();
             if(!row)return json({item:null});
             let room:any;try{room=JSON.parse(row.data);}catch{return json({error:"Room data is invalid"},500);}
-            const invitedUid=(room.gameState as any)?._invite?.toUid;
-            if(!room.playerUids?.includes(user.uid)&&!(room.status==="waiting"&&invitedUid===user.uid))return json({error:"Forbidden"},403);
+            if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
             return json({item:room});
           }
-          const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.isPublic||r.playerUids?.includes(user.uid))});
+          const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.playerUids?.includes(user.uid))});
         }
         if(req.method==="POST"){
           const input=body.room||body;const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
@@ -383,7 +381,7 @@ export default {
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
   if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);return env.GAME_ROOMS.get(id).fetch(new Request(new URL("/ws",req.url),req));}
-  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});return stub.fetch(new Request(new URL("/ws", req.url), req));}
+  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return stub.fetch(new Request(wsUrl.toString(),req));}
   return env.ASSETS.fetch(req);
  }
 };
