@@ -2088,7 +2088,7 @@ function GameShell() {
       />
 
       <SocialDrawer
-        isOpen={!activeGame}
+        isOpen={showSocialDrawer || !activeGame}
         onClose={() => setShowSocialDrawer(false)}
         onOpenProfile={() => setShowAuthModal(true)}
         currentUser={profile}
