@@ -333,12 +333,18 @@ export const SocialDrawer: React.FC<Props> = ({
       onRequireLogin();
       return;
     }
+    const username = searchQuery.trim().replace(/^@/, '');
+    if (!username) {
+      setSearchError('खोज्न username लेख्नुहोस्।');
+      setSearchResult(null);
+      return;
+    }
     setSearching(true);
     setSearchError('');
     setSearchResult(null);
     setStatusMsg('');
     try {
-      const found = await findUserByUsername(searchQuery);
+      const found = await findUserByUsername(username);
       if (!found) {
         setSearchError('यो username भएको खेलाडी फेला परेन।');
       } else {
@@ -788,6 +794,10 @@ export const SocialDrawer: React.FC<Props> = ({
                     <Search className="w-4 h-4 text-[#A89682] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
+                      required
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="username लेख्नुहोस्..."
@@ -796,7 +806,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
                   <button
                     type="submit"
-                    disabled={searching}
+                    disabled={searching || !searchQuery.trim()}
                     className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                   >
                     {searching ? '...' : 'खोज्नुहोस्'}
@@ -829,16 +839,22 @@ export const SocialDrawer: React.FC<Props> = ({
                       <div className="text-xs font-mono text-amber-300">@{searchResult.username}</div>
                     </div>
                   </div>
-                  {searchResult.uid !== currentUser?.uid && (
-                    <button
-                      type="button"
-                      onClick={() => handleSendFriendRequest(searchResult)}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>अनुरोध</span>
-                    </button>
-                  )}
+                  {(() => {
+                    const isSelf = searchResult.uid === currentUser.uid;
+                    const isFriend = friends.some((friend) => friend.uid === searchResult.uid);
+                    const isPending = outgoingRequests.some((request) => request.toUid === searchResult.uid);
+                    return (
+                      <button
+                        type="button"
+                        disabled={isSelf || isFriend || isPending}
+                        onClick={() => void handleSendFriendRequest(searchResult)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer disabled:bg-white/10 disabled:text-slate-400 disabled:cursor-not-allowed"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>{isSelf ? 'तपाईं' : isFriend ? 'पहिले नै साथी' : isPending ? 'अनुरोध पठाइयो' : 'अनुरोध'}</span>
+                      </button>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -927,7 +943,7 @@ export const SocialDrawer: React.FC<Props> = ({
                 </h3>
                 {friends.length === 0 ? (
                   <p className="text-xs text-[#8C7A68] py-3">
-                    माथि username खोजेर वा लिडरबोर्डबाट साथी थप्नुहोस्।
+                    माथि username खोजेर साथी थप्नुहोस्।
                   </p>
                 ) : (
                   orderedFriends.map((fr) => {
