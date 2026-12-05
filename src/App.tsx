@@ -1614,6 +1614,19 @@ function GameShell() {
     clearActiveSession();
   };
 
+  useEffect(() => {
+    const stopChildGame = () => {
+      if (!activeGame) return;
+      setShowExitChoiceModal(false);
+      setActiveGame(null);
+      setActiveRoom(null);
+      setShowSocialDrawer(true);
+      clearActiveSession();
+    };
+    window.addEventListener('gchautari:child-time-ended', stopChildGame);
+    return () => window.removeEventListener('gchautari:child-time-ended', stopChildGame);
+  }, [activeGame]);
+
   const handleAcceptIncomingChallenge = async () => {
     if (!incomingChallenge || !profile) return;
     if (hasUnresolvedRoom) {
