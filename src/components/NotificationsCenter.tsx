@@ -28,7 +28,20 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [pushState, setPushState] = useState<'idle'|'working'|'enabled'|'denied'|'unsupported'|'error'>('idle');
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
   const refresh = useCallback(async () => { if (!currentUser) { setItems([]); return; } try { setItems(await getNotifications()); } catch {} }, [currentUser?.uid]);
-  useEffect(() => { void refresh(); if (!currentUser) return; const timer = window.setInterval(refresh, 12000); return () => clearInterval(timer); }, [refresh, currentUser?.uid]);
+  useEffect(() => {
+    if (!currentUser) { setItems([]); return; }
+    void refresh();
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const schedule = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      if (document.visibilityState === 'visible') timer = window.setInterval(() => { void refresh(); }, 60000);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); schedule(); };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [refresh, currentUser?.uid]);
   useEffect(() => {
     if (!currentUser || !('Notification' in window)) { setPushState('unsupported'); return; }
     if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
@@ -58,7 +71,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   };
   if (!currentUser) return null;
   return <>
-    <button type="button" onClick={() => setOpen(true)} aria-label="Notifications" title="Notifications" className="relative rounded-xl border border-cyan-300/20 bg-white/5 p-2.5 text-cyan-100 hover:bg-white/10">
+    <button type="button" onClick={() => { setOpen(true); void refresh(); }} aria-label="Notifications" title="Notifications" className="relative rounded-xl border border-cyan-300/20 bg-white/5 p-2.5 text-cyan-100 hover:bg-white/10">
       <Bell className="h-5 w-5" />
       {unread > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white">{unread > 99 ? '99+' : unread}</span>}
     </button>
