@@ -180,7 +180,7 @@ export const SocialDrawer: React.FC<Props> = ({
   useEffect(() => {
     if (!isOpen || !currentUser) return;
     const params = new URLSearchParams(window.location.search);
-    const incomingChat = params.get("incomingCall");
+    const incomingChat = params.get("incomingCall") || params.get("openChat");
     if (!incomingChat) return;
     const parts = incomingChat.split("_");
     const friendUid = parts.find((uid) => uid && uid !== currentUser.uid);
@@ -191,6 +191,7 @@ export const SocialDrawer: React.FC<Props> = ({
       if (live && profile) {
         setActiveFriend(profile);
         params.delete("incomingCall");
+        params.delete("openChat");
         params.delete("callId");
         const query = params.toString();
         window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
