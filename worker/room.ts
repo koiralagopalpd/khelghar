@@ -36,7 +36,7 @@ export class GameRoomHub {
       }else{
         const key="callInbox:"+event.toUid;
         const queue=await this.state.storage.get<any[]>(key)||[];
-        const fresh=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+        const fresh=queue.filter(item=>now-Number(item.createdAt||0)<45000);
         fresh.push(event);
         await this.state.storage.put(key,fresh.slice(-40));
       }
