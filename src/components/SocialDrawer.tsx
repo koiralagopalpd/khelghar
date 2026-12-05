@@ -180,6 +180,29 @@ export const SocialDrawer: React.FC<Props> = ({
       sessionStorage.removeItem('gchautari.childSession');
     }
   }, [childMode]);
+  useEffect(() => {
+    if (!childMode) return;
+    let live = true;
+    const tick = async () => {
+      const childToken = sessionStorage.getItem('gchautari.childSession');
+      if (!childToken) return;
+      try {
+        const response = await fetch('/api/family', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'child_tick', childToken }) });
+        if (!response.ok) throw new Error('CHILD_SESSION_ENDED');
+      } catch {
+        if (!live) return;
+        sessionStorage.removeItem('gchautari.childSession');
+        setChildMode(false);
+        setActiveFriend(null);
+        setTab('friends');
+        setStatusMsg('बच्चाको आजको समय सकियो वा Session समाप्त भयो।');
+      }
+    };
+    const timer = setInterval(() => void tick(), 60000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { live = false; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [childMode]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
