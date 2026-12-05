@@ -115,6 +115,7 @@ export default {
         const size=Number(req.headers.get("x-file-size")||req.headers.get("content-length")||0);
         if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
         const id=String(req.headers.get("x-message-id")||crypto.randomUUID());if(!/^[a-f0-9-]{36}$/i.test(id))return json({error:"Invalid message id"},400);const key="private-chat/"+chatId+"/"+id;
+        const textContentPromise=contentType.toLowerCase().startsWith("text/plain")&&!fileName?req.clone().text().catch(()=>""):Promise.resolve("");
         await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
         const createdAt=Date.now();
         try{
@@ -124,7 +125,7 @@ export default {
         const senderName=String(sender?.displayName||sender?.username||"साथी").slice(0,40);
         const isText=contentType.toLowerCase().startsWith("text/plain")&&!fileName;
         const isVoice=contentType.toLowerCase().startsWith("audio/");
-        const textPreview=isText?await req.clone().text().catch(()=>""): "";
+        const textPreview=isText?await textContentPromise:"";
         const preview=isText?(textPreview.trim().slice(0,120)||"सन्देश"):isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
         await env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(preview,user.uid,createdAt,createdAt,chatId).run();
         await addNotification(env.DB,{uid:recipientUid,type:"message",title:isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो",body:senderName+" · "+preview,actorUid:user.uid,actorName:senderName,targetId:chatId,actionData:{chatId,messageId:id,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||""},dedupeKey:"message:"+id});
