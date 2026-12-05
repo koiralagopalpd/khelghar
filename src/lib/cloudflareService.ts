@@ -152,7 +152,7 @@ export async function savePushSubscription(subscription:CloudflarePushSubscripti
 export interface CloudflarePushSubscriptionPayload {endpoint:string;expirationTime?:number|null;keys:{p256dh:string;auth:string};}
 
 export interface GAIProfile {
- preferredName:string; about:string; ageRange:string; language:string;
+ preferredName:string; about:string; ageRange:string; schoolGrade:string; language:string;
  interests:string[]; behaviorStyle:string; memoryConsent:boolean; onboardingComplete:boolean; updatedAt?:number;
 }
 export async function getGAIProfile():Promise<GAIProfile|null>{
