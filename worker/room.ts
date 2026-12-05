@@ -193,7 +193,7 @@ export class GameRoomHub {
       const queued = await this.state.storage.get<any[]>(key) || [];
       await this.state.storage.delete(key);
       server.send(JSON.stringify({type:"call:ready",at:Date.now()}));
-      for (const event of queued) { try { server.send(JSON.stringify(event)); } catch {} }
+      for (const event of queued) { if (Date.now()-Number(event.createdAt||0)<45_000) { try { server.send(JSON.stringify(event)); } catch {} } }
       return new Response(null,{status:101,webSocket:client} as any);
     }
     if (url.pathname !== "/ws" || request.headers.get("Upgrade") !== "websocket") return new Response("Not found", {status:404});
