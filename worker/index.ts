@@ -82,7 +82,7 @@ export default {
       const ageRange=String(b.ageRange||"").trim().slice(0,24);
       const ageNumber=Number(ageRange);
       const legacyAgeBands=["Under 13","13–15","13-15","16–17","16-17","under 18","18–24","18-24","25–34","25-34","35–44","35-44","45–54","45-54","55+"];
-      const validAge=(/^\\d{1,3}$/.test(ageRange)&&Number.isInteger(ageNumber)&&ageNumber>=5&&ageNumber<=120)||legacyAgeBands.includes(ageRange);
+      const validAge=(/^\d{1,3}$/.test(ageRange)&&Number.isInteger(ageNumber)&&ageNumber>=5&&ageNumber<=120)||legacyAgeBands.includes(ageRange);
       const schoolGrade=String(b.schoolGrade||"").trim().slice(0,24);
       const language=String(b.language||"").slice(0,32);
       const interests=Array.isArray(b.interests)?b.interests.map((x:any)=>String(x).trim().slice(0,40)).filter(Boolean).slice(0,12):[];
