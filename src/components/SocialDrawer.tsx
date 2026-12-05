@@ -697,7 +697,7 @@ export const SocialDrawer: React.FC<Props> = ({
               <h2 className="font-display text-sm font-bold tracking-wide text-white leading-tight truncate">
                 {tab === 'chat' && activeFriend ? activeFriend.displayName : 'G CHAUTARI'}
               </h2>
-              {tab !== 'chat' && <p className="mt-0.5 text-[10px] tracking-wide text-cyan-100/60">MESSAGES · CALLS · GAMES</p>}
+              {tab !== 'chat' && <p className="mt-0.5 text-[10px] tracking-wide text-cyan-100/60">YOUR CHAUTARI · CHAT · CALL · G</p>}
               {tab === 'chat' && activeFriend && (
                 <div className="mt-0.5 flex items-center gap-1.5">
                   <span
@@ -793,8 +793,9 @@ export const SocialDrawer: React.FC<Props> = ({
               tab === 'friends' ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-950/30' : 'bg-white/[0.05] text-[#CBBBA6] hover:bg-white/10'
             }`}
           >
-            <Users className="w-5 h-5" />
-            <span className="text-[10px]">{friends.length + 1}</span>
+            <MessageSquare className="w-5 h-5" />
+            <span className="text-[10px]">Private Chat Rooms</span>
+            <span className="rounded-full bg-white/15 px-1.5 py-0.5 text-[9px]">{friends.length + 1}</span>
             {incomingRequests.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px]">
                 {incomingRequests.length}
@@ -808,10 +809,28 @@ export const SocialDrawer: React.FC<Props> = ({
             title="Group Rooms"
             className="flex-1 min-w-0 py-2.5 px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center cursor-pointer whitespace-nowrap bg-emerald-500/10 text-emerald-200 border border-emerald-400/20 hover:bg-emerald-500/20 transition-colors"
           >
-            <Gamepad2 className="w-5 h-5 shrink-0" />
-            <span>Group Rooms</span>
+            <Users className="w-5 h-5 shrink-0" />
+            <span>Group Chat Rooms</span>
           </button>
         </div>
+        )}
+
+        {/* Home quick actions: presentation only; existing features remain unchanged. */}
+        {tab !== 'chat' && (
+          <div className="grid grid-cols-3 gap-2 px-4 py-3 border-b border-white/[0.06] bg-[#111B29]">
+            <button type="button" onClick={() => { setTab('friends'); setStatusMsg('साथी छानेर च्याट सुरु गर्नुहोस्।'); }} className="min-w-0 rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-500/20 to-blue-700/20 px-2 py-3 text-center shadow-lg shadow-blue-950/15 active:scale-[0.98]">
+              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-500 text-white shadow-md"><MessageSquare className="h-5 w-5" /></span>
+              <span className="block text-xs font-bold text-white">Chat</span><span className="block text-[10px] text-sky-100/70">Message</span>
+            </button>
+            <button type="button" onClick={() => { setTab('friends'); setStatusMsg('कल गर्न साथी छान्नुहोस्, त्यसपछि Voice वा Video Call थिच्नुहोस्।'); }} className="min-w-0 rounded-2xl border border-emerald-300/15 bg-gradient-to-br from-emerald-500/20 to-green-700/20 px-2 py-3 text-center shadow-lg shadow-emerald-950/15 active:scale-[0.98]">
+              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-md"><Phone className="h-5 w-5" /></span>
+              <span className="block text-xs font-bold text-white">Call</span><span className="block text-[10px] text-emerald-100/70">Voice / Video</span>
+            </button>
+            <button type="button" onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setTab('chat'); setStatusMsg(''); }} className="min-w-0 rounded-2xl border border-violet-300/15 bg-gradient-to-br from-violet-500/20 to-purple-700/20 px-2 py-3 text-center shadow-lg shadow-purple-950/15 active:scale-[0.98]">
+              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-md"><Bot className="h-5 w-5" /></span>
+              <span className="block text-xs font-bold text-white">G</span><span className="block text-[10px] text-violet-100/70">AI साथी</span>
+            </button>
+          </div>
         )}
 
         {/* Body */}
