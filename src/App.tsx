@@ -380,7 +380,7 @@ function GameShell() {
     const beat = () => {
       if (!stopped && navigator.onLine) void touchUserPresence(profile);
     };
-    let interval: ReturnType<typeof window.setInterval>;
+    let interval: number;
     const schedule = () => {
       window.clearInterval(interval);
       interval = window.setInterval(beat, document.visibilityState === 'visible' ? 20_000 : 60_000);
