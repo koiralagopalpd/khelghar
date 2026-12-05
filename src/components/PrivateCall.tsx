@@ -572,6 +572,17 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     }
   };
 
+  useEffect(() => {
+    const onStartCall = (event: Event) => {
+      const detail = (event as CustomEvent<{ friendUid?: string; mode?: Mode }>).detail;
+      if (detail?.friendUid === friend.uid && (detail.mode === "audio" || detail.mode === "video")) {
+        void startCall(detail.mode);
+      }
+    };
+    window.addEventListener("khelghar:start-call", onStartCall);
+    return () => window.removeEventListener("khelghar:start-call", onStartCall);
+  }, [friend.uid, phase]);
+
   const acceptCall = async () => {
     const active = callRef.current;
     const offer = offerRef.current;
