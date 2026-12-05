@@ -132,7 +132,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [tab, setTab] = useState<'friends' | 'chat'>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.tab');
-      return saved === 'chat' ? saved : 'friends';
+      return sessionStorage.getItem('gchautari.childSession') || saved === 'chat' ? 'chat' : 'friends';
     } catch { return 'friends'; }
   });
   useEffect(() => { if (!currentUser) setTab('friends'); }, [currentUser]);
@@ -149,7 +149,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [activeFriend, setActiveFriend] = useState<UserProfile | null>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.friend');
-      return saved ? JSON.parse(saved) as UserProfile : null;
+      return sessionStorage.getItem('gchautari.childSession') ? KHELGHAR_CONTACT : saved ? JSON.parse(saved) as UserProfile : null;
     } catch { return null; }
   });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -170,6 +170,16 @@ export const SocialDrawer: React.FC<Props> = ({
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const [gProfileComplete, setGProfileComplete] = useState(false);
+  const [childMode, setChildMode] = useState(() => !!sessionStorage.getItem('gchautari.childSession'));
+  useEffect(() => {
+    if (childMode) {
+      setActiveFriend(KHELGHAR_CONTACT);
+      setTab('chat');
+      setShowKhelgharGamePicker(false);
+    } else if (sessionStorage.getItem('gchautari.childSession')) {
+      sessionStorage.removeItem('gchautari.childSession');
+    }
+  }, [childMode]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -714,10 +724,10 @@ export const SocialDrawer: React.FC<Props> = ({
         {/* Drawer Header */}
         <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] backdrop-blur-xl shadow-lg shadow-black/20 flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
-            {tab === 'chat' && (
+            {tab === 'chat' && !childMode && (
               <button
                 type="button"
-                onClick={() => setTab('friends')}
+                onClick={() => setTab('friends')
                 aria-label="साथी सूचीमा फर्कनुहोस्"
                 className="shrink-0 rounded-lg p-1.5 text-amber-200 hover:bg-white/10"
               >
@@ -847,24 +857,6 @@ export const SocialDrawer: React.FC<Props> = ({
             <span>Group Chat Rooms</span>
           </button>
         </div>
-        )}
-
-        {/* Home quick actions: presentation only; existing features remain unchanged. */}
-        {currentUser && tab !== 'chat' && (
-          <div className="grid grid-cols-3 gap-2 px-4 py-3 border-b border-white/[0.06] bg-[#111B29]">
-            <button type="button" onClick={() => { setTab('friends'); setStatusMsg('साथी छानेर च्याट सुरु गर्नुहोस्।'); }} className="min-w-0 rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-500/20 to-blue-700/20 px-2 py-3 text-center shadow-lg shadow-blue-950/15 active:scale-[0.98]">
-              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-500 text-white shadow-md"><MessageSquare className="h-5 w-5" /></span>
-              <span className="block text-xs font-bold text-white">Chat</span><span className="block text-[10px] text-sky-100/70">Message</span>
-            </button>
-            <button type="button" onClick={() => { setTab('friends'); setStatusMsg('कल गर्न साथी छान्नुहोस्, त्यसपछि Voice वा Video Call थिच्नुहोस्।'); }} className="min-w-0 rounded-2xl border border-emerald-300/15 bg-gradient-to-br from-emerald-500/20 to-green-700/20 px-2 py-3 text-center shadow-lg shadow-emerald-950/15 active:scale-[0.98]">
-              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-md"><Phone className="h-5 w-5" /></span>
-              <span className="block text-xs font-bold text-white">Call</span><span className="block text-[10px] text-emerald-100/70">Voice / Video</span>
-            </button>
-            <button type="button" onClick={() => { setActiveFriend(KHELGHAR_CONTACT); setTab('chat'); setStatusMsg(''); }} className="min-w-0 rounded-2xl border border-violet-300/15 bg-gradient-to-br from-violet-500/20 to-purple-700/20 px-2 py-3 text-center shadow-lg shadow-purple-950/15 active:scale-[0.98]">
-              <span className="mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-md"><Bot className="h-5 w-5" /></span>
-              <span className="block text-xs font-bold text-white">G</span><span className="block text-[10px] text-violet-100/70">AI साथी</span>
-            </button>
-          </div>
         )}
 
         {/* Body */}
@@ -1180,7 +1172,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   {/* Messages Feed */}
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
-                      <GOnboarding onComplete={setGProfileComplete} />
+                      <GOnboarding onComplete={setGProfileComplete} onChildModeChange={setChildMode} />
                       <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
