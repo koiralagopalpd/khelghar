@@ -135,6 +135,7 @@ export const SocialDrawer: React.FC<Props> = ({
       return saved === 'chat' ? saved : 'friends';
     } catch { return 'friends'; }
   });
+  useEffect(() => { if (!currentUser) setTab('friends'); }, [currentUser]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResult, setSearchResult] = useState<UserProfile | null>(null);
   const [searchError, setSearchError] = useState('');
