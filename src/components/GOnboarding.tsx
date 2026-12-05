@@ -6,14 +6,14 @@ const emptyProfile: GAIProfile = { preferredName:'', about:'', ageRange:'', scho
 const interestOptions = ['खेल','संगीत','कथा','प्रविधि','यात्रा','पढाइ','विज्ञान','रमाइलो कुराकानी'];
 const styles = ['मिल्ने साथी','रमाइलो गर्ने साथी','सल्लाह दिने साथी','शान्त भएर सुन्ने साथी','यी सबै'];
 
-export const GOnboarding: React.FC = () => {
+export const GOnboarding: React.FC<{onComplete?:(complete:boolean)=>void}> = ({onComplete}) => {
  const [profile,setProfile]=useState<GAIProfile>(emptyProfile);
  const [loading,setLoading]=useState(true);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [done,setDone]=useState(false);
  const [step,setStep]=useState<1|2>(1);
- useEffect(()=>{let live=true;getGAIProfile().then(p=>{if(!live)return;if(p){const next={...emptyProfile,...p};setProfile(next);const validAge=/^\d{1,3}$/.test(String(next.ageRange||''))||['Under 13','13–15','13-15','16–17','16-17','18–24','18-24','25–34','25-34','35–44','35-44','45–54','45-54','55+'].includes(next.ageRange);const complete=!!next.onboardingComplete&&!!next.preferredName.trim()&&validAge&&!!next.language;setDone(complete);setStep(complete?2:1);}}).catch(e=>{if(live)setError(e instanceof Error?e.message:'प्रोफाइल लोड हुन सकेन।');}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[]);
+ useEffect(()=>{let live=true;getGAIProfile().then(p=>{if(!live)return;if(p){const next={...emptyProfile,...p};setProfile(next);const validAge=/^\d{1,3}$/.test(String(next.ageRange||''))||['Under 13','13–15','13-15','16–17','16-17','18–24','18-24','25–34','25-34','35–44','35-44','45–54','45-54','55+'].includes(next.ageRange);const complete=!!next.onboardingComplete&&!!next.preferredName.trim()&&validAge&&!!next.language;setDone(complete);onComplete?.(complete);setStep(complete?2:1);}}).catch(e=>{if(live){onComplete?.(false);setError(e instanceof Error?e.message:'प्रोफाइल लोड हुन सकेन।');}}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[]);
  const patch=(value:Partial<GAIProfile>)=>setProfile(p=>({...p,...value}));
  const age=Number(profile.ageRange);
  const ageGroup=useMemo(()=>getGAgeGroup(profile.ageRange),[profile.ageRange]);
@@ -21,9 +21,9 @@ export const GOnboarding: React.FC = () => {
  const address=ageGroup==='adult'?'तपाईं':ageGroup==='unknown'?'': 'तिमी';
  const toggleInterest=(item:string)=>patch({interests:profile.interests.includes(item)?profile.interests.filter(x=>x!==item):[...profile.interests,item]});
  const next=()=>{setError('');if(!profile.preferredName.trim()){setError('पहिले तपाईंलाई के भनेर बोलाउने हो त्यो नाम लेख्नुहोस्।');return;}if(!Number.isInteger(age)||age<5||age>120){setError('कृपया आफ्नो उमेर ५ देखि १२० वर्षभित्र लेख्नुहोस्।');return;}setStep(2);};
- const save=async()=>{if(!profile.preferredName.trim()||!Number.isInteger(age)||age<5||age>120||!profile.language){setError('नाम, सही उमेर र भाषा आवश्यक छन्।');setStep(1);return;}setSaving(true);setError('');try{const nextProfile={...profile,onboardingComplete:true};await saveGAIProfile(nextProfile);setProfile(nextProfile);setDone(true);}catch(e){setError(e instanceof Error?e.message:'सुरक्षित गर्न सकिएन।');}finally{setSaving(false);}};
+ const save=async()=>{if(!profile.preferredName.trim()||!Number.isInteger(age)||age<5||age>120||!profile.language){setError('नाम, सही उमेर र भाषा आवश्यक छन्।');setStep(1);return;}setSaving(true);setError('');try{const nextProfile={...profile,onboardingComplete:true};await saveGAIProfile(nextProfile);setProfile(nextProfile);setDone(true);onComplete?.(true);}catch(e){setError(e instanceof Error?e.message:'सुरक्षित गर्न सकिएन।');}finally{setSaving(false);}};
  if(loading)return <div className="rounded-2xl border border-violet-300/20 bg-violet-950/20 p-4 text-center text-xs text-violet-100">G तपाईंको प्रोफाइल तयार गर्दैछ…</div>;
- if(done)return <div className="rounded-2xl border border-emerald-300/20 bg-emerald-950/20 p-3 text-xs text-emerald-100"><div className="font-semibold">😊 {profile.preferredName}, अब G ले तपाईंलाई चिन्न थाल्यो।</div><div className="mt-1 text-emerald-100/70">{address==='तिमी'?'G तिमीलाई तिमी भनेर बोलाउनेछ।':'G तपाईंलाई तपाईं भनेर सम्मानपूर्वक बोलाउनेछ।'} {profile.memoryConsent?'तपाईंले अनुमति दिनुभएको जानकारी मात्र मेमोरीमा राखिनेछ।':'मेमोरी सुरक्षित गर्ने अनुमति दिनुभएको छैन; त्यसैले व्यक्तिगत कुरा दीर्घकालीन रूपमा सुरक्षित गरिने छैन।'}</div><button type="button" onClick={()=>{setDone(false);setStep(1);}} className="mt-2 text-[11px] underline">परिचय सच्याउनुहोस्</button></div>;
+ if(done)return <div className="rounded-2xl border border-emerald-300/20 bg-emerald-950/20 p-3 text-xs text-emerald-100"><div className="font-semibold">😊 {profile.preferredName}, अब G ले तपाईंलाई चिन्न थाल्यो।</div><div className="mt-1 text-emerald-100/70">{address==='तिमी'?'G तिमीलाई तिमी भनेर बोलाउनेछ।':'G तपाईंलाई तपाईं भनेर सम्मानपूर्वक बोलाउनेछ।'} {profile.memoryConsent?'तपाईंले अनुमति दिनुभएको जानकारी मात्र मेमोरीमा राखिनेछ।':'मेमोरी सुरक्षित गर्ने अनुमति दिनुभएको छैन; त्यसैले व्यक्तिगत कुरा दीर्घकालीन रूपमा सुरक्षित गरिने छैन।'}</div><button type="button" onClick={()=>{setDone(false);onComplete?.(false);setStep(1);}} className="mt-2 text-[11px] underline">परिचय सच्याउनुहोस्</button></div>;
  return <div className="max-h-[55dvh] overflow-y-auto rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
   <div><div className="text-sm font-bold text-violet-100">नमस्ते! म G हुँ। 💜</div><p className="mt-1 text-[11px] leading-relaxed text-sky-100/80">पहिले तपाईंको नाम र उमेर सोध्छु। उमेरअनुसार म कसरी बोल्ने र कस्तो सहयोग गर्ने भन्ने मिलाउँछु। यी दुई कुरा नबताएसम्म G सँग कुराकानी सुरु गर्न मिल्दैन। जन्ममिति, ठेगाना वा विद्यालयको नाम चाहिँदैन।</p></div>
   {step===1?<>
