@@ -177,7 +177,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   };
 
   return (
-    <section className="relative z-10 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
+    <section className="relative z-0 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
       <Music2 className="h-3.5 w-3.5 shrink-0 text-orange-300" />
       <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music</span>
       <span className="max-w-[40px] shrink-0 truncate text-[8px] text-[#A89682]">{ready ? 'जोडियो' : 'लोड…'}</span>
