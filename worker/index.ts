@@ -123,6 +123,7 @@ export default {
         if(Number(count?.n||0)>=2)return json({error:"यो परिवारमा दुई अभिभावक पहिले नै जोडिएका छन्।"},409);
         const target=await env.DB.prepare("SELECT username,display_name AS displayName FROM users WHERE uid=? AND username IS NOT NULL").bind(targetUid).first<any>();
         if(!target)return json({error:"प्रयोगकर्ता भेटिएन।"},404);
+        const relationTaken=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND role='parent' AND relation=? AND status IN ('accepted','pending')").bind(familyId,targetRelation).first<any>();if(relationTaken)return json({error:"यो परिवारमा यो अभिभावकको सम्बन्ध पहिले नै राखिएको छ।"},409);
         const id=crypto.randomUUID();
         await env.DB.prepare("INSERT INTO family_members(id,family_id,uid,role,relation,display_name,status,invited_by,created_at) VALUES(?,?,?,'parent',?,?, 'pending',?,?)").bind(id,familyId,targetUid,targetRelation,String(target.displayName||target.username).slice(0,60),user.uid,now).run();
         await addNotification(env.DB,{uid:targetUid,type:"family_invite",title:"Family मा जोडिने अनुरोध",body:String(user.displayName||user.username)+" ले तपाईंलाई परिवारमा जोड्न अनुरोध पठाउनुभयो।",actorUid:user.uid,actorName:String(user.displayName||user.username),targetId:familyId,actionData:{familyId,memberId:id},dedupeKey:"family-invite:"+id});
@@ -136,6 +137,7 @@ export default {
         const existingFamily=await env.DB.prepare("SELECT family_id FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();if(existingFamily&&existingFamily.family_id!==invite.familyId)return json({error:"तपाईं पहिले नै अर्को Family मा अभिभावक हुनुहुन्छ।"},409);
         const friendship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?))").bind(user.uid,invite.invitedBy,invite.invitedBy,user.uid).first<any>();
         if(!friendship)return json({error:"दुवै पहिले साथी हुनुपर्छ।"},403);
+        const relationTaken=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND role='parent' AND relation=(SELECT relation FROM family_members WHERE id=?) AND id<>? AND status='accepted'").bind(invite.familyId,memberId,memberId).first<any>();if(relationTaken)return json({error:"यो सम्बन्ध अर्को अभिभावकले पहिले नै राख्नुभएको छ।"},409);
         const count=await env.DB.prepare("SELECT COUNT(*) AS n FROM family_members WHERE family_id=? AND role='parent' AND status='accepted'").bind(invite.familyId).first<any>();
         if(Number(count?.n||0)>=2)return json({error:"परिवारमा दुई अभिभावक पहिल्यै छन्।"},409);
         await env.DB.prepare("UPDATE family_members SET status='accepted',accepted_at=? WHERE id=? AND uid=?").bind(now,memberId,user.uid).run();
@@ -146,7 +148,7 @@ export default {
         if(!name)return json({error:"बच्चाको नाम आवश्यक छ।"},400);
         const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
         if(!parent)return json({error:"परिवारको अभिभावक मात्र बच्चा थप्न सक्छ।"},403);
-        const other=await env.DB.prepare("SELECT uid FROM family_members WHERE family_id=? AND role='parent' AND status='accepted' AND uid<>? LIMIT 1").bind(familyId,user.uid).first<any>();
+        const other=await env.DB.prepare("SELECT uid FROM family_members WHERE family_id=? AND role='parent' AND status IN ('accepted','pending') AND uid<>? ORDER BY CASE status WHEN 'accepted' THEN 0 ELSE 1 END LIMIT 1").bind(familyId,user.uid).first<any>();
         const id=crypto.randomUUID();
         await env.DB.prepare("INSERT INTO family_members(id,family_id,role,relation,display_name,status,invited_by,invited_to_uid,grade,created_at,accepted_at) VALUES(?,?,'child','child',?,?,?,?,?,?,?)").bind(id,familyId,name,other?"pending":"accepted",user.uid,other?.uid||null,grade,now,other?null:now).run();
         if(other)await addNotification(env.DB,{uid:other.uid,type:"family_child_approval",title:"बच्चाको Profile स्वीकृति",body:name+" लाई परिवारको बच्चाको रूपमा जोड्न स्वीकृति चाहिन्छ।",actorUid:user.uid,actorName:String(user.displayName||user.username),targetId:id,actionData:{familyId,memberId:id},dedupeKey:"family-child:"+id});
@@ -218,6 +220,7 @@ export default {
         if(existing?.pin_hash&&!await familyPinMatches(env.DB,familyId,oldPin))return json({error:"पुरानो PIN मिलेन।"},403);
         const salt=b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
         await env.DB.prepare("UPDATE families SET pin_salt=?,pin_hash=?,updated_at=? WHERE id=?").bind(salt,await digest(salt+":"+pin),now,familyId).run();
+        await env.DB.prepare("DELETE FROM family_child_sessions WHERE family_id=?").bind(familyId).run();
         return json({ok:true});
       }
       if(action==="set_child_limit"||action==="grant_extra"){
