@@ -244,9 +244,22 @@ export default {
         const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
       }
       if(req.method==="GET"){
+        // Chat-room content is private: membership or a direct pending invitation is required.
+        // Public/waiting status must never grant access to conversation or room state.
+        const canAccess=(room:any)=>!!room&&(Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid)||
+          (room.status==="waiting"&&(room.gameState as any)?._invite?.toUid===user.uid));
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
-        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(row){const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid)&&room.status!=="waiting")return json({error:"Forbidden"},403);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}}
-        if(state.room&&!state.room.playerUids?.includes(user.uid)&&state.room.status!=="waiting")return json({error:"Forbidden"},403);
+        if(!state.room){
+          const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();
+          if(row){
+            let room:any;
+            try{room=JSON.parse(row.data);}catch{return json({error:"Room data is invalid"},500);}
+            if(!canAccess(room))return json({error:"Forbidden"},403);
+            await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});
+            state={room};
+          }
+        }
+        if(state.room&&!canAccess(state.room))return json({error:"Forbidden"},403);
         return json({room:state.room||null});
       }
       if(req.method==="PUT"){
