@@ -25,8 +25,8 @@ export const GOnboarding: React.FC = () => {
   <label className="block text-[11px] text-sky-100">आफ्नो बारेमा केही बताउनुहोस् (ऐच्छिक)
    <textarea value={profile.about} onChange={e=>patch({about:e.target.value})} maxLength={500} rows={2} placeholder="जस्तै: म के काम गर्छु, के मन पर्छ…" className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-sm text-white outline-none focus:border-violet-300"/>
   </label>
-  <label className="block text-[11px] text-sky-100">उमेर (ऐच्छिक)
-   <select value={profile.ageRange} onChange={e=>patch({ageRange:e.target.value})} className="mt-1 w-full rounded-xl border border-white/10 bg-[#20243A] px-3 py-2.5 text-sm text-white"><option value="">बताउन चाहन्न</option><option>Under 18</option><option>18–24</option><option>25–34</option><option>35–44</option><option>45–54</option><option>55+</option></select>
+  <label className="block text-[11px] text-sky-100">उमेर समूह (ऐच्छिक)
+   <select value={profile.ageRange} onChange={e=>patch({ageRange:e.target.value})} className="mt-1 w-full rounded-xl border border-white/10 bg-[#20243A] px-3 py-2.5 text-sm text-white"><option value="">बताउन चाहन्न</option><option>Under 13</option><option>13–15</option><option>16–17</option><option>18–24</option><option>25–34</option><option>35–44</option><option>45–54</option><option>55+</option></select>
   </label>
   <label className="block text-[11px] text-sky-100">कुन भाषा सहज लाग्छ? *
    <select value={profile.language} onChange={e=>patch({language:e.target.value})} className="mt-1 w-full rounded-xl border border-white/10 bg-[#20243A] px-3 py-2.5 text-sm text-white"><option>नेपाली</option><option>English</option><option>नेपाली + English</option><option>हिन्दी</option></select>
