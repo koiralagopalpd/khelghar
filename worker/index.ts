@@ -67,6 +67,25 @@ export default {
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
 
+    if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+      if(req.method==="GET"){
+        const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
+        return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:null});
+      }
+      const b=await req.json() as any;
+      const preferredName=String(b.preferredName||"").trim().slice(0,60);
+      const about=String(b.about||"").trim().slice(0,500);
+      const ageRange=String(b.ageRange||"").slice(0,24);
+      const language=String(b.language||"").slice(0,32);
+      const interests=Array.isArray(b.interests)?b.interests.map((x:any)=>String(x).trim().slice(0,40)).filter(Boolean).slice(0,12):[];
+      const behaviorStyle=String(b.behaviorStyle||"").slice(0,80);
+      const memoryConsent=b.memoryConsent===true?1:0;
+      const onboardingComplete=b.onboardingComplete===true?1:0;
+      if(onboardingComplete&&(!preferredName||!language||!memoryConsent))return json({error:"नाम, भाषा र मेमोरी सहमति आवश्यक छ।"},400);
+      await env.DB.prepare("INSERT INTO g_ai_profiles(uid,preferred_name,about,age_range,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET preferred_name=excluded.preferred_name,about=excluded.about,age_range=excluded.age_range,language=excluded.language,interests=excluded.interests,behavior_style=excluded.behavior_style,memory_consent=excluded.memory_consent,onboarding_complete=excluded.onboarding_complete,updated_at=excluded.updated_at").bind(user.uid,preferredName,about,ageRange,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,Date.now(),Date.now()).run();
+      return json({ok:true});
+    }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/subscribe"&&req.method==="DELETE"){await ensurePushTable(env.DB);const body=await req.json().catch(()=>({})) as any;const endpoint=String(body.endpoint||"");if(endpoint)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(endpoint,user.uid).run();return json({ok:true});}
