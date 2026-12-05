@@ -181,8 +181,15 @@ function GameShell() {
   }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has("incomingCall") || params.has("openChat")) setShowSocialDrawer(true);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('auth') === 'continue') {
+      // Google OAuth has completed. Keep the user on the app and open the
+      // next required account step instead of returning to the landing screen.
+      setShowAuthModal(true);
+      url.searchParams.delete('auth');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    }
+    if (url.searchParams.has("incomingCall") || url.searchParams.has("openChat")) setShowSocialDrawer(true);
   }, []);
 
   useEffect(() => {
@@ -428,6 +435,12 @@ function GameShell() {
   useEffect(() => {
     if (!authReady || !authUser) return;
     if (!authUser.emailVerified) {
+      setShowAuthModal(true);
+      return;
+    }
+    // Existing and newly-created Google accounts must complete the same
+    // DOB + Terms + Privacy step before entering the authenticated app.
+    if (!authUser.dateOfBirth || authUser.termsVersion !== '2026-12-05' || !authUser.termsAcceptedAt) {
       setShowAuthModal(true);
       return;
     }
