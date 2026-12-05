@@ -538,10 +538,26 @@ function GameShell() {
 
           if (m.inviteGameType === 'CHALLENGE' && m.inviteRoomId) {
             if (isInitialSnapshot && ageMs > 50_000) continue;
-            const rm = await getRoomById(m.inviteRoomId);
-            if (!rm || rm.status !== 'waiting' || rm.playerUids.includes(myUid)) continue;
+            let rm: GameRoom | null = null;
+            try {
+              rm = await getRoomById(m.inviteRoomId);
+            } catch {
+              // Do not permanently mark a challenge as handled if room lookup
+              // briefly fails; the next chat poll will retry it.
+              seenChatMsgIdsRef.current.delete(m.id);
+              continue;
+            }
+            if (!rm) {
+              seenChatMsgIdsRef.current.delete(m.id);
+              continue;
+            }
+            if (rm.status !== 'waiting' || rm.playerUids.includes(myUid)) continue;
             const inv = getRoomInvite(rm);
-            if (!inv || (inv as any).cancelled || inv.toUid !== myUid) continue;
+            if (!inv) {
+              seenChatMsgIdsRef.current.delete(m.id);
+              continue;
+            }
+            if ((inv as any).cancelled || inv.toUid !== myUid) continue;
             const serverRemaining = inv.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
             const localRemaining =
               serverRemaining > 0 && serverRemaining <= 50_000 ? serverRemaining : 45_000;
