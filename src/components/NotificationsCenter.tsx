@@ -50,7 +50,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     else if (Notification.permission === 'denied') setPushState('denied');
   }, [currentUser?.uid]);
   const enablePush = async () => {
-    if (!('Notification' in window)) { setPushState('unsupported'); return; }
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
     setPushState('working');
     try {
       const permission = await Notification.requestPermission();
