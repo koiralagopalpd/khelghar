@@ -327,7 +327,7 @@ export const SocialDrawer: React.FC<Props> = ({
   // Android/browser Back from an individual chat returns to the friends list.
   useEffect(() => {
     const handleSocialBack = () => {
-      if (tab === 'chat') {
+      if (tab === 'chat' && !childMode) {
         setTab('friends');
         setShowInvitePicker(false);
         setShowDeleteConfirm(false);
@@ -336,7 +336,7 @@ export const SocialDrawer: React.FC<Props> = ({
     };
     window.addEventListener('khelghar-social-back', handleSocialBack);
     return () => window.removeEventListener('khelghar-social-back', handleSocialBack);
-  }, [tab]);
+  }, [tab, childMode]);
 
   // Subscribe to 1-on-1 chat messages
   useEffect(() => {
