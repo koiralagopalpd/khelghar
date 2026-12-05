@@ -270,7 +270,7 @@ export const GameLobbyModal: React.FC<Props> = ({
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-white">{game?.titleNe || 'Group Game'}</div>
                       <div className="mt-0.5 text-[10px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
-                      <div className="mt-1 text-[10px] font-medium `${pending ? 'text-amber-300' : active ? 'text-emerald-300' : 'text-slate-300'}`">
+                      <div className={`mt-1 text-[10px] font-medium ${pending ? 'text-amber-300' : active ? 'text-emerald-300' : 'text-slate-300'}`}>
                         {waiting ? 'खेलाडीहरू जोडिन पर्खँदै' : pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
                       </div>
                     </div>
