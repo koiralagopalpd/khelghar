@@ -49,7 +49,7 @@ export class GameRoomHub {
       await this.state.storage.put("callPresence:"+uid,now);
       const key="callInbox:"+uid;
       const queue=await this.state.storage.get<any[]>(key)||[];
-      const events=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+      const events=queue.filter(item=>now-Number(item.createdAt||0)<45000);
       await this.state.storage.delete(key);
       return Response.json({events});
     }
