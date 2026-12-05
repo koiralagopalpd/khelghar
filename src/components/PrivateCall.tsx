@@ -680,8 +680,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       </button>
       </>}
       {notice && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
-      {phase !== "idle" && (
-        {createPortal(<div className="fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3">
+      {phase !== "idle" && createPortal(<div className="fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3">
           <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
             {mode === "video" ? (
               <div className="relative flex-1 min-h-0 bg-black">
@@ -716,7 +715,6 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
             </div>
           </div>
         </div>, document.body)}
-      )}
     </div>
   );
 };
