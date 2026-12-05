@@ -84,7 +84,7 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
 let privateQueueSyncAt=0;
 let privateQueueSyncPromise:Promise<void>|null=null;
 export async function syncPendingPrivateChat(uid:string):Promise<void>{
- if(Date.now()-privateQueueSyncAt<10000)return;
+ if(Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
   const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
