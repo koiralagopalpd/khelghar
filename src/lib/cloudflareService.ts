@@ -35,13 +35,13 @@ export async function removeFriendRequest(id:string){await api('/data/friendRequ
 export async function ensureChatThread(a:string,b:string):Promise<string>{const r=await api<{id:string}>('/data/chats','POST',{uidA:a,uidB:b});return r.id;}
 export async function fetchRecentThreadMessages(chatId:string,uid:string):Promise<ChatMessage[]>{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages');return r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));}
 export async function getChatHistoryHiddenBefore(chatId:string):Promise<number>{const r=await api<{hiddenBefore:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?meta=1');return Number(r.hiddenBefore)||0;}
-export async function deleteChatHistory(chatId:string,uid:string):Promise<number>{const r=await api<{hiddenBefore:number}>('/data/chats/'+encodeURIComponent(chatId)+'/hide','POST',{});const cutoff=Number(r.hiddenBefore)||Date.now();await deletePrivateChatItems(chatId,uid,cutoff);return cutoff;}
+export async function deleteChatHistory(chatId:string,uid:string):Promise<number>{const r=await api<{hiddenBefore:number}>('/data/chats/'+encodeURIComponent(chatId)+'/hide','POST',{});const cutoff=Number(r.hiddenBefore)||Date.now();try{await deletePrivateChatItems(chatId,uid,cutoff);}catch{/* Server-side cutoff still hides these local copies from the chat feed. */}return cutoff;}
 export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage[])=>void):Unsubscribe{
  let live=true,messages:ChatMessage[]=[];
  let since=0,hiddenBefore=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
  let syncTimer:ReturnType<typeof setInterval>|null=null;
  const append=(incoming:ChatMessage[])=>{
-  if(!incoming.length)return;
+  if(!live||!incoming.length)return;
   const seen=new Set(messages.map(m=>m.id));
   for(const m of incoming)if(toMillis(m.createdAt)>hiddenBefore&&!seen.has(m.id))messages.push(m);
   messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));
@@ -53,7 +53,9 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  };
  const syncR2=async()=>{await syncPendingPrivateChat(uid);await syncLocal();};
  const sync=async()=>{
+  if(!live)return;
   const latestHiddenBefore=await getChatHistoryHiddenBefore(chatId);
+  if(!live)return;
   if(latestHiddenBefore>hiddenBefore){
    hiddenBefore=latestHiddenBefore;
    await deletePrivateChatItems(chatId,uid,hiddenBefore);
@@ -61,9 +63,10 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
    since=0;
    cb(messages);
   }
-  if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);append(latest);}
-  else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
-  await syncR2();
+  if(!live)return;
+  if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);if(!live)return;append(latest);}
+  else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);if(!live)return;append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
+  if(live)await syncR2();
  };
  const connect=()=>{
   if(!live)return;
