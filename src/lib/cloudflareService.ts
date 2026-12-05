@@ -40,6 +40,7 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  let live=true,messages:ChatMessage[]=[];
  let since=0,hiddenBefore=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
  let syncTimer:ReturnType<typeof setInterval>|null=null;
+ const scheduleSync=()=>{if(syncTimer)clearInterval(syncTimer);const hidden=document.visibilityState==='hidden';const connected=socket?.readyState===WebSocket.OPEN;const delay=hidden?60000:(connected?20000:5000);syncTimer=setInterval(()=>{void sync().catch(()=>{});},delay);};
  const append=(incoming:ChatMessage[])=>{
   if(!live||!incoming.length)return;
   const seen=new Set(messages.map(m=>m.id));
@@ -72,14 +73,16 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
   if(!live)return;
   const protocol=location.protocol==='https:'?'wss:':'ws:';
   socket=new WebSocket(protocol+'//'+location.host+'/ws/chat/'+encodeURIComponent(chatId));
-  socket.onopen=()=>{void sync().catch(()=>{});};
+  socket.onopen=()=>{void sync().catch(()=>{});scheduleSync();};
   socket.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='chat:message'&&packet.message)append([packet.message as ChatMessage]);}catch{}};
-  socket.onclose=()=>{if(live)retry=setTimeout(connect,10000);};
+  socket.onclose=()=>{if(live){scheduleSync();retry=setTimeout(connect,10000);}};
   socket.onerror=()=>socket?.close();
  };
+ const onVisibility=()=>{scheduleSync();if(document.visibilityState==='visible')void sync().catch(()=>{});};
+ document.addEventListener('visibilitychange',onVisibility);
  void sync().then(connect).catch(()=>{if(live)connect();});
- syncTimer=setInterval(()=>{void sync().catch(()=>{});},5000);
- return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);socket?.close();};
+ scheduleSync();
+ return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);document.removeEventListener('visibilitychange',onVisibility);socket?.close();};
 }
 let privateQueueSyncAt=0;
 let privateQueueSyncPromise:Promise<void>|null=null;
