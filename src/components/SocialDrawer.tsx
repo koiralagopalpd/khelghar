@@ -196,6 +196,7 @@ export const SocialDrawer: React.FC<Props> = ({
         setActiveFriend(null);
         setTab('friends');
         setStatusMsg('बच्चाको आजको समय सकियो वा Session समाप्त भयो।');
+        window.dispatchEvent(new CustomEvent('gchautari:child-time-ended'));
       }
     };
     const timer = setInterval(() => void tick(), 60000);
