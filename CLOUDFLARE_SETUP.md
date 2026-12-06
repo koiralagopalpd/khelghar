@@ -36,3 +36,12 @@ Private Chat payloads (text, photos, videos, voice and other files) are stored a
 Open `/api/health`; expect `ok: true`, `d1: true`, and `durableObjects: true`. R2 availability will be reported separately once the Private Chat delivery API is deployed.
 
 No KV namespace, Firebase, or R2 binding is needed for game-room state. R2 is specifically for Private Chat payload delivery.
+
+## G AI (free Cloudflare Workers AI)
+In Pages → Settings → Functions → Workers AI bindings, add a production binding:
+- Variable name: `AI`
+- Workers AI binding: select the account's Workers AI service
+
+G uses `@cf/google/gemma-4-26b-a4b-it` through this binding. No third-party API key is required. Cloudflare's Free plan includes 10,000 Neurons per day; usage stops when the free daily allocation is exhausted. The application also caps G at 40 requests per account profile per day and 200 requests across the app per UTC day to help protect the free allocation. These are app-level request caps, not a guarantee of exact neuron consumption.
+
+G chat text and approved profile/family context are sent to Cloudflare Workers AI for inference. Cloudflare states that Workers AI customer content is not used to train models and is not retained after standard stateless inference, except where the app stores conversation history in its own D1 database. G chat history is stored in D1 per adult profile or child family-member record.
