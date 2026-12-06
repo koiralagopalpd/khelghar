@@ -53,7 +53,6 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  const [children,setChildren]=useState<Array<FamilyChild & {familyId:string}>>([]);
  const [child,setChild]=useState<FamilyChild|null>(null);
  const [selectedId,setSelectedId]=useState('');
- const [pin,setPin]=useState('');
  const [exitPin,setExitPin]=useState('');
  const [token,setToken]=useState('');
  const [profile,setProfile]=useState<ChildGProfile|null>(null);
@@ -87,7 +86,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
    const selected=children.find(x=>x.id===selectedId);if(!selected){setError('बच्चाको Profile छान्नुहोस्।');return;}
    setBusy(true);setError('');
    try{
-     const r=await childApi('child_unlock',{familyId:selected.familyId,memberId:selected.id,pin});
+     const r=await childApi('child_start',{familyId:selected.familyId,memberId:selected.id});
      sessionStorage.setItem('gchautari.childSession',r.childToken);setToken(r.childToken);
      const data=await childApi('child_profile_get',{childToken:r.childToken});applySession(data);
    }catch(e){sessionStorage.removeItem('gchautari.childSession');setToken('');setChild(null);setProfile(null);setError(e instanceof Error?e.message:'PIN मिलेन।');}
@@ -109,12 +108,11 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  };
  if(loading)return <div className="rounded-2xl border border-violet-300/20 bg-violet-950/20 p-4 text-center text-xs text-violet-100">Family Profile जाँच हुँदैछ…</div>;
  if(!token)return <div className="rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
-  <div className="text-sm font-bold text-violet-100">🔐 बच्चाको सुरक्षित प्रवेश</div>
-  <p className="text-[11px] leading-relaxed text-sky-100/80">बच्चाको Profile अभिभावकले Family मा बनाएको हुनुपर्छ। बच्चाको छुट्टै Login वा Role बनाउनु पर्दैन। अभिभावकको PIN बाट मात्र प्रवेश खुल्छ।</p>
+  <div className="text-sm font-bold text-violet-100">💜 G सँग आउनुहोस्!</div>
+  <p className="text-[11px] leading-relaxed text-sky-100/80">Family Profile मा तपाईंको नाम पहिल्यै छ। नाम वा PIN फेरि चाहिँदैन। आफ्नो नाम छानेर G सँग सिक्न र कुरा गर्न सुरु गर।</p>
   {children.length===0?<p className="rounded-xl bg-black/20 p-3 text-xs text-amber-100">स्वीकृत बच्चाको Profile भेटिएन। पहिले User Profile → Family Profile मा बच्चा थपेर स्वीकृत गर्नुहोस् र अभिभावक PIN सेट गर्नुहोस्।</p>:<>
    <label className="block text-[11px] text-sky-100">बच्चाको Profile<select value={selectedId} onChange={e=>setSelectedId(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-[#20243A] px-3 py-2.5 text-sm text-white"><option value="">बच्चा छान्नुहोस्</option>{children.map(x=><option key={x.id} value={x.id}>{x.displayName}{x.grade?' · कक्षा '+x.grade:''}</option>)}</select></label>
-   <label className="block text-[11px] text-sky-100">अभिभावक PIN<input type="password" inputMode="numeric" maxLength={8} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,''))} placeholder="४–८ अंकको PIN" className="mt-1 w-full rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm text-white"/></label>
-   <button type="button" disabled={busy||!selectedId||pin.length<4} onClick={()=>void unlock()} className="w-full rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50">{busy?'जाँच हुँदैछ…':'PIN राखेर G सुरु गर्नुहोस्'}</button>
+   <button type="button" disabled={busy||!selectedId} onClick={()=>void unlock()} className="w-full rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50">{busy?'G तयार हुँदैछ…':'G सँग सुरु गरौँ →'}</button>
   </>}
   {parentMode&&<button type="button" onClick={()=>{onChildModeChange?.(false);}} className="w-full rounded-xl bg-white/10 py-2 text-xs text-white">अभिभावक मोडमा फर्कनुभयो</button>}
   {error&&<p className="text-[11px] text-rose-300">{error}</p>}
