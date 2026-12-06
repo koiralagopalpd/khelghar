@@ -9,7 +9,7 @@ import {
   MoreVertical,
   Phone,
   RotateCcw,
-  Settings2,
+  Shield,
   Video,
   Trash2,
   Mic,
@@ -215,7 +215,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
-  const [showGSettings, setShowGSettings] = useState(false);
+  const [openChildPickerSignal, setOpenChildPickerSignal] = useState(0);
   const [clearingGChat, setClearingGChat] = useState(false);
   const [gProfileComplete, setGProfileComplete] = useState(false);
   const [gSending, setGSending] = useState(false);
@@ -566,7 +566,6 @@ export const SocialDrawer: React.FC<Props> = ({
     try {
       await clearGChatHistory();
       setMessages([]);
-      setShowGSettings(false);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'नयाँ च्याट सुरु गर्न सकिएन।');
     } finally {
@@ -954,7 +953,7 @@ export const SocialDrawer: React.FC<Props> = ({
               </button>
             )}
             {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 {messages.length > 0 && (
                   <button
                     type="button"
@@ -970,16 +969,13 @@ export const SocialDrawer: React.FC<Props> = ({
                 {!childMode && (
                   <button
                     type="button"
-                    onClick={() => setShowGSettings((v) => !v)}
-                    className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
-                      showGSettings
-                        ? 'border-violet-300/50 bg-violet-500/30 text-white'
-                        : 'border-white/10 bg-white/5 text-violet-200 hover:bg-white/10'
-                    }`}
-                    aria-label="G सेटिङ र मेमोरी"
-                    title="G सेटिङ र मेमोरी"
+                    onClick={() => setOpenChildPickerSignal((v) => v + 1)}
+                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-violet-300/25 bg-violet-500/15 px-2.5 text-[11px] font-semibold text-violet-100 hover:bg-violet-500/25"
+                    aria-label="बच्चा मोड खोल्नुहोस्"
+                    title="बच्चा मोड"
                   >
-                    <Settings2 className="h-4 w-4" />
+                    <Shield className="h-3.5 w-3.5" />
+                    <span>बच्चा मोड</span>
                   </button>
                 )}
               </div>
@@ -1388,13 +1384,10 @@ export const SocialDrawer: React.FC<Props> = ({
                       <GOnboarding
                         currentUserUid={currentUser?.uid}
                         defaultDisplayName={currentUser?.displayName}
-                        showSettings={showGSettings}
-                        onCloseSettings={() => setShowGSettings(false)}
-                        onClearChat={() => void handleClearGChat()}
+                        openChildPickerSignal={openChildPickerSignal}
                         onComplete={setGProfileComplete}
                         onChildModeChange={(active) => {
                           setChildMode(active);
-                          if (active) setShowGSettings(false);
                         }}
                       />
                       {inviteError && <div role="alert" aria-live="polite" className="rounded-xl border border-rose-400/40 bg-rose-500/15 p-2.5 text-xs leading-relaxed text-rose-200">{inviteError}</div>}
