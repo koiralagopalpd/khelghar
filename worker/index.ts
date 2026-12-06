@@ -340,7 +340,10 @@ export default {
       try{
         const result=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:420,temperature:0.65});
         answer=String(result?.response||result?.result?.response||"").trim();
-      }catch(error){return json({error:"अहिले G AI व्यस्त छ। केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);}
+      }catch(error){
+        const detail=String(error instanceof Error?error.message:error).replace(/[\\r\\n]+/g," ").slice(0,180);
+        return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
+      }
       if(!answer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
       await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,created_at) VALUES(?,?, 'user', ?, ?),(?,?, 'assistant', ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,answer,now+1).run();
       await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
