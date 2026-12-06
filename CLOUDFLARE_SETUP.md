@@ -38,9 +38,12 @@ Open `/api/health`; expect `ok: true`, `d1: true`, and `durableObjects: true`. R
 No KV namespace, Firebase, or R2 binding is needed for game-room state. R2 is specifically for Private Chat payload delivery.
 
 ## G AI (free Cloudflare Workers AI)
-In Pages → Settings → Functions → Workers AI bindings, add a production binding:
+In Cloudflare Dashboard → Workers & Pages → `khelghar` Pages project → Settings → Production → Bindings → Add → Workers AI, add:
 - Variable name: `AI`
-- Workers AI binding: select the account's Workers AI service
+- Variable name: `AI` (exactly)
+- Select your Workers AI resource
+
+Then save and redeploy the Pages project. The binding is not active until a deployment after saving it.
 
 G uses `@cf/google/gemma-4-26b-a4b-it` through this binding. No third-party API key is required. Cloudflare's Free plan includes 10,000 Neurons per day; usage stops when the free daily allocation is exhausted. The application also caps G at 40 requests per account profile per day and 200 requests across the app per UTC day to help protect the free allocation. These are app-level request caps, not a guarantee of exact neuron consumption.
 
