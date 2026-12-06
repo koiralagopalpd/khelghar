@@ -1,12 +1,15 @@
 import type { ChatMessage, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
 import { getCurrentCloudflareUser } from './cloudflareAuth';
-import { deletePrivateChatItems, getPrivateChatItems, savePrivateChatItem } from './privateChatStorage';
+import { deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
+const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
 export const AVATAR_COLORS=['#D97706','#E11D48','#059669','#2563EB','#7C3AED','#EA580C'];
 // Allow mobile browsers time to throttle background timers before showing Offline.
 export const ONLINE_THRESHOLD_MS=150_000;
 const api=async<T=any>(path:string,method='GET',body?:unknown):Promise<T>=>{
- const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ let childToken='';
+ try{childToken=sessionStorage.getItem('gchautari.childSession')||'';}catch{}
+ const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json',...(childToken?{'x-child-session':childToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error(data.error||'Cloudflare सेवा उपलब्ध भएन।');
  return data as T;
@@ -41,18 +44,56 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  let since=0,hiddenBefore=0,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;
  let syncTimer:ReturnType<typeof setInterval>|null=null;
  const scheduleSync=()=>{if(syncTimer)clearInterval(syncTimer);const hidden=document.visibilityState==='hidden';const connected=socket?.readyState===WebSocket.OPEN;const delay=hidden?60000:(connected?20000:5000);syncTimer=setInterval(()=>{void sync().catch(()=>{});},delay);};
+ const mergeMessage=(prev:ChatMessage,next:ChatMessage):ChatMessage=>{
+  const order:Record<string,number>={failed:0,sending:1,stored:2,delivered:3};
+  const nextStatus=next.deliveryStatus;
+  const prevStatus=prev.deliveryStatus;
+  let deliveryStatus=nextStatus??prevStatus;
+  if(nextStatus&&prevStatus&&nextStatus!=='failed'&&prevStatus!=='failed'&&(order[prevStatus]??0)>(order[nextStatus]??0)){deliveryStatus=prevStatus;}
+  return{
+   ...prev,
+   ...next,
+   text:next.blob||!prev.blob?next.text:prev.text,
+   blob:next.blob||prev.blob,
+   payloadKind:next.blob?next.payloadKind:(prev.payloadKind||next.payloadKind),
+   fileName:next.fileName||prev.fileName,
+   contentType:next.contentType||prev.contentType,
+   deliveryStatus,
+   deliveryError:next.deliveryStatus==='failed'?(next.deliveryError||prev.deliveryError):next.deliveryStatus?'':(next.deliveryError??prev.deliveryError),
+  };
+ };
  const append=(incoming:ChatMessage[])=>{
   if(!live||!incoming.length)return;
-  const seen=new Set(messages.map(m=>m.id));
-  for(const m of incoming)if(toMillis(m.createdAt)>hiddenBefore&&!seen.has(m.id))messages.push(m);
+  const byId=new Map(messages.map((m,idx)=>[m.id,idx]));
+  let changed=false;
+  for(const m of incoming){
+   if(toMillis(m.createdAt)<=hiddenBefore)continue;
+   const idx=byId.get(m.id);
+   if(idx===undefined){byId.set(m.id,messages.length);messages.push(m);changed=true;}
+   else{messages[idx]=mergeMessage(messages[idx],m);changed=true;}
+  }
+  if(!changed)return;
   messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));
-  messages=messages.slice(-250);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb(messages);
+  messages=messages.slice(-250);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb([...messages]);
  };
  const syncLocal=async()=>{
   const local=await getPrivateChatItems(chatId,uid);
   append(local.filter(x=>toMillis(x.createdAt)>hiddenBefore).map(x=>({...x,inviteRoomId:x.inviteRoomId||'',inviteGameType:x.inviteGameType||''})));
  };
- const syncR2=async()=>{await syncPendingPrivateChat(uid);await syncLocal();};
+ const reconcileStoredDelivery=async()=>{
+  const local=await getPrivateChatItems(chatId,uid);
+  const stored=local.filter(x=>x.senderUid===uid&&x.deliveryStatus==='stored');
+  if(!stored.length)return;
+  const ids=stored.slice(-40).map(x=>x.id).join(',');
+  const r=await api<{pendingIds:string[]}>('/private-chat/status?chatId='+encodeURIComponent(chatId)+'&ids='+encodeURIComponent(ids));
+  const pendingSet=new Set(r.pendingIds||[]);
+  let updated=false;
+  for(const item of stored.slice(-40)){
+   if(!pendingSet.has(item.id)){await updatePrivateChatItemStatus(item.id,{deliveryStatus:'delivered',deliveryError:''});updated=true;}
+  }
+  if(updated&&live)await syncLocal();
+ };
+ const syncR2=async(force=false)=>{await syncPendingPrivateChat(uid,force);await syncLocal();await reconcileStoredDelivery().catch(()=>{});};
  const sync=async()=>{
   if(!live)return;
   const latestHiddenBefore=await getChatHistoryHiddenBefore(chatId);
@@ -62,60 +103,136 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
    await deletePrivateChatItems(chatId,uid,hiddenBefore);
    messages=messages.filter(m=>toMillis(m.createdAt)>hiddenBefore);
    since=0;
-   cb(messages);
+   cb([...messages]);
   }
   if(!live)return;
   if(!since){const latest=await fetchRecentThreadMessages(chatId,uid);if(!live)return;append(latest);}
   else{const r=await api<{items:any[]}>('/data/chats/'+encodeURIComponent(chatId)+'/messages?since='+since);if(!live)return;append(r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]})));}
-  if(live)await syncR2();
+  if(live)await syncR2(false);
  };
  const connect=()=>{
   if(!live)return;
   const protocol=location.protocol==='https:'?'wss:':'ws:';
   socket=new WebSocket(protocol+'//'+location.host+'/ws/chat/'+encodeURIComponent(chatId));
   socket.onopen=()=>{void sync().catch(()=>{});scheduleSync();};
-  socket.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='chat:message'&&packet.message)append([packet.message as ChatMessage]);}catch{}};
+  socket.onmessage=(event)=>{
+   try{
+    const packet=JSON.parse(String(event.data));
+    if(packet.type==='chat:message'&&packet.message){
+     const incoming=packet.message as ChatMessage;
+     if(incoming.senderUid!==uid&&!incoming.inviteGameType)void syncR2(true).catch(()=>{});
+     else append([incoming]);
+    }else if(packet.type==='chat:delivery'&&packet.messageId){
+     void updatePrivateChatItemStatus(String(packet.messageId),{deliveryStatus:'delivered',deliveryError:''}).then(()=>{if(live)return syncLocal();}).catch(()=>{});
+    }
+   }catch{}
+  };
   socket.onclose=()=>{if(live){scheduleSync();retry=setTimeout(connect,10000);}};
   socket.onerror=()=>socket?.close();
  };
+ const onLocalEvent=(event:Event)=>{const detail=(event as CustomEvent<{chatId?:string}>).detail;if(detail?.chatId===chatId&&live)void syncLocal().catch(()=>{});};
  const onVisibility=()=>{scheduleSync();if(document.visibilityState==='visible')void sync().catch(()=>{});};
+ window.addEventListener('khelghar:private-chat-local',onLocalEvent);
  document.addEventListener('visibilitychange',onVisibility);
+ void syncLocal().catch(()=>{});
  void sync().then(connect).catch(()=>{if(live)connect();});
  scheduleSync();
- return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);document.removeEventListener('visibilitychange',onVisibility);socket?.close();};
+ return()=>{live=false;if(retry)clearTimeout(retry);if(syncTimer)clearInterval(syncTimer);window.removeEventListener('khelghar:private-chat-local',onLocalEvent);document.removeEventListener('visibilitychange',onVisibility);socket?.close();};
 }
 let privateQueueSyncAt=0;
 let privateQueueSyncPromise:Promise<void>|null=null;
-export async function syncPendingPrivateChat(uid:string):Promise<void>{
- if(Date.now()-privateQueueSyncAt<2000)return;
+export async function syncPendingPrivateChat(uid:string,force=false):Promise<void>{
+ if(!force&&Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
   const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
   if(!res.ok)throw new Error('Private Chat queue sync failed');
   const data=await res.json() as {items:any[]};
+  const updatedChats=new Set<string>();
   for(const item of data.items||[]){
    if(item.recipientUid!==uid)continue;
    const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
    if(!content.ok)continue;
    const blob=await content.blob();
-   const isText=!item.fileName&&String(item.contentType||'').toLowerCase().startsWith('text/plain');
-   const text=isText?await blob.text():(item.fileName||'फाइल');
-   await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text,inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:isText?'text':'file',fileName:item.fileName||undefined,contentType:item.contentType,blob} as any);
+   const ct=String(item.contentType||'').toLowerCase();
+   const isText=!item.fileName&&ct.startsWith('text/plain');
+   const isVoice=ct.startsWith('audio/');
+   const text=isText?await blob.text():(item.fileName||(isVoice?'Voice message':'फाइल'));
+   await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text,inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:isText?'text':isVoice?'voice':'file',fileName:item.fileName||undefined,contentType:item.contentType,blob,deliveryStatus:'delivered'});
    await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
+   updatedChats.add(item.chatId);
   }
+  for(const cid of updatedChats)notifyLocalChatUpdate(cid);
   privateQueueSyncAt=Date.now();
  })();
  try{await privateQueueSyncPromise;}finally{privateQueueSyncPromise=null;}
 }
 export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{let lastSignature:string|null=null,live=true,busy=false,timer:ReturnType<typeof setInterval>|null=null;const run=async()=>{if(!live||busy)return;busy=true;try{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');const items=r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));const signature=JSON.stringify(items);if(signature!==lastSignature){lastSignature=signature;cb(items);}}catch{}finally{busy=false;}};const schedule=()=>{if(timer)clearInterval(timer);timer=setInterval(()=>{void run();},document.visibilityState==='visible'?10000:60000);};const onVisible=()=>{schedule();if(document.visibilityState==='visible')void run();};void run();schedule();document.addEventListener('visibilitychange',onVisible);return()=>{live=false;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);};}
-export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string}):Promise<void>{const text=p.text.trim().slice(0,500);if(!text)return;const chatId=await ensureChatThread(p.sender.uid,p.recipientUid);if(p.inviteRoomId||p.inviteGameType){const saved=await api<{id:string;createdAt:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages','POST',{senderName:p.sender.displayName,text,inviteRoomId:p.inviteRoomId,inviteGameType:p.inviteGameType});const message={id:saved.id,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:p.inviteRoomId||'',inviteGameType:p.inviteGameType||'',createdAt:saved.createdAt||Date.now()};await api('/chat-hub/'+encodeURIComponent(chatId)+'/broadcast','POST',{message}).catch(()=>{});return;}const id=crypto.randomUUID(),createdAt=Date.now();const local={id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind:'text' as const,contentType:'text/plain; charset=utf-8'};await savePrivateChatItem(local);const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':chatId,'x-recipient-uid':p.recipientUid,'x-message-id':id,'content-type':'text/plain; charset=utf-8'},body:text});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');}
+async function uploadPrivateChatPayload(p:{id:string;chatId:string;recipientUid:string;payloadKind:'text'|'file'|'voice';text:string;fileName?:string;contentType:string;blob?:Blob}){
+ if(p.payloadKind==='text'){
+  const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'content-type':'text/plain; charset=utf-8'},body:p.text});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
+  return;
+ }
+ if(!p.blob||!p.blob.size)throw new Error('फाइल उपलब्ध छैन।');
+ const fileName=p.fileName||'attachment';
+ const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
+}
+export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string}):Promise<void>{
+ const text=p.text.trim().slice(0,500);if(!text)return;
+ const chatId=await ensureChatThread(p.sender.uid,p.recipientUid);
+ if(p.inviteRoomId||p.inviteGameType){const saved=await api<{id:string;createdAt:number}>('/data/chats/'+encodeURIComponent(chatId)+'/messages','POST',{senderName:p.sender.displayName,text,inviteRoomId:p.inviteRoomId,inviteGameType:p.inviteGameType});const message={id:saved.id,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:p.inviteRoomId||'',inviteGameType:p.inviteGameType||'',createdAt:saved.createdAt||Date.now()};await api('/chat-hub/'+encodeURIComponent(chatId)+'/broadcast','POST',{message}).catch(()=>{});return;}
+ const id=crypto.randomUUID(),createdAt=Date.now();
+ await savePrivateChatItem({id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind:'text',contentType:'text/plain; charset=utf-8',deliveryStatus:'sending',deliveryError:''});
+ notifyLocalChatUpdate(chatId);
+ try{
+  await uploadPrivateChatPayload({id,chatId,recipientUid:p.recipientUid,payloadKind:'text',text,contentType:'text/plain; charset=utf-8'});
+  await updatePrivateChatItemStatus(id,{deliveryStatus:'stored',deliveryError:''});
+  notifyLocalChatUpdate(chatId);
+ }catch(error){
+  const msg=error instanceof Error?error.message:'सन्देश पठाउन सकिएन।';
+  await updatePrivateChatItemStatus(id,{deliveryStatus:'failed',deliveryError:msg});
+  notifyLocalChatUpdate(chatId);
+  throw error;
+ }
+}
 export async function sendPrivateChatFile(p:{sender:UserProfile;recipientUid:string;file:File}):Promise<void>{
  const file=p.file;if(!file.size)throw new Error('खाली फाइल पठाउन मिल्दैन।');if(file.size>50*1024*1024)throw new Error('फाइलको अधिकतम आकार ५० MB हो।');
  const chatId=await ensureChatThread(p.sender.uid,p.recipientUid),id=crypto.randomUUID(),createdAt=Date.now();
- const local={id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text:file.name,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind:'file' as const,fileName:file.name,contentType:file.type||'application/octet-stream',blob:file};
- await savePrivateChatItem(local as any);
- const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':chatId,'x-recipient-uid':p.recipientUid,'x-message-id':id,'x-file-name':encodeURIComponent(file.name),'x-file-size':String(file.size),'content-type':file.type||'application/octet-stream'},body:file});
- const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
+ const isVoice=String(file.type||'').toLowerCase().startsWith('audio/');
+ const payloadKind=isVoice?'voice':'file';
+ await savePrivateChatItem({id,chatId,senderUid:p.sender.uid,senderName:p.sender.displayName,participants:getSortedPair(p.sender.uid,p.recipientUid),text:file.name,inviteRoomId:'',inviteGameType:'',createdAt,localUserUid:p.sender.uid,payloadKind,fileName:file.name,contentType:file.type||'application/octet-stream',blob:file,deliveryStatus:'sending',deliveryError:''});
+ notifyLocalChatUpdate(chatId);
+ try{
+  await uploadPrivateChatPayload({id,chatId,recipientUid:p.recipientUid,payloadKind,text:file.name,fileName:file.name,contentType:file.type||'application/octet-stream',blob:file});
+  await updatePrivateChatItemStatus(id,{deliveryStatus:'stored',deliveryError:''});
+  notifyLocalChatUpdate(chatId);
+ }catch(error){
+  const msg=error instanceof Error?error.message:'फाइल पठाउन सकिएन।';
+  await updatePrivateChatItemStatus(id,{deliveryStatus:'failed',deliveryError:msg});
+  notifyLocalChatUpdate(chatId);
+  throw error;
+ }
+}
+export async function retryPrivateChatMessage(itemId:string,sender:UserProfile,recipientUid:string):Promise<void>{
+ const item=await getPrivateChatItemById(itemId);
+ if(!item||item.localUserUid!==sender.uid)throw new Error('यो सन्देश पुनः पठाउन उपलब्ध छैन।');
+ await ensureChatThread(sender.uid,recipientUid);
+ await updatePrivateChatItemStatus(item.id,{deliveryStatus:'sending',deliveryError:''});
+ notifyLocalChatUpdate(item.chatId);
+ try{
+  await uploadPrivateChatPayload({id:item.id,chatId:item.chatId,recipientUid,payloadKind:item.payloadKind,text:item.text,fileName:item.fileName,contentType:item.contentType||'application/octet-stream',blob:item.blob});
+  await updatePrivateChatItemStatus(item.id,{deliveryStatus:'stored',deliveryError:''});
+  notifyLocalChatUpdate(item.chatId);
+ }catch(error){
+  const msg=error instanceof Error?error.message:'पुनः पठाउन सकिएन।';
+  await updatePrivateChatItemStatus(item.id,{deliveryStatus:'failed',deliveryError:msg});
+  notifyLocalChatUpdate(item.chatId);
+  throw error;
+ }
 }
 export async function sendInGameChatBurst(p:{sender:UserProfile;room:GameRoom;text:string}):Promise<void>{const text=p.text.trim().slice(0,120);if(!text)return;await Promise.all(p.room.players.filter(x=>x.uid!==p.sender.uid).map(x=>sendChatMessage({sender:p.sender,recipientUid:x.uid,text,inviteRoomId:p.room.id,inviteGameType:'INGAME'}).catch(()=>{})));}
 function code(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const random=crypto.getRandomValues(new Uint8Array(6));return Array.from(random,x=>chars[x%chars.length]).join('');}

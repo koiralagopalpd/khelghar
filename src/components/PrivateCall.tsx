@@ -413,21 +413,24 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
       else iceQueueRef.current.push(candidate);
     } else if (incoming.type === "end" || incoming.type === "reject") {
-      const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
+      const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.reason === "cancelled" ? "कल रद्द भयो।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
       if (active.role === "caller") logCall(active, message);
       cleanup();
       setNotice(message);
     }
   };
 
+  const signalHandlerRef = useRef(handleSignalPacket);
+  signalHandlerRef.current = handleSignalPacket;
+
   useEffect(() => {
-    const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, handleSignalPacket);
+    const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, (packet) => signalHandlerRef.current(packet));
     return () => {
       unsubscribe();
       cleanup();
       if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
     };
-  }, [currentUser.uid, friend.uid, friend.displayName]);
+  }, [currentUser.uid, friend.uid]);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
@@ -539,7 +542,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle") return;
-    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) { setNotice("別ै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।"); return; }
+    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) { setNotice("अर्कै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।"); return; }
     activeCallFriendUid = friend.uid;
     window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
     try {
@@ -630,8 +633,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const hangUp = () => {
     const active = callRef.current;
     if (active) {
-      void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "hangup" }).catch(() => {});
-      logCall(active, "कल समाप्त भयो");
+      const endReason = active.role === "caller" && !active.startedAt ? "cancelled" : "hangup";
+      void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: endReason }).catch(() => {});
+      logCall(active, endReason === "cancelled" ? "कल रद्द भयो" : "कल समाप्त भयो");
     }
     cleanup();
     setNotice("कल समाप्त भयो।");
@@ -694,7 +698,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         <Video className="h-4 w-4" />
       </button>
       </>}
-      {notice && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
+      {notice && (!backgroundOnly || phase !== "idle") && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
       {phase !== "idle" && createPortal(<div className="fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3">
           <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
             {mode === "video" ? (

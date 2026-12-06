@@ -14,17 +14,50 @@ async function ensureFamilySchema(db:D1Database){
   for(const sql of ["ALTER TABLE family_members ADD COLUMN age_range TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN about TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN language TEXT NOT NULL DEFAULT 'नेपाली'","ALTER TABLE family_members ADD COLUMN interests TEXT NOT NULL DEFAULT '[]'","ALTER TABLE family_members ADD COLUMN behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी'","ALTER TABLE family_members ADD COLUMN memory_consent INTEGER NOT NULL DEFAULT 0","ALTER TABLE family_members ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 0"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
   await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, used_seconds INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
+  try{await db.prepare("ALTER TABLE family_child_usage ADD COLUMN used_seconds INTEGER NOT NULL DEFAULT 0").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_sessions (token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, last_tick_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_profiles (member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
   try{await db.prepare("ALTER TABLE family_child_profiles ADD COLUMN age_range TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
  })().catch(e=>{familySchemaReady=null;throw e;});
  await familySchemaReady;
 }
+let rateLimitReady:Promise<void>|null=null;
+async function ensureRateLimitTable(db:D1Database){if(!rateLimitReady)rateLimitReady=db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{rateLimitReady=null;throw e;});await rateLimitReady;}
+async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
+async function recordRateFailure(db:D1Database,key:string,maxFailures:number,lockMs:number){await ensureRateLimitTable(db);const now=Date.now();const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();const prevFailures=Number(row?.lockedUntil||0)>now?Number(row?.failures||0):Number(row?.failures||0);const next=prevFailures+1;const lockedUntil=next>=maxFailures?now+lockMs:0;await db.prepare("INSERT INTO auth_rate_limits(rate_key,failures,locked_until,updated_at) VALUES(?,?,?,?) ON CONFLICT(rate_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at").bind(key,next>=maxFailures?0:next,lockedUntil,now).run();}
+async function clearRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key=?").bind(key).run();}
+function computeChildRemaining(dailyMinutes:unknown,usedMinutes:unknown,usedSeconds:unknown,extraMinutes:unknown){
+ const effectiveUsedSec=Math.max(Number(usedSeconds||0),Number(usedMinutes||0)*60);
+ const allowedSec=(Number(dailyMinutes||30)+Number(extraMinutes||0))*60;
+ const remainingSec=Math.max(0,allowedSec-effectiveUsedSec);
+ return{usedSeconds:effectiveUsedSec,usedMinutes:Math.floor(effectiveUsedSec/60),remainingSeconds:remainingSec,remainingMinutes:remainingSec<=0?0:Math.ceil(remainingSec/60)};
+}
+async function enforceChildGameAllowed(req:Request,db:D1Database){
+ const childToken=String(req.headers.get("x-child-session")||"");
+ if(!childToken)return null;
+ await ensureFamilySchema(db);
+ const now=Date.now();
+ const session=await db.prepare("SELECT s.member_id AS memberId,fm.daily_minutes AS dailyMinutes FROM family_child_sessions s JOIN family_members fm ON fm.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND fm.status='accepted' AND fm.role='child'").bind(await digest(childToken),now).first<any>();
+ if(!session)return json({error:"बच्चाको Session सकियो। अभिभावकसँग अनुमति लिनुहोस्।"},403);
+ const date=new Date(now).toISOString().slice(0,10);
+ const usage=await db.prepare("SELECT used_minutes AS usedMinutes,used_seconds AS usedSeconds,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(session.memberId,date).first<any>();
+ const calc=computeChildRemaining(session.dailyMinutes,usage?.usedMinutes,usage?.usedSeconds,usage?.extraMinutes);
+ if(calc.remainingSeconds<=0)return json({error:"आजको गेम समय सकियो। अभिभावकको अनुमति बिना खेल खोल्न मिल्दैन।"},403);
+ return null;
+}
+async function hashPinPbkdf2(pin:string){const salt=crypto.getRandomValues(new Uint8Array(16));return{salt:b64(salt),hash:"pbkdf2:"+(await derive(pin,salt))};}
 async function familyPinMatches(db:D1Database,familyId:string,pin:string){
  const row=await db.prepare("SELECT pin_salt,pin_hash FROM families WHERE id=?").bind(familyId).first<any>();
  if(!row?.pin_salt||!row?.pin_hash)return false;
- return await digest(String(row.pin_salt)+":"+pin)===row.pin_hash;
+ const stored=String(row.pin_hash);
+ if(stored.startsWith("pbkdf2:")){
+  const salt=Uint8Array.from(atob(String(row.pin_salt)),c=>c.charCodeAt(0));
+  return ("pbkdf2:"+(await derive(pin,salt)))===stored;
+ }
+ const ok=(await digest(String(row.pin_salt)+":"+pin))===stored;
+ if(ok){const upgraded=await hashPinPbkdf2(pin);await db.prepare("UPDATE families SET pin_salt=?,pin_hash=?,updated_at=? WHERE id=?").bind(upgraded.salt,upgraded.hash,Date.now(),familyId).run();}
+ return ok;
 }
 
 async function ensurePushTable(db:D1Database){if(!pushTableReady)pushTableReady=db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{pushTableReady=null;throw e;});await pushTableReady;}
@@ -90,8 +123,8 @@ export default {
       else await env.DB.prepare("UPDATE users SET email_verified=1,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,updated_at=? WHERE uid=?").bind(String(info.name||"").slice(0,40),Date.now(),account.uid).run();
       const token=await session(account.uid,env);const returnTo=new URL(env.APP_ORIGIN||url.origin);returnTo.searchParams.set("auth","continue");return new Response(null,{status:302,headers:{location:returnTo.toString(),"set-cookie":cookie(token,2592000)+"; Path=/","cache-control":"no-store"}});
     }
-    if(path==="/api/auth/register"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase(),password=String(b.password||""),dob=String(b.dateOfBirth||"");if(!/^\S+@\S+\.\S+$/.test(email)||email.length>180||password.length<8||password.length>128)return json({error:"सही Email र ८ देखि १२८ अक्षरसम्मको Password राख्नुहोस्।"},400);if(!validAdultDob(dob))return json({error:"खाता खोल्न १८ वर्ष वा माथिको जन्ममिति आवश्यक छ।"},403);if(b.acceptTerms!==true||b.acceptPrivacy!==true)return json({error:"Terms & Conditions र Privacy Policy स्वीकार गर्नु अनिवार्य छ।"},400);const uid=crypto.randomUUID(),salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(password,salt);await env.DB.prepare("INSERT INTO users(uid,email,password_hash,password_salt,date_of_birth,terms_version,terms_accepted_at,email_verified,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?)").bind(uid,email,hash,b64(salt),dob,LEGAL_VERSION,Date.now(),Date.now(),Date.now()).run();const token=await session(uid,env);return new Response(JSON.stringify({user:{uid,email,emailVerified:true,dateOfBirth:dob,termsVersion:LEGAL_VERSION}}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
-    if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase(),u=await env.DB.prepare("SELECT uid,password_hash,password_salt FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash)return json({error:"Email वा Password मिलेन।"},401);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(await derive(String(b.password||""),salt)!==u.password_hash)return json({error:"Email वा Password मिलेन।"},401);const token=await session(u.uid,env);return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env)}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/register"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase(),password=String(b.password||""),dob=String(b.dateOfBirth||"");if(!/^\S+@\S+\.\S+$/.test(email)||email.length>180||password.length<8||password.length>128)return json({error:"सही Email र ८ देखि १२८ अक्षरसम्मको Password राख्नुहोस्।"},400);if(!validAdultDob(dob))return json({error:"खाता खोल्न १८ वर्ष वा माथिको जन्ममिति आवश्यक छ।"},403);if(b.acceptTerms!==true||b.acceptPrivacy!==true)return json({error:"Terms & Conditions र Privacy Policy स्वीकार गर्नु अनिवार्य छ।"},400);const existing=await env.DB.prepare("SELECT uid FROM users WHERE email=?").bind(email).first<any>();if(existing)return json({error:"यो Email पहिले नै दर्ता छ। Sign In छान्नुहोस्।"},409);const uid=crypto.randomUUID(),salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(password,salt);await env.DB.prepare("INSERT INTO users(uid,email,password_hash,password_salt,date_of_birth,terms_version,terms_accepted_at,email_verified,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?)").bind(uid,email,hash,b64(salt),dob,LEGAL_VERSION,Date.now(),Date.now(),Date.now()).run();const token=await session(uid,env);return new Response(JSON.stringify({user:{uid,email,emailVerified:true,dateOfBirth:dob,termsVersion:LEGAL_VERSION}}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase();const rateKey="login:"+email;if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const u=await env.DB.prepare("SELECT uid,password_hash,password_salt FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(await derive(String(b.password||""),salt)!==u.password_hash){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}await clearRateLimit(env.DB,rateKey);const token=await session(u.uid,env);return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env)}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/session"){const u=await currentUser(req,env);return json({user:u||null,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/complete-legal"&&req.method==="POST"){const u=await currentUser(req,env);if(!u)return json({error:"लगइन आवश्यक छ।"},401);const b=await req.json() as any,dob=String(b.dateOfBirth||"");if(!validAdultDob(dob))return json({error:"१८ वर्ष वा माथिको सही जन्ममिति आवश्यक छ।"},403);if(b.acceptTerms!==true||b.acceptPrivacy!==true)return json({error:"Terms & Conditions र Privacy Policy दुवै स्वीकार गर्नुहोस्।"},400);await env.DB.prepare("UPDATE users SET date_of_birth=COALESCE(date_of_birth,?),terms_version=?,terms_accepted_at=?,updated_at=? WHERE uid=?").bind(dob,LEGAL_VERSION,Date.now(),Date.now(),u.uid).run();return json({ok:true,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
@@ -110,7 +143,7 @@ export default {
           const all=await env.DB.prepare("SELECT id,uid,role,relation,display_name AS displayName,status,invited_by AS invitedBy,invited_to_uid AS invitedToUid,grade,daily_minutes AS dailyMinutes,created_at AS createdAt,accepted_at AS acceptedAt FROM family_members WHERE family_id=? ORDER BY role,created_at").bind(familyId).all<any>();
           const today=new Date().toISOString().slice(0,10);
           const enriched=[];
-          for(const member of all.results||[]){if(member.role==="child"){const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(member.id,today).first<any>();const used=Number(usage?.usedMinutes||0),limit=Number(member.dailyMinutes||30)+Number(usage?.extraMinutes||0);enriched.push({...member,gameMinutesUsed:used,gameMinutesRemaining:Math.max(0,limit-used)});}else enriched.push(member);}
+          for(const member of all.results||[]){if(member.role==="child"){const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,used_seconds AS usedSeconds,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(member.id,today).first<any>();const calc=computeChildRemaining(member.dailyMinutes,usage?.usedMinutes,usage?.usedSeconds,usage?.extraMinutes);enriched.push({...member,gameMinutesUsed:calc.usedMinutes,gameMinutesRemaining:calc.remainingMinutes,gameSecondsRemaining:calc.remainingSeconds});}else enriched.push(member);}
           families.push({...family,members:enriched});
         }
         return json({families});
@@ -183,13 +216,13 @@ export default {
         const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade,daily_minutes AS dailyMinutes FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
         if(!child)return json({error:"स्वीकृत बच्चाको Profile भेटिएन।"},404);
         const date=new Date(now).toISOString().slice(0,10);
-        await env.DB.prepare("INSERT OR IGNORE INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,0,?)").bind(memberId,date,now).run();
-        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(memberId,date).first<any>();
-        const limit=Number(child.dailyMinutes||30)+Number(usage?.extraMinutes||0),remaining=Math.max(0,limit-Number(usage?.usedMinutes||0));
+        await env.DB.prepare("INSERT OR IGNORE INTO family_child_usage(member_id,usage_date,used_minutes,used_seconds,extra_minutes,updated_at) VALUES(?,?,0,0,0,?)").bind(memberId,date,now).run();
+        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,used_seconds AS usedSeconds,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(memberId,date).first<any>();
+        const calc=computeChildRemaining(child.dailyMinutes,usage?.usedMinutes,usage?.usedSeconds,usage?.extraMinutes);
         
         const childToken=b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
         await env.DB.prepare("INSERT INTO family_child_sessions(token_hash,member_id,family_id,expires_at,last_tick_at,created_at) VALUES(?,?,?,?,?,?)").bind(await digest(childToken),memberId,familyId,now+8*60*60*1000,now,now).run();
-        return json({ok:true,childToken,child,remainingMinutes:remaining});
+        return json({ok:true,childToken,child,remainingMinutes:calc.remainingMinutes,remainingSeconds:calc.remainingSeconds});
       }
       if(["child_profile_get","child_profile_save","child_tick","child_exit"].includes(action)){
         const childToken=String(b.childToken||"");
@@ -198,32 +231,35 @@ export default {
         const session=await env.DB.prepare("SELECT s.member_id AS memberId,s.family_id AS familyId,s.expires_at AS expiresAt,s.last_tick_at AS lastTickAt,fm.display_name AS displayName,fm.grade,fm.daily_minutes AS dailyMinutes FROM family_child_sessions s JOIN family_members fm ON fm.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND fm.status='accepted' AND fm.role='child'").bind(tokenHash,now).first<any>();
         if(!session)return json({error:"बच्चाको Session सकियो। अभिभावकको PIN फेरि राख्नुहोस्।"},401);
         if(action==="child_exit"){
-          if(!await familyPinMatches(env.DB,session.familyId,String(b.pin||"")))return json({error:"अभिभावक PIN मिलेन।"},403);
+          const pinRateKey="pin:"+session.familyId+":"+user.uid;
+          if(await checkRateLimit(env.DB,pinRateKey))return json({error:"धेरै पटक गलत PIN राखियो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
+          if(!await familyPinMatches(env.DB,session.familyId,String(b.pin||""))){await recordRateFailure(env.DB,pinRateKey,5,300000);return json({error:"अभिभावक PIN मिलेन।"},403);}
+          await clearRateLimit(env.DB,pinRateKey);
           const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(session.familyId,user.uid).first<any>();
           if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
           await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({ok:true});
         }
         const date=new Date(now).toISOString().slice(0,10);
         const gameActive=b.gameActive===true;
-        const elapsed=gameActive?Math.max(0,Math.min(2,Math.floor((now-Number(session.lastTickAt||now))/60000))):0;
-        if(elapsed>0){
-          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,?,0,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET used_minutes=used_minutes+excluded.used_minutes,updated_at=excluded.updated_at").bind(session.memberId,date,elapsed,now).run();
+        const deltaSec=gameActive?Math.max(0,Math.min(120,Math.floor((now-Number(session.lastTickAt||now))/1000))):0;
+        if(deltaSec>0){
+          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,used_seconds,extra_minutes,updated_at) VALUES(?,?,CAST(?/60 AS INTEGER),?,0,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET used_seconds=MAX(used_seconds,used_minutes*60)+excluded.used_seconds,used_minutes=CAST((MAX(used_seconds,used_minutes*60)+excluded.used_seconds)/60 AS INTEGER),updated_at=excluded.updated_at").bind(session.memberId,date,deltaSec,deltaSec,now).run();
           await env.DB.prepare("UPDATE family_child_sessions SET last_tick_at=? WHERE token_hash=?").bind(now,tokenHash).run();
         }else if(action==="child_tick"){await env.DB.prepare("UPDATE family_child_sessions SET last_tick_at=? WHERE token_hash=?").bind(now,tokenHash).run();}
-        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(session.memberId,date).first<any>();
-        const remaining=Math.max(0,Number(session.dailyMinutes||30)+Number(usage?.extraMinutes||0)-Number(usage?.usedMinutes||0));
-        if(remaining<=0&&action==="child_tick")return json({ok:true,remainingMinutes:0,gameLocked:true,gameMessage:"आजको गेम समय सकियो। अभिभावकले PIN बाट बढीमा १५ मिनेट थप्न सक्नुहुन्छ।"});
+        const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,used_seconds AS usedSeconds,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(session.memberId,date).first<any>();
+        const calc=computeChildRemaining(session.dailyMinutes,usage?.usedMinutes,usage?.usedSeconds,usage?.extraMinutes);
+        if(calc.remainingSeconds<=0&&action==="child_tick")return json({ok:true,remainingMinutes:0,remainingSeconds:0,gameLocked:true,gameMessage:"आजको गेम समय सकियो। अभिभावकले PIN बाट बढीमा १५ मिनेट थप्न सक्नुहुन्छ।"});
         if(action==="child_profile_get"){
           const row=await env.DB.prepare("SELECT display_name AS preferredName,age_range AS ageRange,about,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete FROM family_members WHERE id=?").bind(session.memberId).first<any>();
-          return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:{preferredName:session.displayName,ageRange:"",about:"",language:"नेपाली",interests:[],behaviorStyle:"मिल्ने साथी",memoryConsent:false,onboardingComplete:false},child:{id:session.memberId,displayName:session.displayName,grade:session.grade},remainingMinutes:remaining});
+          return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:{preferredName:session.displayName,ageRange:"",about:"",language:"नेपाली",interests:[],behaviorStyle:"मिल्ने साथी",memoryConsent:false,onboardingComplete:false},child:{id:session.memberId,displayName:session.displayName,grade:session.grade},remainingMinutes:calc.remainingMinutes,remainingSeconds:calc.remainingSeconds});
         }
         if(action==="child_profile_save"){
           const p=b.profile||{},preferredName=String(p.preferredName||session.displayName).trim().slice(0,60),ageRange=String(p.ageRange||"").trim().slice(0,3),about=String(p.about||"").trim().slice(0,300),language=String(p.language||"नेपाली").slice(0,32),interests=Array.isArray(p.interests)?p.interests.map((x:any)=>String(x).slice(0,40)).slice(0,12):[],behaviorStyle=String(p.behaviorStyle||"मिल्ने साथी").slice(0,80),memoryConsent=p.memoryConsent===true?1:0,onboardingComplete=p.onboardingComplete===true?1:0;
           if(onboardingComplete&&(!preferredName||!/^(?:[5-9]|1[0-7])$/.test(ageRange)))return json({error:"बच्चाको उमेर ५ देखि १७ वर्षसम्म राख्नुहोस्।"},400);
-          await env.DB.prepare("UPDATE family_members SET age_range=?,about=?,language=?,interests=?,behavior_style=?,memory_consent=?,onboarding_complete=? WHERE id=?").bind(ageRange,about,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,session.memberId).run();
-          return json({ok:true,remainingMinutes:remaining});
+          await env.DB.prepare("UPDATE family_members SET display_name=?,age_range=?,about=?,language=?,interests=?,behavior_style=?,memory_consent=?,onboarding_complete=? WHERE id=?").bind(preferredName||session.displayName,ageRange,about,language,JSON.stringify(interests),behaviorStyle,memoryConsent,onboardingComplete,session.memberId).run();
+          return json({ok:true,remainingMinutes:calc.remainingMinutes,remainingSeconds:calc.remainingSeconds});
         }
-        return json({ok:true,remainingMinutes:remaining});
+        return json({ok:true,remainingMinutes:calc.remainingMinutes,remainingSeconds:calc.remainingSeconds});
       }
       if(action==="set_pin"){
         const familyId=String(b.familyId||""),pin=String(b.pin||""),oldPin=String(b.oldPin||"");
@@ -231,9 +267,14 @@ export default {
         if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
         if(!/^\d{4,8}$/.test(pin))return json({error:"PIN ४ देखि ८ अंकको हुनुपर्छ।"},400);
         const existing=await env.DB.prepare("SELECT pin_hash FROM families WHERE id=?").bind(familyId).first<any>();
-        if(existing?.pin_hash&&!await familyPinMatches(env.DB,familyId,oldPin))return json({error:"पुरानो PIN मिलेन।"},403);
-        const salt=b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
-        await env.DB.prepare("UPDATE families SET pin_salt=?,pin_hash=?,updated_at=? WHERE id=?").bind(salt,await digest(salt+":"+pin),now,familyId).run();
+        const pinRateKey="pin:"+familyId+":"+user.uid;
+        if(existing?.pin_hash){
+          if(await checkRateLimit(env.DB,pinRateKey))return json({error:"धेरै पटक गलत PIN राखियो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
+          if(!await familyPinMatches(env.DB,familyId,oldPin)){await recordRateFailure(env.DB,pinRateKey,5,300000);return json({error:"पुरानो PIN मिलेन।"},403);}
+          await clearRateLimit(env.DB,pinRateKey);
+        }
+        const {salt,hash}=await hashPinPbkdf2(pin);
+        await env.DB.prepare("UPDATE families SET pin_salt=?,pin_hash=?,updated_at=? WHERE id=?").bind(salt,hash,now,familyId).run();
         await env.DB.prepare("DELETE FROM family_child_sessions WHERE family_id=?").bind(familyId).run();
         return json({ok:true});
       }
@@ -241,7 +282,10 @@ export default {
         const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
         const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
         if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
-        if(!await familyPinMatches(env.DB,familyId,pin))return json({error:"PIN मिलेन।"},403);
+        const pinRateKey="pin:"+familyId+":"+user.uid;
+        if(await checkRateLimit(env.DB,pinRateKey))return json({error:"धेरै पटक गलत PIN राखियो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
+        if(!await familyPinMatches(env.DB,familyId,pin)){await recordRateFailure(env.DB,pinRateKey,5,300000);return json({error:"PIN मिलेन।"},403);}
+        await clearRateLimit(env.DB,pinRateKey);
         const child=await env.DB.prepare("SELECT id FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
         if(!child)return json({error:"बच्चाको Profile भेटिएन।"},404);
         if(action==="set_child_limit"){
@@ -252,7 +296,7 @@ export default {
           const extra=Number(b.minutes||15);
           if(!Number.isInteger(extra)||extra<1||extra>15)return json({error:"थप समय बढीमा १५ मिनेट हुन सक्छ।"},400);
           const date=new Date().toISOString().slice(0,10);
-          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,?,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET extra_minutes=MIN(15,extra_minutes+excluded.extra_minutes),updated_at=excluded.updated_at").bind(memberId,date,extra,now).run();
+          await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,used_seconds,extra_minutes,updated_at) VALUES(?,?,0,0,?,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET extra_minutes=MIN(15,extra_minutes+excluded.extra_minutes),updated_at=excluded.updated_at").bind(memberId,date,extra,now).run();
         }
         return json({ok:true});
       }
@@ -320,7 +364,7 @@ export default {
       const usage=await env.DB.prepare("SELECT requests FROM g_ai_usage WHERE usage_date=? AND actor_key=?").bind(today,actorKey).first<any>();
       if(Number(usage?.requests||0)>=40)return json({error:"आजको G AI को निःशुल्क व्यक्तिगत सीमा पूरा भयो। भोलि फेरि कुरा गर्न सक्नुहुन्छ।"},429);
       const global=await env.DB.prepare("SELECT SUM(requests) AS requests FROM g_ai_usage WHERE usage_date=?").bind(today).first<any>();
-      if(Number(global?.requests||0)>=200)return json({error:"आजको G AI निःशुल्क सेवा सीमा पूरा भयो। भोलि फेरि उपलब्ध हुनेछ।"},429);
+      if(Number(global?.requests||0)>=5000)return json({error:"आजको G AI निःशुल्क सेवा सीमा पूरा भयो। भोलि फेरि उपलब्ध हुनेछ।"},429);
       const recent=await env.DB.prepare("SELECT role,content FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 12").bind(actorKey).all<any>();
       const history=(recent.results||[]).reverse().map((m:any)=>({role:m.role,content:m.content}));
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
@@ -335,7 +379,6 @@ export default {
         "परिवारका नियम र साझा जानकारी पालना गर, तर प्रयोगकर्ताले दिएको नयाँ कुरा परिवारको नियमभन्दा फरक भए सम्मानपूर्वक स्पष्ट पार। नजानेको कुरा बनावटी रूपमा नभन।"
       ].join("\n");
       const messages=[{role:"system",content:systemPrompt},...history.map((m:any)=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),{role:"user",content:text}];
-      await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
       let answer="";
       try{
         const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:420,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
@@ -349,6 +392,7 @@ export default {
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
       if(!answer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
+      await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
       await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,created_at) VALUES(?,?, 'user', ?, ?),(?,?, 'assistant', ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,answer,now+1).run();
       await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
       return json({reply:answer});
@@ -405,6 +449,16 @@ export default {
         const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all();
         return json({items:rows.results||[]});
       }
+      if(req.method==="GET"&&parts[2]==="status"){
+        const chatId=String(url.searchParams.get("chatId")||"");
+        const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
+        if(!chat)return json({error:"Chat not found"},404);
+        const ids=String(url.searchParams.get("ids")||"").split(",").map(s=>s.trim()).filter(s=>/^[a-f0-9-]{36}$/i.test(s)).slice(0,50);
+        if(!ids.length)return json({pendingIds:[]});
+        const placeholders=ids.map(()=>"?").join(",");
+        const rows=await env.DB.prepare(`SELECT id FROM private_chat_objects WHERE chat_id=? AND sender_uid=? AND recipient_ack=0 AND id IN (${placeholders})`).bind(chatId,user.uid,...ids).all<any>();
+        return json({pendingIds:(rows.results||[]).map((r:any)=>r.id)});
+      }
       if(objectId){
         const item=await env.DB.prepare("SELECT * FROM private_chat_objects WHERE id=? AND (sender_uid=? OR recipient_uid=?)").bind(objectId,user.uid,user.uid).first<any>();
         if(!item)return json({error:"Private Chat item not found"},404);
@@ -414,9 +468,13 @@ export default {
           return new Response(object.body,{headers});
         }
         if(parts[3]==="ack"&&req.method==="POST"){
-          const update=user.uid===item.sender_uid
-            ? await env.DB.prepare("UPDATE private_chat_objects SET sender_ack=1 WHERE id=? AND sender_uid=?").bind(objectId,user.uid).run()
-            : await env.DB.prepare("UPDATE private_chat_objects SET recipient_ack=1 WHERE id=? AND recipient_uid=?").bind(objectId,user.uid).run();
+          await (user.uid===item.sender_uid
+            ? env.DB.prepare("UPDATE private_chat_objects SET sender_ack=1 WHERE id=? AND sender_uid=?").bind(objectId,user.uid).run()
+            : env.DB.prepare("UPDATE private_chat_objects SET recipient_ack=1 WHERE id=? AND recipient_uid=?").bind(objectId,user.uid).run());
+          if(user.uid===item.recipient_uid){
+            const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+item.chat_id));
+            await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:delivery",messageId:objectId,chatId:item.chat_id,status:"delivered"})}).catch(()=>{});
+          }
           const latest=await env.DB.prepare("SELECT object_key,sender_ack,recipient_ack FROM private_chat_objects WHERE id=?").bind(objectId).first<any>();
           if(latest&&latest.sender_ack===1&&latest.recipient_ack===1){
             await env.CHAT_MEDIA.delete(latest.object_key);
@@ -452,7 +510,22 @@ export default {
       if(payload&&JSON.stringify(payload).length>12000)return json({error:"Call signal too large"},413);
       if((type==="offer"||type==="answer"||type==="restart")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>10000))return json({error:"Invalid SDP"},400);
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>2000))return json({error:"Invalid ICE candidate"},400);
-      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};if(type==="offer"){await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:body.mode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});}if((type==="end"||type==="reject")&&event.reason==="no_answer"){const added=await addNotification(env.DB,{uid:toUid,type:"missed_call",title:"मिस्ड कल",body:event.fromName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});if(added)await sendPushToUser(env,toUid,{title:"G CHAUTARI · मिस्ड कल",body:event.fromName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId)});}
+      const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:body.mode==="video"?"video":"audio",fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
+      if(type==="offer"){await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:body.mode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});}
+      if(["answer","end","reject"].includes(type)){
+        await ensureNotificationsTable(env.DB);
+        const ackNow=Date.now();
+        await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=COALESCE(acted_at,?) WHERE dedupe_key=? AND uid IN (?,?)").bind(ackNow,ackNow,"call:"+callId,user.uid,toUid).run();
+      }
+      if(type==="end"&&["no_answer","cancelled","offline"].includes(event.reason)){
+        const added=await addNotification(env.DB,{uid:toUid,type:"missed_call",title:"मिस्ड कल",body:event.fromName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});
+        if(added)await sendPushToUser(env,toUid,{title:"G CHAUTARI · मिस्ड कल",body:event.fromName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId)});
+      }else if(type==="reject"&&event.reason==="no_answer"){
+        const callerRow=await env.DB.prepare("SELECT display_name,username FROM users WHERE uid=?").bind(toUid).first<any>();
+        const callerName=String(callerRow?.display_name||callerRow?.username||"साथी").slice(0,40);
+        const added=await addNotification(env.DB,{uid:user.uid,type:"missed_call",title:"मिस्ड कल",body:callerName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:toUid,actorName:callerName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});
+        if(added)await sendPushToUser(env,user.uid,{title:"G CHAUTARI · मिस्ड कल",body:callerName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId)});
+      }
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
@@ -497,6 +570,7 @@ export default {
         return json({item:room});
       }
       if(action==="join"&&req.method==="POST"){
+        const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
         const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
@@ -606,6 +680,7 @@ export default {
           const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.playerUids?.includes(user.uid))});
         }
         if(req.method==="POST"){
+          const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
           const input=body.room||body;const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
           if(!input||! /^[A-Z0-9]{6}$/.test(String(input.id||""))||input.roomCode!==input.id||!allowedGames.includes(input.gameType)||input.status!=="waiting"||!Number.isInteger(input.maxPlayers)||input.maxPlayers<2||input.maxPlayers>4||!Array.isArray(input.playerUids)||input.playerUids.length!==1||input.playerUids[0]!==user.uid||!Array.isArray(input.players)||input.players.length!==1||input.players[0].uid!==user.uid||input.players[0].seatIndex!==0||!input.gameState||typeof input.gameState!=="object")return json({error:"Invalid room creation data"},400);
           const host=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!host)return json({error:"Profile setup required"},409);
@@ -640,7 +715,7 @@ export default {
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
-  if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);return env.GAME_ROOMS.get(id).fetch(new Request(new URL("/ws",req.url),req));}
+  if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);const wsUrl=new URL("/chat/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
   if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return stub.fetch(new Request(wsUrl.toString(),req));}
   return env.ASSETS.fetch(req);
  }

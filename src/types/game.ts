@@ -54,6 +54,12 @@ export interface ChatMessage {
   inviteRoomId: string;
   inviteGameType: string;
   createdAt?: unknown;
+  payloadKind?: 'text' | 'file' | 'voice';
+  fileName?: string;
+  contentType?: string;
+  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered';
+  deliveryError?: string;
+  blob?: Blob;
 }
 
 export interface RoomPlayer {

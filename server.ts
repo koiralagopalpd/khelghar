@@ -1,0 +1,1430 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import type { Request, Response } from 'express';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+interface StoredUser {
+  uid: string;
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  username: string | null;
+  usernameLower: string | null;
+  displayName: string;
+  avatarColor: string;
+  totalScore: number;
+  wins: number;
+  losses: number;
+  gamesPlayed: number;
+  ludoWins: number;
+  kaudiWins: number;
+  baghChalWins: number;
+  carromWins: number;
+  isPublicProfile: boolean;
+  emailVerified: boolean;
+  dateOfBirth?: string | null;
+  termsVersion?: string | null;
+  termsAcceptedAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredFriendRequest {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  fromUsername: string;
+  fromDisplayName: string;
+  toUsername: string;
+  toDisplayName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredChat {
+  id: string;
+  uid_a: string;
+  uid_b: string;
+  lastMessage: string;
+  lastSenderUid: string;
+  lastMessageAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredChatMessage {
+  id: string;
+  chatId: string;
+  senderUid: string;
+  senderName: string;
+  uid_a: string;
+  uid_b: string;
+  text: string;
+  inviteRoomId: string;
+  inviteGameType: string;
+  createdAt: number;
+}
+
+interface StoredPrivateObject {
+  id: string;
+  chatId: string;
+  senderUid: string;
+  recipientUid: string;
+  contentType: string;
+  fileName: string;
+  byteSize: number;
+  createdAt: number;
+  senderAck: number;
+  recipientAck: number;
+  buffer: Buffer;
+}
+
+// In-memory store replacing Cloudflare D1, Durable Objects, and R2
+const users = new Map<string, StoredUser>();
+const usersByEmail = new Map<string, string>();
+const usersByUsername = new Map<string, string>();
+const sessions = new Map<string, { uid: string; expiresAt: number }>();
+const friendRequests = new Map<string, StoredFriendRequest>();
+const chats = new Map<string, StoredChat>();
+const chatMessages = new Map<string, StoredChatMessage[]>();
+const chatHides = new Map<string, number>();
+const privateChatObjects = new Map<string, StoredPrivateObject>();
+const gameRooms = new Map<string, Record<string, any>>();
+const scoreClaims = new Set<string>();
+const callInbox = new Map<string, any[]>();
+const callInboxSockets = new Map<string, Set<WebSocket>>();
+const callPresence = new Map<string, number>();
+const pushSubscriptions = new Map<string, { endpoint: string; uid: string; p256dh: string; auth: string; createdAt: number }>();
+const notificationsStore = new Map<string, any[]>();
+const gAiProfiles = new Map<string, any>();
+const gAiMessages = new Map<string, any[]>();
+const musicStates = new Map<string, any>();
+const LEGAL_VERSION = '2026-12-05';
+
+const roomSockets = new Map<string, Set<WebSocket>>();
+const chatSockets = new Map<string, Set<WebSocket>>();
+
+function addNotificationLocal(uid: string, input: { type: string; title: string; body: string; actorUid?: string; actorName?: string; targetId?: string; actionData?: unknown; dedupeKey: string }) {
+  const list = notificationsStore.get(uid) || [];
+  if (list.some((n) => n.dedupeKey === input.dedupeKey)) return;
+  list.unshift({
+    id: crypto.randomUUID(),
+    type: input.type,
+    title: input.title.slice(0, 100),
+    body: input.body.slice(0, 240),
+    actorUid: input.actorUid || null,
+    actorName: input.actorName || null,
+    targetId: input.targetId || null,
+    actionData: input.actionData || {},
+    dedupeKey: input.dedupeKey,
+    createdAt: Date.now(),
+    readAt: null,
+    actedAt: null,
+  });
+  notificationsStore.set(uid, list.slice(0, 100));
+}
+
+function parseCookies(req: http.IncomingMessage): Record<string, string> {
+  const raw = req.headers.cookie || '';
+  const out: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    out[k] = v;
+  }
+  return out;
+}
+
+function sha256(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function derivePassword(password: string, salt: Buffer): string {
+  return crypto.pbkdf2Sync(password, salt, 20000, 32, 'sha256').toString('base64');
+}
+
+function isHttpsReq(req: Request): boolean {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function formatSessionCookie(value: string, maxAge: number, secure: boolean): string {
+  return `khel_session=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+}
+
+function toPublicProfile(u: StoredUser) {
+  return {
+    uid: u.uid,
+    username: u.username,
+    usernameLower: u.usernameLower,
+    displayName: u.displayName,
+    avatarColor: u.avatarColor,
+    totalScore: u.totalScore,
+    wins: u.wins,
+    losses: u.losses,
+    gamesPlayed: u.gamesPlayed,
+    ludoWins: u.ludoWins,
+    kaudiWins: u.kaudiWins,
+    baghChalWins: u.baghChalWins,
+    carromWins: u.carromWins,
+    isPublicProfile: u.isPublicProfile,
+    emailVerified: u.emailVerified,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+  };
+}
+
+function toAuthUser(u: StoredUser) {
+  return {
+    ...toPublicProfile(u),
+    email: u.email,
+    dateOfBirth: u.dateOfBirth || null,
+    termsVersion: u.termsVersion || null,
+    termsAcceptedAt: u.termsAcceptedAt || null,
+  };
+}
+
+function createSession(uid: string): string {
+  const token = crypto.randomBytes(32).toString('base64');
+  sessions.set(sha256(token), { uid, expiresAt: Date.now() + 2_592_000_000 });
+  return token;
+}
+
+function getUserFromRequest(req: http.IncomingMessage): StoredUser | null {
+  const cookies = parseCookies(req);
+  const token = cookies.khel_session;
+  if (!token) return null;
+  const sess = sessions.get(sha256(token));
+  if (!sess || sess.expiresAt <= Date.now()) {
+    if (sess) sessions.delete(sha256(token));
+    return null;
+  }
+  return users.get(sess.uid) || null;
+}
+
+function broadcastToRoom(roomId: string, payload: unknown) {
+  const peers = roomSockets.get(roomId);
+  if (!peers) return;
+  const packet = JSON.stringify({ ...(payload as object), serverAt: Date.now() });
+  for (const peer of peers) {
+    if (peer.readyState === WebSocket.OPEN) {
+      try { peer.send(packet); } catch {}
+    }
+  }
+}
+
+function broadcastToChat(chatId: string, payload: unknown, exclude?: WebSocket) {
+  const peers = chatSockets.get(chatId);
+  if (!peers) return;
+  const packet = JSON.stringify({ ...(payload as object), serverAt: Date.now() });
+  for (const peer of peers) {
+    if (peer !== exclude && peer.readyState === WebSocket.OPEN) {
+      try { peer.send(packet); } catch {}
+    }
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Raw body parser for private-chat uploads before express.json()
+  app.post('/api/private-chat', express.raw({ type: '*/*', limit: '50mb' }), (req: Request, res: Response) => {
+    const user = getUserFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
+
+    const chatId = String(req.headers['x-chat-id'] || '');
+    const recipientUid = String(req.headers['x-recipient-uid'] || '');
+    const contentType = String(req.headers['content-type'] || 'application/octet-stream').slice(0, 160);
+    let fileName = '';
+    try {
+      fileName = decodeURIComponent(String(req.headers['x-file-name'] || '')).slice(0, 180);
+    } catch {
+      fileName = String(req.headers['x-file-name'] || '').slice(0, 180);
+    }
+
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid) || ![chat.uid_a, chat.uid_b].includes(recipientUid) || recipientUid === user.uid) {
+      return res.status(403).json({ error: 'Invalid private chat participants' });
+    }
+
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+    if (bodyBuf.length > 50 * 1024 * 1024) {
+      return res.status(413).json({ error: 'फाइलको अधिकतम आकार ५० MB हो।' });
+    }
+
+    const id = String(req.headers['x-message-id'] || crypto.randomUUID());
+    if (!/^[a-f0-9-]{36}$/i.test(id)) {
+      return res.status(400).json({ error: 'Invalid message id' });
+    }
+
+    let preview = '';
+    try {
+      preview = decodeURIComponent(String(req.headers['x-preview-text'] || '')).trim();
+    } catch {
+      preview = '';
+    }
+    if (!preview) {
+      preview = fileName
+        ? (contentType.startsWith('audio/') ? '🎤 भ्वाइस सन्देश' : contentType.startsWith('image/') ? '📷 फोटो' : contentType.startsWith('video/') ? '🎥 भिडियो' : '📎 ' + fileName)
+        : '💬 नयाँ सन्देश';
+    }
+    preview = preview.slice(0, 120);
+
+    const now = Date.now();
+    privateChatObjects.set(id, {
+      id,
+      chatId,
+      senderUid: user.uid,
+      recipientUid,
+      contentType,
+      fileName,
+      byteSize: bodyBuf.length,
+      createdAt: now,
+      senderAck: 1,
+      recipientAck: 0,
+      buffer: bodyBuf,
+    });
+    chat.lastMessage = preview;
+    chat.lastSenderUid = user.uid;
+    chat.lastMessageAt = now;
+    chat.updatedAt = now;
+    addNotificationLocal(recipientUid, {
+      type: 'message',
+      title: 'नयाँ सन्देश',
+      body: preview.length > 90 ? preview.slice(0, 87) + '…' : preview,
+      actorUid: user.uid,
+      actorName: String(user.displayName || user.username || 'साथी'),
+      targetId: chatId,
+      actionData: { chatId },
+      dedupeKey: 'message:' + id,
+    });
+    broadcastToChat(chatId, { type: 'chat:sync', chatId, senderUid: user.uid });
+    return res.json({ ok: true, id, createdAt: now });
+  });
+
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'khelghar-node', storage: 'in-memory', time: Date.now() });
+  });
+
+  // Google OAuth routes (works when GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET are configured)
+  app.get('/api/auth/google/start', (req, res) => {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) {
+      return res.status(503).send(`<!doctype html><html lang="ne"><head><meta charset="utf-8"><title>Google Sign-In</title><style>body{background:#120E0B;color:#F5EFE6;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}div{max-width:420px;background:#1E1712;border:1px solid rgba(245,158,11,.35);border-radius:16px;padding:24px;text-align:center}a{display:inline-block;margin-top:16px;padding:10px 18px;background:#D97706;color:#fff;text-decoration:none;border-radius:10px;font-weight:600}</style></head><body><div><h2>Google Sign-In सेटअप गरिएको छैन</h2><p>कृपया Email र Password ट्याब प्रयोग गरेर खाता खोल्नुहोस् वा लगइन गर्नुहोस्।</p><a href="/">फिर्ता जानुहोस्</a></div></body></html>`);
+    }
+    const state = crypto.randomBytes(24).toString('base64url');
+    const origin = process.env.APP_ORIGIN || `${req.protocol}://${req.get('host')}`;
+    const redirect = new URL('/api/auth/google/callback', origin).toString();
+    const target = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    target.searchParams.set('client_id', clientId);
+    target.searchParams.set('redirect_uri', redirect);
+    target.searchParams.set('response_type', 'code');
+    target.searchParams.set('scope', 'openid email profile');
+    target.searchParams.set('state', state);
+    target.searchParams.set('prompt', 'select_account');
+    res.setHeader('set-cookie', `khel_oauth_state=${state}; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age=600${isHttpsReq(req) ? '; Secure' : ''}`);
+    return res.redirect(302, target.toString());
+  });
+
+  app.get('/api/auth/google/callback', async (req, res) => {
+    const cookies = parseCookies(req);
+    const state = cookies.khel_oauth_state;
+    if (!state || state !== String(req.query.state || '')) {
+      return res.status(400).send('OAuth state invalid');
+    }
+    const code = String(req.query.code || '');
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    if (!code || !clientId || !clientSecret) {
+      return res.status(503).send('Google OAuth configuration missing');
+    }
+    const origin = process.env.APP_ORIGIN || `${req.protocol}://${req.get('host')}`;
+    const redirect = new URL('/api/auth/google/callback', origin).toString();
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirect, grant_type: 'authorization_code' }),
+    });
+    const tokens = (await tokenRes.json().catch(() => ({}))) as any;
+    if (!tokenRes.ok || !tokens.access_token) {
+      return res.status(401).send('Google sign-in failed');
+    }
+    const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+    });
+    const info = (await infoRes.json().catch(() => ({}))) as any;
+    if (!infoRes.ok || !info.email || info.email_verified !== true) {
+      return res.status(401).send('Google email is not verified');
+    }
+    const email = String(info.email).toLowerCase();
+    let uid = usersByEmail.get(email);
+    const now = Date.now();
+    if (!uid) {
+      uid = crypto.randomUUID();
+      users.set(uid, {
+        uid,
+        email,
+        passwordHash: '',
+        passwordSalt: '',
+        username: null,
+        usernameLower: null,
+        displayName: String(info.name || '').slice(0, 40),
+        avatarColor: '#D97706',
+        totalScore: 0,
+        wins: 0,
+        losses: 0,
+        gamesPlayed: 0,
+        ludoWins: 0,
+        kaudiWins: 0,
+        baghChalWins: 0,
+        carromWins: 0,
+        isPublicProfile: true,
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      usersByEmail.set(email, uid);
+    } else {
+      const existing = users.get(uid);
+      if (existing) {
+        existing.emailVerified = true;
+        if (!existing.displayName) existing.displayName = String(info.name || '').slice(0, 40);
+        existing.updatedAt = now;
+      }
+    }
+    const token = createSession(uid);
+    res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
+    res.setHeader('cache-control', 'no-store');
+    return res.redirect(302, origin);
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const dob = String(req.body?.dateOfBirth || '');
+    if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 180 || password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'सही Email र ८ देखि १२८ अक्षरसम्मको Password राख्नुहोस्।' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+      return res.status(403).json({ error: 'खाता खोल्न १८ वर्ष वा माथिको जन्ममिति आवश्यक छ।' });
+    }
+    if (req.body?.acceptTerms !== true || req.body?.acceptPrivacy !== true) {
+      return res.status(400).json({ error: 'Terms & Conditions र Privacy Policy स्वीकार गर्नु अनिवार्य छ।' });
+    }
+    if (usersByEmail.has(email)) {
+      return res.status(409).json({ error: 'यो Email पहिले नै दर्ता छ। Sign In छान्नुहोस्।' });
+    }
+    const uid = crypto.randomUUID();
+    const salt = crypto.randomBytes(16);
+    const hash = derivePassword(password, salt);
+    const now = Date.now();
+    const newUser: StoredUser = {
+      uid,
+      email,
+      passwordHash: hash,
+      passwordSalt: salt.toString('base64'),
+      username: null,
+      usernameLower: null,
+      displayName: '',
+      avatarColor: '#D97706',
+      totalScore: 0,
+      wins: 0,
+      losses: 0,
+      gamesPlayed: 0,
+      ludoWins: 0,
+      kaudiWins: 0,
+      baghChalWins: 0,
+      carromWins: 0,
+      isPublicProfile: true,
+      emailVerified: true,
+      dateOfBirth: dob,
+      termsVersion: LEGAL_VERSION,
+      termsAcceptedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    users.set(uid, newUser);
+    usersByEmail.set(email, uid);
+    const token = createSession(uid);
+    res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
+    return res.json({ user: toAuthUser(newUser) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const uid = usersByEmail.get(email);
+    const u = uid ? users.get(uid) : undefined;
+    if (!u || !u.passwordHash) {
+      return res.status(401).json({ error: 'Email वा Password मिलेन।' });
+    }
+    const salt = Buffer.from(u.passwordSalt, 'base64');
+    if (derivePassword(password, salt) !== u.passwordHash) {
+      return res.status(401).json({ error: 'Email वा Password मिलेन।' });
+    }
+    const token = createSession(u.uid);
+    res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
+    return res.json({ user: toAuthUser(u) });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const u = getUserFromRequest(req);
+    res.json({ user: u ? toAuthUser(u) : null, legalVersion: LEGAL_VERSION });
+  });
+
+  app.post('/api/auth/complete-legal', (req, res) => {
+    const u = getUserFromRequest(req);
+    if (!u) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
+    const dob = String(req.body?.dateOfBirth || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+      return res.status(403).json({ error: '१८ वर्ष वा माथिको सही जन्ममिति आवश्यक छ।' });
+    }
+    if (req.body?.acceptTerms !== true || req.body?.acceptPrivacy !== true) {
+      return res.status(400).json({ error: 'Terms & Conditions र Privacy Policy दुवै स्वीकार गर्नुहोस्।' });
+    }
+    u.dateOfBirth = u.dateOfBirth || dob;
+    u.termsVersion = LEGAL_VERSION;
+    u.termsAcceptedAt = Date.now();
+    u.updatedAt = Date.now();
+    return res.json({ ok: true, legalVersion: LEGAL_VERSION });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const cookies = parseCookies(req);
+    if (cookies.khel_session) {
+      sessions.delete(sha256(cookies.khel_session));
+    }
+    res.setHeader('set-cookie', formatSessionCookie('', 0, isHttpsReq(req)));
+    return res.json({});
+  });
+
+  // Auth middleware for all remaining /api/* routes
+  app.use('/api', (req, res, next) => {
+    const user = getUserFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
+    (req as any).khelUser = user;
+    next();
+  });
+
+  app.get('/api/profile', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    res.json({ profile: toAuthUser(user) });
+  });
+
+  app.get('/api/push/public-key', (_req, res) => {
+    if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) {
+      return res.status(503).json({ error: 'Push Notification सेवा अझै सेटअप भएको छैन।' });
+    }
+    res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const sub = req.body?.subscription || {};
+    const endpoint = String(sub.endpoint || '').slice(0, 2000);
+    const p256dh = String(sub.keys?.p256dh || '');
+    const auth = String(sub.keys?.auth || '');
+    if (!endpoint.startsWith('https://') || !p256dh || !auth) {
+      return res.status(400).json({ error: 'Invalid push subscription' });
+    }
+    pushSubscriptions.set(endpoint, { endpoint, uid: user.uid, p256dh, auth, createdAt: Date.now() });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/push/subscribe', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const endpoint = String(req.body?.endpoint || '');
+    const existing = pushSubscriptions.get(endpoint);
+    if (existing && existing.uid === user.uid) pushSubscriptions.delete(endpoint);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/family', (_req, res) => {
+    res.json({ families: [] });
+  });
+
+  app.post('/api/family', (_req, res) => {
+    res.status(503).json({ error: 'Family सुविधा Cloudflare D1/Worker मा चल्छ।' });
+  });
+
+  app.get('/api/g/profile', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    res.json({ profile: gAiProfiles.get(user.uid) || null });
+  });
+
+  app.put('/api/g/profile', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const b = req.body || {};
+    const preferredName = String(b.preferredName || '').trim().slice(0, 60);
+    const ageRange = String(b.ageRange || '').trim().slice(0, 24);
+    const language = String(b.language || '').slice(0, 32);
+    const memoryConsent = b.memoryConsent === true;
+    const onboardingComplete = b.onboardingComplete === true;
+    if (onboardingComplete && (!preferredName || !ageRange || !language)) {
+      return res.status(400).json({ error: 'नाम, उमेर र भाषा आवश्यक छन्।' });
+    }
+    const profile = {
+      preferredName,
+      about: String(b.about || '').trim().slice(0, 500),
+      ageRange,
+      schoolGrade: String(b.schoolGrade || '').trim().slice(0, 24),
+      language,
+      interests: Array.isArray(b.interests) ? b.interests.map((x: any) => String(x).trim().slice(0, 40)).filter(Boolean).slice(0, 12) : [],
+      behaviorStyle: String(b.behaviorStyle || '').slice(0, 80),
+      memoryConsent,
+      onboardingComplete,
+      updatedAt: Date.now(),
+    };
+    gAiProfiles.set(user.uid, profile);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/g/chat', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    res.json({ items: gAiMessages.get(user.uid) || [] });
+  });
+
+  app.post('/api/g/chat', (_req, res) => {
+    res.status(503).json({ error: 'G AI सेवा Cloudflare Workers AI binding सँग चल्छ।' });
+  });
+
+  app.get('/api/notifications', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    res.json({ items: notificationsStore.get(user.uid) || [] });
+  });
+
+  app.post('/api/notifications/read-all', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const now = Date.now();
+    const list = notificationsStore.get(user.uid) || [];
+    for (const item of list) {
+      if (!item.readAt) item.readAt = now;
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/notifications/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const id = decodeURIComponent(req.params.id);
+    const list = notificationsStore.get(user.uid) || [];
+    const target = list.find((item) => item.id === id);
+    if (!target) return res.status(404).json({ error: 'Notification not found' });
+    const now = Date.now();
+    if (!target.readAt) target.readAt = now;
+    if (req.body?.acted && !target.actedAt) target.actedAt = now;
+    res.json({ ok: true });
+  });
+
+  app.get('/api/turn-credentials', async (_req, res) => {
+    const keyId = process.env.TURN_KEY_ID;
+    const apiToken = process.env.TURN_KEY_API_TOKEN;
+    if (!keyId || !apiToken) {
+      return res.json({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }], expiresIn: 86400 });
+    }
+    try {
+      const turnRes = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ttl: 86400 }),
+      });
+      if (!turnRes.ok) return res.status(502).json({ error: 'TURN credentials बनाउन सकिएन।' });
+      const turnData = (await turnRes.json()) as any;
+      return res.json({ iceServers: turnData.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }], expiresIn: 86400 });
+    } catch {
+      return res.json({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }], expiresIn: 86400 });
+    }
+  });
+
+  // Private chat queue (in-memory replacement for R2 + D1)
+  app.get('/api/private-chat', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const items: any[] = [];
+    for (const item of privateChatObjects.values()) {
+      const hiddenBefore = chatHides.get(`${item.chatId}:${user.uid}`) || 0;
+      const pendingForUser =
+        (item.senderUid === user.uid && item.senderAck === 0) ||
+        (item.recipientUid === user.uid && item.recipientAck === 0);
+      if (pendingForUser && item.createdAt > hiddenBefore) {
+        items.push({
+          id: item.id,
+          chatId: item.chatId,
+          senderUid: item.senderUid,
+          recipientUid: item.recipientUid,
+          contentType: item.contentType,
+          fileName: item.fileName,
+          byteSize: item.byteSize,
+          createdAt: item.createdAt,
+        });
+      }
+    }
+    items.sort((a, b) => a.createdAt - b.createdAt);
+    res.json({ items: items.slice(0, 100) });
+  });
+
+  app.get('/api/private-chat/status', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = String(req.query.chatId || '');
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[a-f0-9-]{36}$/i.test(s))
+      .slice(0, 50);
+    const pendingIds = ids.filter((id) => {
+      const item = privateChatObjects.get(id);
+      return !!item && item.chatId === chatId && item.senderUid === user.uid && item.recipientAck === 0;
+    });
+    return res.json({ pendingIds });
+  });
+
+  app.get('/api/private-chat/:objectId/content', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const item = privateChatObjects.get(req.params.objectId);
+    if (!item || (item.senderUid !== user.uid && item.recipientUid !== user.uid)) {
+      return res.status(404).json({ error: 'Private Chat item not found' });
+    }
+    res.setHeader('content-type', item.contentType);
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('content-disposition', 'attachment');
+    return res.send(item.buffer);
+  });
+
+  app.post('/api/private-chat/:objectId/ack', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const item = privateChatObjects.get(req.params.objectId);
+    if (!item || (item.senderUid !== user.uid && item.recipientUid !== user.uid)) {
+      return res.status(404).json({ error: 'Private Chat item not found' });
+    }
+    if (user.uid === item.senderUid) item.senderAck = 1;
+    if (user.uid === item.recipientUid) {
+      item.recipientAck = 1;
+      broadcastToChat(item.chatId, { type: 'chat:delivery', messageId: item.id, chatId: item.chatId, status: 'delivered' });
+    }
+    if (item.senderAck === 1 && item.recipientAck === 1) {
+      privateChatObjects.delete(item.id);
+    }
+    return res.json({ ok: true });
+  });
+
+  // Unified Call Inbox + Call Hub
+  app.get('/api/call-inbox/poll', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const now = Date.now();
+    callPresence.set(user.uid, now);
+    const queue = callInbox.get(user.uid) || [];
+    const events = queue.filter((item) => now - Number(item.createdAt || 0) < 60_000);
+    callInbox.delete(user.uid);
+    res.setHeader('cache-control', 'no-store');
+    return res.json({ events });
+  });
+
+  app.get('/api/call-hub/:chatId/poll', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Private chat not found' });
+    }
+    const now = Date.now();
+    callPresence.set(user.uid, now);
+    const queue = callInbox.get(user.uid) || [];
+    const events = queue.filter((item) => now - Number(item.createdAt || 0) < 60_000);
+    callInbox.delete(user.uid);
+    return res.json({ events });
+  });
+
+  app.post('/api/call-hub/:chatId/signal', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const { toUid, type, callId, payload, mode, reason } = req.body || {};
+    if (!toUid || toUid === user.uid || [user.uid, toUid].sort().join('_') !== chatId) {
+      return res.status(403).json({ error: 'Invalid call recipient' });
+    }
+    const isAcceptedFriend = Array.from(friendRequests.values()).some(
+      (r) => r.status === 'accepted' && ((r.fromUid === user.uid && r.toUid === toUid) || (r.fromUid === toUid && r.toUid === user.uid))
+    );
+    if (!isAcceptedFriend) {
+      return res.status(403).json({ error: 'You can only call an accepted friend' });
+    }
+    if (!['offer', 'answer', 'ice', 'restart', 'end', 'reject'].includes(type) || !/^[a-f0-9-]{36}$/i.test(String(callId || ''))) {
+      return res.status(400).json({ error: 'Invalid call signal' });
+    }
+    const now = Date.now();
+    let recipientOnline = true;
+    if (type === 'offer') {
+      const targetUser = users.get(toUid);
+      recipientOnline = !!targetUser?.updatedAt && now - targetUser.updatedAt <= 150_000;
+    }
+    const event = {
+      type: 'call:signal',
+      signalType: type,
+      signalId: crypto.randomUUID(),
+      callId,
+      fromUid: user.uid,
+      toUid,
+      mode: mode === 'video' ? 'video' : 'audio',
+      fromName: String(user.displayName || user.username || 'साथी').slice(0, 40),
+      payload: payload || null,
+      reason: String(reason || '').slice(0, 32),
+      createdAt: now,
+      ...(type === 'offer' ? { recipientOnline } : {}),
+    };
+    if (type === 'offer') {
+      addNotificationLocal(toUid, {
+        type: 'incoming_call',
+        title: mode === 'video' ? 'भिडियो कल आउँदैछ' : 'आवाज कल आउँदैछ',
+        body: `${event.fromName} बाट कल आउँदैछ।`,
+        actorUid: user.uid,
+        actorName: event.fromName,
+        targetId: chatId,
+        actionData: { chatId, callId, mode: event.mode },
+        dedupeKey: 'call:' + callId,
+      });
+    }
+    if (['answer', 'end', 'reject'].includes(type)) {
+      for (const targetUid of [user.uid, toUid]) {
+        const list = notificationsStore.get(targetUid) || [];
+        const match = list.find((n) => n.dedupeKey === 'call:' + callId);
+        if (match) {
+          if (!match.readAt) match.readAt = now;
+          if (!match.actedAt) match.actedAt = now;
+        }
+      }
+    }
+    if (type === 'end' && ['no_answer', 'cancelled', 'offline'].includes(event.reason)) {
+      addNotificationLocal(toUid, {
+        type: 'missed_call',
+        title: 'मिस्ड कल',
+        body: `${event.fromName} को कल तपाईंले उठाउन सक्नुभएन।`,
+        actorUid: user.uid,
+        actorName: event.fromName,
+        targetId: chatId,
+        actionData: { chatId, callId, mode: event.mode, callBack: true },
+        dedupeKey: 'missed-call:' + callId,
+      });
+    } else if (type === 'reject' && event.reason === 'no_answer') {
+      const caller = users.get(toUid);
+      const callerName = String(caller?.displayName || caller?.username || 'साथी').slice(0, 40);
+      addNotificationLocal(user.uid, {
+        type: 'missed_call',
+        title: 'मिस्ड कल',
+        body: `${callerName} को कल तपाईंले उठाउन सक्नुभएन।`,
+        actorUid: toUid,
+        actorName: callerName,
+        targetId: chatId,
+        actionData: { chatId, callId, mode: event.mode, callBack: true },
+        dedupeKey: 'missed-call:' + callId,
+      });
+    }
+    const sockets = callInboxSockets.get(toUid);
+    if (sockets && sockets.size > 0) {
+      const packet = JSON.stringify(event);
+      for (const peer of sockets) {
+        if (peer.readyState === WebSocket.OPEN) {
+          try { peer.send(packet); } catch {}
+        }
+      }
+    } else {
+      const fresh = (callInbox.get(toUid) || []).filter((item) => now - Number(item.createdAt || 0) < 60_000);
+      fresh.push(event);
+      callInbox.set(toUid, fresh.slice(-40));
+    }
+    return res.json({ ok: true, recipientOnline });
+  });
+
+  // Chat hub
+  app.post('/api/chat-hub/:chatId/broadcast', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const msgId = req.body?.message?.id;
+    const msgs = chatMessages.get(chatId) || [];
+    const saved = msgs.find((m) => m.id === msgId && m.senderUid === user.uid);
+    if (!saved) return res.status(404).json({ error: 'Message not found' });
+    const message = { ...saved, participants: [chat.uid_a, chat.uid_b] };
+    broadcastToChat(chatId, { type: 'chat:message', message });
+    return res.json({ ok: true });
+  });
+
+  // Room hub
+  app.post('/api/room-hub/:roomId/broadcast', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const room = gameRooms.get(roomId);
+    if (!room || !room.playerUids?.includes(user.uid)) {
+      return res.status(403).json({ error: 'तपाईं यो Group Room को सदस्य हुनुहुन्न।' });
+    }
+    const text = String(req.body?.text || '').trim().slice(0, 240);
+    if (!text) return res.json({ ok: true });
+    const event = {
+      type: 'room:chat',
+      roomId,
+      senderUid: user.uid,
+      senderName: String(user.displayName || user.username || 'खेलाडी').slice(0, 40),
+      text,
+      id: crypto.randomUUID(),
+    };
+    broadcastToRoom(roomId, event);
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/room-hub/:roomId/add-khelghar', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const room = gameRooms.get(roomId);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    if (!room.playerUids?.includes(user.uid)) return res.status(403).json({ error: 'Only room members can add Khelghar.' });
+    if (room.status !== 'waiting' || room.maxPlayers <= 2) {
+      return res.status(409).json({ error: 'Khelghar लाई Group Room को Waiting अवस्थामा मात्र बोलाउन सकिन्छ।' });
+    }
+    if (room.playerUids.includes('khelghar-ai')) return res.json({ item: room });
+    if (room.players.length >= room.maxPlayers) return res.status(409).json({ error: 'यो रुम भरिइसकेको छ।' });
+    const players = [...room.players];
+    while (players.length < room.maxPlayers) {
+      const index = players.length;
+      players.push({
+        uid: index === room.players.length ? 'khelghar-ai' : `khelghar-ai-${index}`,
+        username: 'khelghar',
+        displayName: index === room.players.length ? 'Khelghar' : `Khelghar ${index + 1}`,
+        avatarColor: '#8B5CF6',
+        seatIndex: index,
+      });
+    }
+    const next = { ...room, playerUids: players.map((p: any) => p.uid), players, updatedAt: Date.now() };
+    gameRooms.set(roomId, next);
+    broadcastToRoom(roomId, { type: 'room:state', room: next });
+    return res.json({ item: next });
+  });
+
+  app.post('/api/room-hub/:roomId/join', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const room = gameRooms.get(roomId);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    if (!user.username) return res.status(409).json({ error: 'Profile setup required' });
+    if (room.playerUids.includes(user.uid)) return res.json({ item: room });
+    if (room.status !== 'waiting') return res.status(409).json({ error: 'यो खेल पहिले नै सुरु भइसकेको छ।' });
+    const invite = room.gameState?._invite;
+    if (!invite || invite.toUid !== user.uid || invite.cancelled || Number(invite.expiresAtMs) <= Date.now()) {
+      return res.status(403).json({ error: 'यो निमन्त्रणा तपाईंका लागि होइन वा म्याद सकिएको छ।' });
+    }
+    if (room.playerUids.length >= room.maxPlayers) return res.status(409).json({ error: 'यो रुम भरिइसकेको छ।' });
+    const player = {
+      uid: user.uid,
+      username: user.username,
+      displayName: user.displayName,
+      avatarColor: user.avatarColor,
+      seatIndex: room.players.length,
+    };
+    const next = {
+      ...room,
+      playerUids: [...room.playerUids, user.uid],
+      players: [...room.players, player],
+      updatedAt: Date.now(),
+    };
+    gameRooms.set(roomId, next);
+    broadcastToRoom(roomId, { type: 'room:state', room: next });
+    return res.json({ item: next });
+  });
+
+  app.get('/api/room-hub/:roomId', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const room = gameRooms.get(roomId) || null;
+    if (room && !room.playerUids?.includes(user.uid) && room.status !== 'waiting') {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    return res.json({ room });
+  });
+
+  app.put('/api/room-hub/:roomId', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const room = req.body;
+    const existing = gameRooms.get(roomId);
+    if (!room || typeof room !== 'object' || !room.gameState) {
+      return res.status(400).json({ error: 'Invalid room state' });
+    }
+    const isSelfLeaving =
+      existing?.status === 'waiting' &&
+      existing.playerUids?.includes(user.uid) &&
+      !room.playerUids?.includes(user.uid) &&
+      room.playerUids?.length === existing.playerUids.length - 1;
+    if (!room.playerUids?.includes(user.uid) && !isSelfLeaving) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    gameRooms.set(roomId, room);
+    broadcastToRoom(roomId, { type: 'room:state', room });
+    return res.json({ ok: true, room });
+  });
+
+  app.delete('/api/room-hub/:roomId', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const roomId = decodeURIComponent(req.params.roomId);
+    const existing = gameRooms.get(roomId);
+    if (existing && !existing.playerUids?.includes(user.uid)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    gameRooms.delete(roomId);
+    broadcastToRoom(roomId, { type: 'room:state', room: null });
+    return res.json({ ok: true });
+  });
+
+  // Data API routes
+  app.get('/api/data/username/:username', (req, res) => {
+    const lower = decodeURIComponent(req.params.username).toLowerCase();
+    const uid = usersByUsername.get(lower);
+    const u = uid ? users.get(uid) : undefined;
+    res.json({ item: u ? toPublicProfile(u) : null });
+  });
+
+  app.get('/api/data/users', (_req, res) => {
+    const items = Array.from(users.values())
+      .filter((u) => u.isPublicProfile && u.username)
+      .sort((a, b) => b.totalScore - a.totalScore)
+      .slice(0, 50)
+      .map(toPublicProfile);
+    res.json({ items });
+  });
+
+  app.get('/api/data/users/:uid', (req, res) => {
+    const u = users.get(decodeURIComponent(req.params.uid));
+    res.json({ item: u?.username ? toPublicProfile(u) : null });
+  });
+
+  app.post('/api/data/users', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const username = String(req.body?.username || '').trim().replace(/[^a-zA-Z0-9_]/g, '').slice(0, 24);
+    const lower = username.toLowerCase();
+    if (username.length < 3) {
+      return res.status(400).json({ error: 'Username कम्तीमा ३ अक्षर हुनुपर्छ।' });
+    }
+    if (usersByUsername.has(lower) && usersByUsername.get(lower) !== user.uid) {
+      return res.status(409).json({ error: 'यो Username पहिले नै प्रयोगमा छ।' });
+    }
+    if (!user.username) {
+      user.username = username;
+      user.usernameLower = lower;
+      user.displayName = String(req.body?.displayName || username).slice(0, 40);
+      user.avatarColor = String(req.body?.avatarColor || '#D97706');
+      user.updatedAt = Date.now();
+      usersByUsername.set(lower, user.uid);
+    }
+    return res.json({ item: toAuthUser(user) });
+  });
+
+  app.patch('/api/data/users/:uid', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    if (decodeURIComponent(req.params.uid) !== user.uid) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    user.displayName = String(req.body?.displayName || user.displayName).slice(0, 40);
+    user.avatarColor = String(req.body?.avatarColor || user.avatarColor);
+    user.isPublicProfile = req.body?.isPublicProfile !== false;
+    user.updatedAt = Date.now();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/data/friendRequests', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const items = Array.from(friendRequests.values())
+      .filter((r) => r.fromUid === user.uid || r.toUid === user.uid)
+      .map((r) => ({ ...r, participants: [r.fromUid, r.toUid] }));
+    res.json({ items });
+  });
+
+  app.post('/api/data/friendRequests', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const from = user.uid;
+    const to = String(req.body?.toUid || '');
+    if (!to || to === from) return res.status(403).json({ error: 'Invalid friend request' });
+    const recipient = users.get(to);
+    if (!user.username || !recipient?.username) return res.status(404).json({ error: 'User not found' });
+    const id = [from, to].sort().join('_');
+    const now = Date.now();
+    const existing = friendRequests.get(id);
+    if (existing && existing.status !== 'declined') {
+      return res.json({ ok: true, id });
+    }
+    friendRequests.set(id, {
+      id,
+      fromUid: from,
+      toUid: to,
+      fromUsername: user.username,
+      fromDisplayName: user.displayName,
+      toUsername: recipient.username,
+      toDisplayName: recipient.displayName,
+      status: 'pending',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    });
+    res.json({ ok: true, id });
+  });
+
+  app.patch('/api/data/friendRequests/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const id = decodeURIComponent(req.params.id);
+    const status = req.body?.status;
+    if (status !== 'accepted' && status !== 'declined') {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+    const existing = friendRequests.get(id);
+    if (!existing || existing.toUid !== user.uid || existing.status !== 'pending') {
+      return res.status(409).json({ error: 'Friend request is no longer pending' });
+    }
+    existing.status = status;
+    existing.updatedAt = Date.now();
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/data/friendRequests/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const id = decodeURIComponent(req.params.id);
+    const existing = friendRequests.get(id);
+    if (existing && (existing.fromUid === user.uid || existing.toUid === user.uid)) {
+      friendRequests.delete(id);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/data/chats', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const items = Array.from(chats.values())
+      .filter((c) => c.uid_a === user.uid || c.uid_b === user.uid)
+      .sort((a, b) => b.lastMessageAt - a.lastMessageAt)
+      .slice(0, 50);
+    res.json({ items });
+  });
+
+  app.post('/api/data/chats', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const a = String(req.body?.uidA || user.uid);
+    const b = String(req.body?.uidB || '');
+    if (a !== user.uid || !b || a === b) return res.status(403).json({ error: 'Invalid chat' });
+    const [x, y] = [a, b].sort();
+    const cid = `${x}_${y}`;
+    const now = Date.now();
+    if (!chats.has(cid)) {
+      chats.set(cid, {
+        id: cid,
+        uid_a: x,
+        uid_b: y,
+        lastMessage: '',
+        lastSenderUid: '',
+        lastMessageAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    res.json({ id: cid });
+  });
+
+  app.post('/api/data/chats/:chatId/hide', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const hiddenBefore = Date.now();
+    chatHides.set(`${chatId}:${user.uid}`, hiddenBefore);
+    for (const [objId, item] of privateChatObjects.entries()) {
+      if (item.chatId !== chatId) continue;
+      if (item.senderUid === user.uid) item.senderAck = 1;
+      if (item.recipientUid === user.uid) item.recipientAck = 1;
+      if (item.senderAck === 1 && item.recipientAck === 1) privateChatObjects.delete(objId);
+    }
+    res.json({ ok: true, hiddenBefore });
+  });
+
+  app.get('/api/data/chats/:chatId/messages', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const hiddenBefore = chatHides.get(`${chatId}:${user.uid}`) || 0;
+    if (req.query.meta === '1') return res.json({ items: [], hiddenBefore });
+    const since = Number(req.query.since || 0);
+    const list = (chatMessages.get(chatId) || []).filter(
+      (m) => m.createdAt > hiddenBefore && (since <= 0 || m.createdAt >= since)
+    );
+    return res.json({ items: list.slice(-150), hiddenBefore });
+  });
+
+  app.post('/api/data/chats/:chatId/messages', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const text = String(req.body?.text || '').trim().slice(0, 500);
+    if (!text) return res.json({ ok: true });
+    const now = Date.now();
+    const id = crypto.randomUUID();
+    const msg: StoredChatMessage = {
+      id,
+      chatId,
+      senderUid: user.uid,
+      senderName: String(user.displayName || user.username || 'खेलाडी').slice(0, 40),
+      uid_a: chat.uid_a,
+      uid_b: chat.uid_b,
+      text,
+      inviteRoomId: String(req.body?.inviteRoomId || '').slice(0, 64),
+      inviteGameType: String(req.body?.inviteGameType || '').slice(0, 32),
+      createdAt: now,
+    };
+    const arr = chatMessages.get(chatId) || [];
+    arr.push(msg);
+    chatMessages.set(chatId, arr.slice(-300));
+    chat.lastMessage = text;
+    chat.lastSenderUid = user.uid;
+    chat.lastMessageAt = now;
+    chat.updatedAt = now;
+    res.json({ ok: true, id, createdAt: now });
+  });
+
+  app.get('/api/data/rooms', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const items = Array.from(gameRooms.values())
+      .filter((r) => r.isPublic || r.playerUids?.includes(user.uid))
+      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+      .slice(0, 50);
+    res.json({ items });
+  });
+
+  app.get('/api/data/rooms/:id', (req, res) => {
+    const room = gameRooms.get(decodeURIComponent(req.params.id)) || null;
+    res.json({ item: room });
+  });
+
+  app.post('/api/data/rooms', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const input = req.body?.room || req.body;
+    const allowedGames = ['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal'];
+    if (
+      !input ||
+      !/^[A-Z0-9]{6}$/.test(String(input.id || '')) ||
+      input.roomCode !== input.id ||
+      !allowedGames.includes(input.gameType) ||
+      input.status !== 'waiting' ||
+      !Number.isInteger(input.maxPlayers) ||
+      input.maxPlayers < 2 ||
+      input.maxPlayers > 4 ||
+      !Array.isArray(input.playerUids) ||
+      input.playerUids.length !== 1 ||
+      input.playerUids[0] !== user.uid
+    ) {
+      return res.status(400).json({ error: 'Invalid room creation data' });
+    }
+    if (!user.username) return res.status(409).json({ error: 'Profile setup required' });
+    const now = Date.now();
+    const room = {
+      ...input,
+      hostUid: user.uid,
+      hostName: user.displayName,
+      players: [{ uid: user.uid, username: user.username, displayName: user.displayName, avatarColor: user.avatarColor, seatIndex: 0 }],
+      playerUids: [user.uid],
+      currentTurnSeat: 0,
+      winnerUid: '',
+      winnerName: '',
+      moveCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    gameRooms.set(room.id, room);
+    res.json({ item: room });
+  });
+
+  app.patch('/api/data/rooms/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const id = decodeURIComponent(req.params.id);
+    const existing = gameRooms.get(id);
+    if (!existing) return res.status(404).json({ error: 'Room not found' });
+    if (!existing.playerUids?.includes(user.uid)) return res.status(403).json({ error: 'Forbidden' });
+    const next = { ...existing, ...req.body, updatedAt: Date.now() };
+    gameRooms.set(id, next);
+    res.json({ item: next });
+  });
+
+  app.delete('/api/data/rooms/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const id = decodeURIComponent(req.params.id);
+    const existing = gameRooms.get(id);
+    if (existing && !existing.playerUids?.includes(user.uid)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    gameRooms.delete(id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/data/scoreClaims', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const claim = req.body?.claim || req.body;
+    if (!claim || claim.uid !== user.uid) return res.status(403).json({ error: 'Forbidden' });
+    if (scoreClaims.has(claim.id)) return res.json({ points: 0 });
+    const won = Boolean(claim.won);
+    const points = won ? 25 : 5;
+    scoreClaims.add(claim.id);
+    user.totalScore += points;
+    if (won) user.wins += 1;
+    else user.losses += 1;
+    user.gamesPlayed += 1;
+    if (won && claim.gameType === 'pasa_ludo') user.ludoWins += 1;
+    if (won && claim.gameType === 'kaudi_ludo') user.kaudiWins += 1;
+    if (won && claim.gameType === 'bagh_chal') user.baghChalWins += 1;
+    if (won && claim.gameType === 'carrom') user.carromWins += 1;
+    user.updatedAt = Date.now();
+    res.json({ points });
+  });
+
+  // Frontend serving (Vite dev middleware or static dist)
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = url.pathname;
+    if (!pathname.startsWith('/ws/') && pathname !== '/api/call-inbox/ws') {
+      socket.destroy();
+      return;
+    }
+    const user = getUserFromRequest(req);
+    if (!user) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      if (pathname === '/api/call-inbox/ws') {
+        let set = callInboxSockets.get(user.uid);
+        if (!set) {
+          set = new Set();
+          callInboxSockets.set(user.uid, set);
+        }
+        set.add(ws);
+        callPresence.set(user.uid, Date.now());
+        const queued = callInbox.get(user.uid) || [];
+        callInbox.delete(user.uid);
+        ws.send(JSON.stringify({ type: 'call:ready', at: Date.now() }));
+        for (const event of queued) {
+          try { ws.send(JSON.stringify(event)); } catch {}
+        }
+        ws.on('message', (data) => {
+          try {
+            const event = JSON.parse(data.toString());
+            if (event?.type === 'call:heartbeat') {
+              callPresence.set(user.uid, Date.now());
+            }
+          } catch {}
+        });
+        ws.on('close', () => {
+          set?.delete(ws);
+        });
+        return;
+      }
+      if (pathname.startsWith('/ws/chat/')) {
+        const chatId = decodeURIComponent(pathname.slice('/ws/chat/'.length));
+        const chat = chats.get(chatId);
+        if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+          ws.close(1008, 'Forbidden');
+          return;
+        }
+        let set = chatSockets.get(chatId);
+        if (!set) {
+          set = new Set();
+          chatSockets.set(chatId, set);
+        }
+        set.add(ws);
+        ws.send(JSON.stringify({ type: 'connected', room: null, musicState: musicStates.get(chatId) ?? null, at: Date.now() }));
+        ws.on('message', (data) => {
+          try {
+            const event = JSON.parse(data.toString());
+            if (event?.type === 'music:control') {
+              const state = { ...event, serverAt: Date.now() };
+              musicStates.set(chatId, state);
+              broadcastToChat(chatId, state, ws);
+            }
+          } catch {}
+        });
+        ws.on('close', () => {
+          set?.delete(ws);
+        });
+        return;
+      }
+
+      const roomId = decodeURIComponent(pathname.slice('/ws/'.length));
+      const room = gameRooms.get(roomId);
+      if (!room || !room.playerUids?.includes(user.uid)) {
+        ws.close(1008, 'Forbidden');
+        return;
+      }
+      let set = roomSockets.get(roomId);
+      if (!set) {
+        set = new Set();
+        roomSockets.set(roomId, set);
+      }
+      set.add(ws);
+      ws.send(JSON.stringify({ type: 'connected', room, musicState: null, at: Date.now() }));
+      ws.on('message', (data) => {
+        try {
+          const event = JSON.parse(data.toString());
+          if (event?.type === 'room:get') {
+            ws.send(JSON.stringify({ type: 'room:state', room: gameRooms.get(roomId) ?? null, serverAt: Date.now() }));
+          } else if (event && ['room:chat', 'room:ping'].includes(event.type)) {
+            broadcastToRoom(roomId, event);
+          }
+        } catch {}
+      });
+      ws.on('close', () => {
+        set?.delete(ws);
+      });
+    });
+  });
+
+  const port = Number(process.env.PORT || 3000);
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Chautari Khel Ghar server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

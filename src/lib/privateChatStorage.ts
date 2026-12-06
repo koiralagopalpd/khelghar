@@ -3,10 +3,12 @@ import type { ChatMessage } from '../types/game';
 export interface PrivateChatLocalItem extends ChatMessage {
   chatId: string;
   localUserUid: string;
-  payloadKind: 'text' | 'file';
+  payloadKind: 'text' | 'file' | 'voice';
   fileName?: string;
   contentType?: string;
   blob?: Blob;
+  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered';
+  deliveryError?: string;
 }
 
 const DB_NAME = 'khelghar-private-chat';
@@ -49,6 +51,39 @@ export async function getPrivateChatItems(chatId: string, uid: string): Promise<
     const request = tx.objectStore(STORE).index('chatId').getAll(chatId);
     request.onsuccess = () => resolve((request.result as PrivateChatLocalItem[]).filter(x => x.localUserUid === uid).sort((a,b) => Number(a.createdAt)-Number(b.createdAt)));
     request.onerror = () => reject(request.error);
+  });
+}
+
+export async function getPrivateChatItemById(id: string): Promise<PrivateChatLocalItem | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const request = tx.objectStore(STORE).get(id);
+    request.onsuccess = () => resolve((request.result as PrivateChatLocalItem) || null);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function updatePrivateChatItemStatus(
+  id: string,
+  patch: { deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered'; deliveryError?: string }
+): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const req = store.get(id);
+    req.onsuccess = () => {
+      const existing = req.result as PrivateChatLocalItem | undefined;
+      if (!existing) { resolve(); return; }
+      store.put({
+        ...existing,
+        deliveryStatus: patch.deliveryStatus ?? existing.deliveryStatus,
+        deliveryError: patch.deliveryError !== undefined ? patch.deliveryError : existing.deliveryError,
+      });
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('सन्देश स्थिति अद्यावधिक भएन।'));
   });
 }
 

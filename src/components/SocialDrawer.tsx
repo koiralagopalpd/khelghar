@@ -40,6 +40,7 @@ import {
   joinGameRoomByCode,
   removeFriendRequest,
   respondFriendRequest,
+  retryPrivateChatMessage,
   sendChatMessage,
   sendPrivateChatFile,
   deleteChatHistory,
@@ -1333,8 +1334,8 @@ export const SocialDrawer: React.FC<Props> = ({
                                   <span className="font-semibold">{shortSignal.game}</span>
                                   <span className="text-xs opacity-90">· {shortSignal.label}</span>
                                 </div>
-                              ) : (m as any).payloadKind === 'file' ? (
-                                <PrivateAttachment item={m as any} />
+                              ) : m.payloadKind === 'file' || m.payloadKind === 'voice' ? (
+                                <PrivateAttachment item={m} />
                               ) : (
                                 <p className="break-words">{m.text}</p>
                               )}
@@ -1346,6 +1347,41 @@ export const SocialDrawer: React.FC<Props> = ({
                                 >
                                   रुम {m.inviteRoomId} मा जोडिनुहोस् →
                                 </button>
+                              )}
+                              {isMe && !isGameSignal && activeFriend.uid !== KHELGHAR_CONTACT.uid && m.deliveryStatus && (
+                                <div className="flex items-center justify-end gap-2 pt-0.5 text-[10px] leading-none">
+                                  {m.deliveryStatus === 'failed' ? (
+                                    <>
+                                      <span className="inline-flex items-center gap-1 text-rose-200 font-medium">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                                        पठाइएन
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!currentUser || !activeFriend) return;
+                                          setInviteError('');
+                                          void retryPrivateChatMessage(m.id, currentUser, activeFriend.uid).catch((err) => {
+                                            setInviteError(err instanceof Error ? err.message : 'पुनः पठाउन सकिएन।');
+                                          });
+                                        }}
+                                        className="underline font-semibold text-white hover:text-rose-100 cursor-pointer"
+                                      >
+                                        पुनः पठाउनुहोस्
+                                      </button>
+                                    </>
+                                  ) : m.deliveryStatus === 'delivered' ? (
+                                    <span className="inline-flex items-center gap-1 text-emerald-200">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
+                                      प्राप्त भयो
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-white/85">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-white/90" />
+                                      {m.deliveryStatus === 'stored' ? 'सर्भरमा सुरक्षित' : 'पठाउँदै…'}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
                           </div>
