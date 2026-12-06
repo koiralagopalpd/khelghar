@@ -109,7 +109,15 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
   {parentMode&&<button type="button" onClick={()=>{onChildModeChange?.(false);}} className="w-full rounded-xl bg-white/10 py-2 text-xs text-white">अभिभावक मोडमा फर्कनुभयो</button>}
   {error&&<p className="text-[11px] text-rose-300">{error}</p>}
  </div>;
- if(done)return null;
+ if(done)return showExit ? <div className="rounded-xl border border-amber-300/20 bg-black/35 p-3 space-y-2">
+  <div className="text-xs font-semibold text-amber-100">अभिभावक मोडमा फर्कन PIN आवश्यक छ।</div>
+  <label className="block text-[11px] text-amber-100">अभिभावक PIN<input type="password" inputMode="numeric" maxLength={8} value={exitPin} onChange={e=>setExitPin(e.target.value.replace(/\\D/g,''))} className="mt-1 w-full rounded-lg bg-black/30 border border-white/10 p-2 text-sm text-white"/></label>
+  <div className="grid grid-cols-2 gap-2">
+   <button type="button" disabled={busy||exitPin.length<4} onClick={()=>void exit()} className="rounded-lg bg-amber-600 py-2 text-xs font-bold text-white disabled:opacity-50">PIN जाँच्नुहोस्</button>
+   <button type="button" onClick={()=>setShowExit(false)} className="rounded-lg bg-white/10 py-2 text-xs text-white">रद्द गर्नुहोस्</button>
+  </div>
+  {error&&<p className="text-[11px] text-rose-300">{error}</p>}
+ </div> : null;
  if(!profile||!child)return <div className="text-xs text-rose-200">बच्चाको Profile लोड भएन।</div>;
  return <div className="max-h-[55dvh] overflow-y-auto rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
   {!done&&<div className="space-y-3">
