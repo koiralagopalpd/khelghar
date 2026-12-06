@@ -283,6 +283,7 @@ export default {
       return json({ok:true});
     }
     if(path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST")){
+      await ensureFamilySchema(env.DB);
       if(!env.AI)return json({error:"G AI सेवा अझै Cloudflare Workers AI binding सँग जोडिएको छैन।"},503);
       const childToken=String(req.headers.get("x-child-session")||"");
       let actorKey=user.uid, familyId="", profile:any=null, child=false;
