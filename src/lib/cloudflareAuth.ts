@@ -24,10 +24,10 @@ export async function cloudflareRequest<T=any>(path:string,method='GET',body?:un
 }
 async function refresh(){try{const r=await cloudflareRequest<{user:CloudflareUser|null}>('/auth/session');current=r.user?{...r.user,emailVerified:!!r.user.emailVerified}:null;}catch{current=null;}ready=true;listeners.forEach(fn=>fn(current));}
 export function onCloudflareAuthStateChanged(fn:(user:CloudflareUser|null)=>void){listeners.add(fn);if(ready)fn(current);else void refresh();return()=>{listeners.delete(fn);};}
-export async function signInWithEmail(email:string,password:string){await cloudflareRequest('/auth/login','POST',{email,password});await refresh();}
-export async function createAccountWithEmail(email:string,password:string,dateOfBirth:string,acceptTerms:boolean,acceptPrivacy:boolean){await cloudflareRequest('/auth/register','POST',{email,password,dateOfBirth,acceptTerms,acceptPrivacy});await refresh();}
+export async function signInWithEmail(email:string,password:string){if(isNative()){nativeToken=null;await Preferences.remove({key:'gchautari.native.session'});}await cloudflareRequest('/auth/login','POST',{email,password});await refresh();}
+export async function createAccountWithEmail(email:string,password:string,dateOfBirth:string,acceptTerms:boolean,acceptPrivacy:boolean){if(isNative()){nativeToken=null;await Preferences.remove({key:'gchautari.native.session'});}await cloudflareRequest('/auth/register','POST',{email,password,dateOfBirth,acceptTerms,acceptPrivacy});await refresh();}
 export async function completeLegalAcceptance(dateOfBirth:string,acceptTerms:boolean,acceptPrivacy:boolean){await cloudflareRequest('/auth/complete-legal','POST',{dateOfBirth,acceptTerms,acceptPrivacy});await refresh();}
-export async function signOutCloudflare(){await cloudflareRequest('/auth/logout','POST',{});nativeToken=null;if(isNative())await Preferences.remove({key:'gchautari.native.session'});current=null;ready=true;listeners.forEach(fn=>fn(null));}
+export async function signOutCloudflare(){try{await cloudflareRequest('/auth/logout','POST',{});}finally{nativeToken=null;if(isNative())await Preferences.remove({key:'gchautari.native.session'});current=null;ready=true;listeners.forEach(fn=>fn(null));}}
 let deepLinkListenerReady=false;
 async function completeNativeDeepLink(url:string){
  try{
