@@ -1624,7 +1624,17 @@ function GameShell() {
       clearActiveSession();
     };
     window.addEventListener('gchautari:child-time-ended', stopChildGame);
-    return () => window.removeEventListener('gchautari:child-time-ended', stopChildGame);
+    const stopLockedChildGame = () => {
+      if (!activeGame) return;
+      setShowExitChoiceModal(false);
+      setActiveGame(null);
+      setActiveRoom(null);
+      setShowSocialDrawer(true);
+      clearActiveSession();
+      showToast('आजको गेम समय सकियो। G सँग सिक्न र कुरा गर्न भने पाइन्छ।', 'warn');
+    };
+    window.addEventListener('gchautari:child-games-locked', stopLockedChildGame);
+    return () => { window.removeEventListener('gchautari:child-time-ended', stopChildGame); window.removeEventListener('gchautari:child-games-locked', stopLockedChildGame); };
   }, [activeGame]);
 
   const handleAcceptIncomingChallenge = async () => {
