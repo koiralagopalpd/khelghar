@@ -170,6 +170,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const [gProfileComplete, setGProfileComplete] = useState(false);
+  const [gSending, setGSending] = useState(false);
   const [childMode, setChildMode] = useState(() => !!sessionStorage.getItem('gchautari.childSession'));
   const [childGameLocked, setChildGameLocked] = useState(false);
   useEffect(() => {
@@ -344,10 +345,21 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => window.removeEventListener('khelghar-social-back', handleSocialBack);
   }, [tab, childMode]);
 
-  // Subscribe to 1-on-1 chat messages
+  // G AI chat history is loaded from the authenticated Cloudflare API.
   useEffect(() => {
     if (!currentUser || !activeFriend || tab !== 'chat') return;
-    if (activeFriend.uid === KHELGHAR_CONTACT.uid) { setMessages([]); return; }
+    if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
+      let live = true;
+      const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+      fetch('/api/g/chat', { credentials: 'include', headers: childToken ? { 'x-child-session': childToken } : {} })
+        .then(async (response) => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'G को च्याट इतिहास लोड भएन।');
+          if (live) setMessages(Array.isArray(data.items) ? data.items : []);
+        })
+        .catch((error) => { if (live) setInviteError(error instanceof Error ? error.message : 'G को इतिहास लोड भएन।'); });
+      return () => { live = false; };
+    }
     const [a, b] =
       currentUser.uid < activeFriend.uid
         ? [currentUser.uid, activeFriend.uid]
@@ -361,7 +373,7 @@ export const SocialDrawer: React.FC<Props> = ({
       }, 60);
     });
     return () => unsub();
-  }, [currentUser, activeFriend, tab, chatHistoryEpoch]);
+  }, [currentUser, activeFriend, tab, chatHistoryEpoch, childMode]);
 
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;
@@ -428,9 +440,37 @@ export const SocialDrawer: React.FC<Props> = ({
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !activeFriend || !chatText.trim()) return;
+    if (!currentUser || !activeFriend || !chatText.trim() || gSending) return;
     const text = chatText;
     setChatText('');
+    if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
+      setGSending(true);
+      setInviteError('');
+      try {
+        const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+        const response = await fetch('/api/g/chat', {
+          method: 'POST', credentials: 'include',
+          headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
+          body: JSON.stringify({ text }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'G ले अहिले उत्तर दिन सकेन।');
+        const historyResponse = await fetch('/api/g/chat', { credentials: 'include', headers: childToken ? { 'x-child-session': childToken } : {} });
+        const history = await historyResponse.json();
+        if (!historyResponse.ok) throw new Error(history.error || 'G को उत्तर लोड भएन।');
+        setMessages(Array.isArray(history.items) ? history.items : []);
+        setTimeout(() => {
+          const feed = messagesEndRef.current?.parentElement;
+          if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+        }, 80);
+      } catch (err) {
+        setChatText(text);
+        setInviteError(err instanceof Error ? err.message : 'G सँग कुरा गर्न सकिएन।');
+      } finally {
+        setGSending(false);
+      }
+      return;
+    }
     try {
       await sendChatMessage({
         sender: currentUser,
