@@ -96,7 +96,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
    if(!token||!profile)return;
    if(!/^(?:[5-9]|1[0-7])$/.test(profile.ageRange)){setError('कृपया आफ्नो उमेर लेख।');return;}
    setBusy(true);setError('');
-   try{const r=await childApi('child_profile_save',{childToken:token,profile:{...profile,onboardingComplete:true}});setRemaining(Number(r.remainingMinutes)||remaining);setProfile({...profile,onboardingComplete:true});setDone(true);onComplete?.(true);}
+   try{const r=await childApi('child_profile_save',{childToken:token,profile:{...profile,onboardingComplete:true}});setRemaining(Number(r.remainingMinutes)||0);setProfile({...profile,onboardingComplete:true});setDone(true);onComplete?.(true);}
    catch(e){setError(e instanceof Error?e.message:'सुरक्षित गर्न सकिएन।');}
    finally{setBusy(false);}
  };
