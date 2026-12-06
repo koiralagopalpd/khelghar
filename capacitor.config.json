@@ -4,5 +4,9 @@
   "webDir": "dist",
   "android": {
     "allowMixedContent": false
+  },
+  "server": {
+    "url": "https://khelghar-b8z.pages.dev",
+    "cleartext": false
   }
 }
