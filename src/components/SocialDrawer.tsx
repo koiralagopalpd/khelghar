@@ -334,12 +334,16 @@ export const SocialDrawer: React.FC<Props> = ({
   // Android/browser Back from an individual chat returns to the friends list.
   useEffect(() => {
     const handleSocialBack = () => {
-      if (tab === 'chat' && !childMode) {
-        setTab('friends');
-        setShowInvitePicker(false);
-        setShowDeleteConfirm(false);
-        setInviteError('');
+      if (tab !== 'chat') return;
+      if (childMode) {
+        // Keep child mode isolated; Back opens the parent-PIN exit prompt.
+        window.dispatchEvent(new Event('gchautari-child-back'));
+        return;
       }
+      setTab('friends');
+      setShowInvitePicker(false);
+      setShowDeleteConfirm(false);
+      setInviteError('');
     };
     window.addEventListener('khelghar-social-back', handleSocialBack);
     return () => window.removeEventListener('khelghar-social-back', handleSocialBack);
@@ -453,12 +457,15 @@ export const SocialDrawer: React.FC<Props> = ({
           headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
           body: JSON.stringify({ text }),
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'G ले अहिले उत्तर दिन सकेन।');
-        const historyResponse = await fetch('/api/g/chat', { credentials: 'include', headers: childToken ? { 'x-child-session': childToken } : {} });
-        const history = await historyResponse.json();
-        if (!historyResponse.ok) throw new Error(history.error || 'G को उत्तर लोड भएन।');
-        setMessages(Array.isArray(history.items) ? history.items : []);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `G सन्देश पठाउन सकिएन (HTTP ${response.status})।`);
+        if (typeof data.reply !== 'string' || !data.reply.trim()) throw new Error('G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।');
+        // Use the successful POST response directly; a second GET must not turn a sent message into a false failure.
+        const sentAt = Date.now();
+        setMessages((previous) => [...previous,
+          { id: crypto.randomUUID(), senderUid: currentUser.uid, text, createdAt: sentAt, inviteRoomId: '', inviteGameType: '' },
+          { id: crypto.randomUUID(), senderUid: 'khelghar-ai', text: data.reply, createdAt: sentAt + 1, inviteRoomId: '', inviteGameType: '' },
+        ].slice(-80));
         setTimeout(() => {
           const feed = messagesEndRef.current?.parentElement;
           if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
@@ -1243,6 +1250,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
                       <GOnboarding onComplete={setGProfileComplete} onChildModeChange={setChildMode} />
+                      {inviteError && <div role="alert" aria-live="polite" className="rounded-xl border border-rose-400/40 bg-rose-500/15 p-2.5 text-xs leading-relaxed text-rose-200">{inviteError}</div>}
                       <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
