@@ -8,7 +8,8 @@ let gAiProfileSchemaReady:Promise<void>|null=null;
 let familySchemaReady:Promise<void>|null=null;
 async function ensureFamilySchema(db:D1Database){
  if(!familySchemaReady)familySchemaReady=(async()=>{
-  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid), pin_salt TEXT, pin_hash TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid), pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  for(const sql of ["ALTER TABLE families ADD COLUMN g_shared_knowledge TEXT NOT NULL DEFAULT ''","ALTER TABLE families ADD COLUMN g_family_rules TEXT NOT NULL DEFAULT ''"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
   await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid), invited_to_uid TEXT REFERENCES users(uid), grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
@@ -104,13 +105,23 @@ export default {
         const familyIds=[...new Set(members.map((x:any)=>x.familyId))];
         const families=[];
         for(const familyId of familyIds){
-          const family=await env.DB.prepare("SELECT id,created_by AS createdBy,pin_hash IS NOT NULL AS pinConfigured,created_at AS createdAt FROM families WHERE id=?").bind(familyId).first<any>();
+          const family=await env.DB.prepare("SELECT id,created_by AS createdBy,pin_hash IS NOT NULL AS pinConfigured,g_shared_knowledge AS sharedKnowledge,g_family_rules AS familyRules,created_at AS createdAt FROM families WHERE id=?").bind(familyId).first<any>();
           const all=await env.DB.prepare("SELECT id,uid,role,relation,display_name AS displayName,status,invited_by AS invitedBy,invited_to_uid AS invitedToUid,grade,daily_minutes AS dailyMinutes,created_at AS createdAt,accepted_at AS acceptedAt FROM family_members WHERE family_id=? ORDER BY role,created_at").bind(familyId).all<any>();
-          families.push({...family,members:all.results||[]});
+          const today=new Date().toISOString().slice(0,10);
+          const enriched=[];
+          for(const member of all.results||[]){if(member.role==="child"){const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(member.id,today).first<any>();const used=Number(usage?.usedMinutes||0),limit=Number(member.dailyMinutes||30)+Number(usage?.extraMinutes||0);enriched.push({...member,gameMinutesUsed:used,gameMinutesRemaining:Math.max(0,limit-used)});}else enriched.push(member);}
+          families.push({...family,members:enriched});
         }
         return json({families});
       }
       const b=await req.json() as any,action=String(b.action||""),now=Date.now();
+      if(action==="save_g_context"){
+        const familyId=String(b.familyId||""),sharedKnowledge=String(b.sharedKnowledge||"").trim().slice(0,4000),familyRules=String(b.familyRules||"").trim().slice(0,3000);
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent)return json({error:"परिवारको अभिभावक मात्र साझा ज्ञान परिवर्तन गर्न सक्छ।"},403);
+        await env.DB.prepare("UPDATE families SET g_shared_knowledge=?,g_family_rules=?,updated_at=? WHERE id=?").bind(sharedKnowledge,familyRules,now,familyId).run();
+        return json({ok:true});
+      }
       if(action==="invite_parent"){
         const targetUid=String(b.targetUid||""),ownRelation=["father","mother"].includes(b.ownRelation)?b.ownRelation:"parent",targetRelation=["father","mother"].includes(b.targetRelation)?b.targetRelation:"parent";
         if(!targetUid||targetUid===user.uid)return json({error:"आफूलाई परिवारमा जोड्न मिल्दैन।"},400);
