@@ -463,8 +463,8 @@ export const SocialDrawer: React.FC<Props> = ({
         // Use the successful POST response directly; a second GET must not turn a sent message into a false failure.
         const sentAt = Date.now();
         setMessages((previous) => [...previous,
-          { id: crypto.randomUUID(), senderUid: currentUser.uid, text, createdAt: sentAt, inviteRoomId: '', inviteGameType: '' },
-          { id: crypto.randomUUID(), senderUid: 'khelghar-ai', text: data.reply, createdAt: sentAt + 1, inviteRoomId: '', inviteGameType: '' },
+          { id: crypto.randomUUID(), senderUid: currentUser.uid, senderName: currentUser.displayName || 'तपाईं', participants: [currentUser.uid, KHELGHAR_CONTACT.uid], text, createdAt: sentAt, inviteRoomId: '', inviteGameType: '' },
+          { id: crypto.randomUUID(), senderUid: 'khelghar-ai', senderName: 'G', participants: [currentUser.uid, KHELGHAR_CONTACT.uid], text: data.reply, createdAt: sentAt + 1, inviteRoomId: '', inviteGameType: '' },
         ].slice(-80));
         setTimeout(() => {
           const feed = messagesEndRef.current?.parentElement;
