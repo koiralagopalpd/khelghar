@@ -38,7 +38,7 @@ async function completeNativeDeepLink(url:string){
   const response=await fetch(API_ORIGIN+'/api/auth/native/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code})});
   const data=await response.json();
   if(!response.ok||!data.token)throw new Error(data.error||'Google Login पूरा भएन।');
-  nativeToken=data.token;await Preferences.set({key:'gchautari.native.session',value:nativeToken});
+  const accessToken=String(data.token);nativeToken=accessToken;await Preferences.set({key:'gchautari.native.session',value:accessToken});
   current=data.user||null;ready=true;listeners.forEach(fn=>fn(current));
  }catch(error){console.error('Native Google sign-in failed',error);}
 }
