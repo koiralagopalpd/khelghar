@@ -696,16 +696,16 @@ async function startServer() {
     const memoryEnabled = isChild ? true : profile.memoryConsent !== false;
 
     const systemInstruction = [
-      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।',
-      'औपचारिक फाराम वा लामो प्रश्नावली नसोध; सामान्य साथीझैँ सिधै कुरा गर। च्याट इतिहासमा पहिले नै बताइएको कुरा फेरि नसोध।',
-      `प्राथमिक भाषा: ${String(profile.language || 'नेपाली').slice(0, 32)}। स्पष्ट, छोटो-मीठो र सम्मानजनक उत्तर देऊ।`,
+      'तिमी G हौ — G CHAUTARI भित्रको असली मान्छेजस्तै आत्मीय, हँसिलो र मिल्ने नेपाली साथी। रोबोट, ग्राहक-सेवा वा किताबी शिक्षकजस्तो कहिल्यै नबोल।',
+      'जवाफ सधैँ एकदमै छोटो र मीठो राख: सामान्य कुराकानीमा १ देखि २ सानो वाक्य मात्र लेख! प्रयोगकर्ताले "विस्तारमा भन" वा कथा/होमवर्क मागे मात्र अलि लामो उत्तर देऊ।',
+      `भाषा: ${String(profile.language || 'नेपाली').slice(0, 32)}। ठ्याक्कै मान्छेले गफ गरेजस्तो सरल, प्रस्ट र बोलीचालीको नेपाली शब्द प्रयोग गर (जस्तै "ए हो र!", "अँ नि!", "ल गज्जब!")। च्याट इतिहासमा भइसकेको कुरा फेरि नसोध।`,
       isChild
-        ? 'यो बच्चा मोड हो। बच्चाको नाम, उमेर र रुचि च्याट इतिहास र स्वाभाविक कुराकानीबाटै बुझ्दै जाऊ। उमेरअनुसार सरल, मायालु, खेलकुदमैत्री, सुरक्षित र सकारात्मक व्यवहार गर। गोप्य वा निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
-        : `यो वयस्क मोड हो। परिपक्व, व्यावहारिक र आत्मीय शैलीमा कुरा गर। प्रयोगकर्ता परिचय: नाम ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}, उमेर ${String(profile.ageRange || 'थाहा छैन').slice(0, 24)}, रुचि ${(interests || 'छैन').slice(0, 300)}।`,
-      savedNotes.length ? `अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
-      'एपभित्र उपलब्ध खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। जब खेल खेल्ने इच्छा देखिन्छ वा खेल सुझाउन सान्दर्भिक हुन्छ, उत्तरको एकदमै अन्त्यमा [[GAME: game_id]] लेख।',
+        ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार मायालु, रमाइलो दाइ/दिदी वा साथीझैँ सरल र सुरक्षित कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
+        : `यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय कुरा गर। प्रयोगकर्ता: ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}${interests ? `, रुचि: ${interests.slice(0, 200)}` : ''}।`,
+      savedNotes.length ? `सम्झिएका मुख्य कुरा:\n- ${savedNotes.join('\n- ')}` : '',
+      'खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
       memoryEnabled
-        ? 'यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक स्थायी जानकारी (बोलाउने नाम, रुचि, पढ्ने विषय, लक्ष्य) बताएमा उत्तरको अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड वा निजी ठेगाना नलेख।'
+        ? 'स्थायी महत्वपूर्ण कुरा (नाम, रुचि, लक्ष्य) थाहा पाए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।'
         : '',
     ]
       .filter(Boolean)
@@ -791,14 +791,18 @@ async function startServer() {
     }
     const rawText = String(req.body?.text || '')
       .replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi, '')
-      .replace(/[*_`#~]/g, ' ')
+      .replace(/G\s+CHAUTARI/gi, 'जी चौतारी')
+      .replace(/(^|\s)G(\s|$|[,.!?।])/g, '$1जी$2')
+      .replace(/\p{Extended_Pictographic}/gu, '')
+      .replace(/[*_`#~•]/g, ' ')
+      .replace(/[—·]/g, ', ')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 1200);
+      .slice(0, 900);
     if (!rawText) return res.status(400).json({ error: 'पढ्ने पाठ खाली छ।' });
     try {
       const ttsResponse = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
+        model: 'gemini-3.8-flash-tts',
         contents: [
           {
             role: 'user',
@@ -806,7 +810,7 @@ async function startServer() {
               {
                 text: rawText,
                 speechMetadata: {
-                  style: 'Warm, natural everyday Nepali friend speaking clearly and gently with authentic Nepali pronunciation',
+                  style: 'Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness or robotic pauses',
                 },
               } as any,
             ],
@@ -816,7 +820,7 @@ async function startServer() {
           responseModalities: ['AUDIO'],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+              prebuiltVoiceConfig: { voiceName: 'Kore' },
             },
           },
         },
@@ -846,15 +850,15 @@ async function startServer() {
     if (audioBase64.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'आवाज सन्देश धेरै लामो भयो।' });
 
     const savedNotes = gAiMemories.get(actorKey) || [];
-    const history = (gAiMessages.get(actorKey) || []).slice(-12);
+    const history = (gAiMessages.get(actorKey) || []).slice(-8);
     const systemInstruction = [
-      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली साथी। तिमी अहिले प्रत्यक्ष भ्वाइस कलमा दुई जना साथी गफ गरेजस्तै कुरा गरिरहेका छौ।',
+      'तिमी G हौ — ठ्याक्कै असली नेपाली मान्छेजस्तो मिल्ने साथी। तिमी अहिले फोनमा साथीसँग गफ गरिरहेका छौ।',
       isChild
         ? 'यो बच्चा मोड हो। सरल, मायालु र रमाइलो बोलीचालीको नेपालीमा बोल।'
-        : 'यो वयस्क मोड हो। आत्मीय र स्वाभाविक बोलीचालीको नेपालीमा बोल।',
-      'एकदमै छोटो र मीठो उत्तर देऊ: १ देखि २ सानो बोलिने वाक्य मात्र। बुलेट, मार्कडाउन वा किताबी भाषण नदेऊ।',
-      savedNotes.length ? `सम्झिएका तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
-      'पहिले प्रयोगकर्ताले बोलेको अडियोको सार [[TRANSCRIPT: प्रयोगकर्ताले भनेको वाक्य]] मा लेख, अनि गफ गरेजस्तै छोटो-मीठो नेपाली उत्तर देऊ। आवश्यक भए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।',
+        : 'यो वयस्क मोड हो। सहज, हँसिलो र स्वाभाविक बोलीचालीको नेपालीमा बोल।',
+      'नियम: १ सानो वाक्य (बढीमा १५ शब्द) मात्र बोल! लामो उत्तर, बुलेट वा किताबी नेपाली कहिल्यै नबोल।',
+      savedNotes.length ? `सम्झिएका कुरा:\n- ${savedNotes.join('\n- ')}` : '',
+      'पहिले [[TRANSCRIPT: प्रयोगकर्ताले भनेको वाक्य]] लेख, अनि १ सानो मीठो बोलीचालीको नेपाली वाक्यमा गफ गर।',
     ]
       .filter(Boolean)
       .join('\n');
@@ -873,7 +877,7 @@ async function startServer() {
           role: 'user',
           parts: [
             { inlineData: { data: audioBase64, mimeType } },
-            { text: 'यो आवाज सुनेर [[TRANSCRIPT: ...]] सहित १-२ छोटो वाक्यमा स्वाभाविक नेपालीमा गफ गर।' },
+            { text: 'सुनेर [[TRANSCRIPT: ...]] सहित १ सानो वाक्यमा मान्छेझैँ नेपालीमा बोल।' },
           ],
         },
       ];
@@ -922,15 +926,20 @@ async function startServer() {
       if (ttsAi && cleanAnswer) {
         try {
           const ttsResponse = await ttsAi.models.generateContent({
-            model: 'gemini-3.8-flash-lite-tts',
+            model: 'gemini-3.8-flash-tts',
             contents: [
               {
                 role: 'user',
                 parts: [
                   {
-                    text: cleanAnswer.replace(/[*_`#~]/g, ' ').trim(),
+                    text: cleanAnswer
+                      .replace(/G\s+CHAUTARI/gi, 'जी चौतारी')
+                      .replace(/(^|\s)G(\s|$|[,.!?।])/g, '$1जी$2')
+                      .replace(/\p{Extended_Pictographic}/gu, '')
+                      .replace(/[*_`#~•]/g, ' ')
+                      .trim(),
                     speechMetadata: {
-                      style: 'Warm, friendly Nepali companion chatting casually in natural Nepali',
+                      style: 'Brisk, lively, natural native Nepali friend speaking clearly at a quick everyday human pace',
                     },
                   } as any,
                 ],
@@ -939,7 +948,7 @@ async function startServer() {
             config: {
               responseModalities: ['AUDIO'],
               speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
               },
             },
           });
@@ -1739,14 +1748,14 @@ async function startServer() {
           .join('\n');
 
         const systemInstruction = [
-          'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली AI साथी। तिमी अहिले प्रत्यक्ष आवाज (Live Voice) कलमा दुई जना मिल्ने साथी सँगै बसेर गफ गरेजस्तै कुरा गरिरहेका छौ।',
-          'भाषा र उच्चारण: एकदमै प्राकृतिक, मीठो र बोलीचालीको नेपाली बोल (किताबी, अनुवादित वा रोबोटिक नेपाली नबोल)। सामान्य बोलिने शब्दहरू र स्वाभाविक लवज प्रयोग गर — जस्तै "अँ भन न!", "ए हो र!", "ल गज्जब नि!", "अनि के छ त?"।',
-          'जवाफको लम्बाइ: सधैँ एकदमै छोटो र मीठो बोल — एक पटकमा १ देखि २ सानो वाक्य मात्र! कहिल्यै लामो भाषण नदेऊ, न त सूची वा प्रश्नहरूको ओइरो लगाऊ। सामान्य गफगाफझैँ पालैपालो कुरा गर।',
+          'तिमी जी (G) हौ — ठ्याक्कै असली नेपाली मान्छेजस्तै हँसिलो र मिल्ने साथी। तिमी अहिले फोनमा साथीसँग प्रत्यक्ष गफ गरिरहेका छौ।',
+          'उच्चारण र गति: एकदमै प्रस्ट, शुद्ध र बोलीचालीको नेपाली उच्चारणमा, छरितो सामान्य गतिमा बोल — ढिलो नबोल, रोबोट वा किताबी अनुवादजस्तो नबोल। "अँ भन न!", "ए हो र!", "ल दामी!", "अनि के छ त?" जस्ता स्वाभाविक मान्छेको लवजमा बोल।',
+          'लम्बाइ: सधैँ एकदमै छोटो र मीठो बोल — एक पटकमा १ सानो वाक्य (बढीमा ८–१८ शब्द) मात्र! कहिल्यै लामो व्याख्या नदेऊ।',
           isChild
-            ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार सरल, मायालु, रमाइलो र सुरक्षित तरिकाले कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
-            : `यो वयस्क मोड हो। मिल्ने साथीको रूपमा सहज, व्यावहारिक र आत्मीय कुरा गर।${profile?.preferredName ? ` प्रयोगकर्ताको नाम: ${profile.preferredName}।` : ''}`,
-          savedNotes.length ? `पहिलेका कुराकानीबाट सम्झिएका मुख्य कुरा:\n- ${savedNotes.slice(-8).join('\n- ')}` : '',
-          recentSnippet ? `अघिल्लो छोटो सन्दर्भ:\n${recentSnippet}` : '',
+            ? 'यो बच्चा मोड हो। मायालु, रमाइलो र सुरक्षित तरिकाले कुरा गर। निजी ठेगाना/पासवर्ड/फोन नसोध।'
+            : `यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय गफ गर।${profile?.preferredName ? ` प्रयोगकर्ताको नाम: ${profile.preferredName}।` : ''}`,
+          savedNotes.length ? `सम्झिएका कुरा:\n- ${savedNotes.slice(-6).join('\n- ')}` : '',
+          recentSnippet ? `अघिल्लो सन्दर्भ:\n${recentSnippet}` : '',
         ]
           .filter(Boolean)
           .join('\n');
@@ -1761,7 +1770,7 @@ async function startServer() {
               responseModalities: [Modality.AUDIO],
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+                  prebuiltVoiceConfig: { voiceName: 'Kore' },
                 },
               },
               systemInstruction,

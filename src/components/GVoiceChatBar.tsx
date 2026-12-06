@@ -6,11 +6,16 @@ export function cleanTextForSpeech(text: string): string {
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[\[\s*(?:GAME|MEMORY|TRANSCRIPT):[\s\S]*?\]\]/gi, '')
+    .replace(/G\s+CHAUTARI/gi, 'जी चौतारी')
+    .replace(/(^|\s)G(\s|$|[,.!?।])/g, '$1जी$2')
+    .replace(/\p{Extended_Pictographic}/gu, '')
     .replace(/[•*#_~]/g, ' ')
+    .replace(/[—·]/g, ', ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+const ttsAudioCache = new Map<string, string>();
 let activeTtsAudio: HTMLAudioElement | null = null;
 let activeTtsAbort: AbortController | null = null;
 let ttsSessionSeq = 0;
@@ -59,7 +64,7 @@ function playBrowserFallbackSpeech(text: string, seq: number, onEnd?: () => void
       utterance.lang = pickedVoice?.lang || 'en-US';
     }
     if (pickedVoice) utterance.voice = pickedVoice;
-    utterance.rate = 0.98;
+    utterance.rate = 1.08;
     utterance.pitch = 1.02;
     let finished = false;
     const finish = () => {
@@ -85,6 +90,27 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
   }
   stopGSpeech();
   const seq = ttsSessionSeq;
+  const cacheKey = text.slice(0, 900);
+  const cachedSrc = ttsAudioCache.get(cacheKey);
+  if (cachedSrc) {
+    try {
+      const audio = new Audio(cachedSrc);
+      audio.playbackRate = 1.04;
+      activeTtsAudio = audio;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (activeTtsAudio === audio) activeTtsAudio = null;
+        onEnd?.();
+      };
+      audio.onended = finish;
+      audio.onerror = finish;
+      void audio.play().catch(finish);
+      return true;
+    } catch {}
+  }
+
   const controller = new AbortController();
   activeTtsAbort = controller;
 
@@ -94,14 +120,21 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: text.slice(0, 1200) }),
+        body: JSON.stringify({ text: cacheKey }),
         signal: controller.signal,
       });
       if (seq !== ttsSessionSeq) return;
       const data = await res.json().catch(() => ({}));
       if (res.ok && typeof data?.audioBase64 === 'string' && data.audioBase64) {
         const mime = typeof data.mimeType === 'string' ? data.mimeType : 'audio/wav';
-        const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        const src = `data:${mime};base64,${data.audioBase64}`;
+        if (ttsAudioCache.size >= 30) {
+          const oldest = ttsAudioCache.keys().next().value;
+          if (oldest) ttsAudioCache.delete(oldest);
+        }
+        ttsAudioCache.set(cacheKey, src);
+        const audio = new Audio(src);
+        audio.playbackRate = 1.04;
         activeTtsAudio = audio;
         let done = false;
         const finish = () => {
@@ -376,6 +409,8 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       }
     };
 
+    void startAudioPipelines();
+
     const schedulePcmPlayback = (base64Pcm: string) => {
       const outCtx = outputCtxRef.current;
       const gain = outputGainRef.current;
@@ -412,15 +447,15 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         if (msg.type === 'ready') {
           wsOpenedReady = true;
           setPhase('live');
-          void startAudioPipelines();
         } else if (msg.type === 'audio' && typeof msg.data === 'string') {
           schedulePcmPlayback(msg.data);
         } else if (msg.type === 'interrupted') {
           stopQueuedOutput();
         } else if (msg.type === 'fallback') {
           if (!wsOpenedReady) {
-            // Switch to ephemeral audio turn mode without writing anything to chat
             try { ws.close(); } catch {}
+            cleanupAll();
+            closedRef.current = false;
             setPhase('fallback');
             setVoiceError('');
           } else if (msg.error) {
@@ -489,6 +524,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
           const mime = typeof data.replyAudioMimeType === 'string' ? data.replyAudioMimeType : 'audio/wav';
           const audio = new Audio(`data:${mime};base64,${data.replyAudioBase64}`);
+          audio.playbackRate = 1.04;
           fallbackAudioRef.current = audio;
           setGSpeaking(true);
           audio.onended = () => {

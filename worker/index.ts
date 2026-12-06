@@ -374,10 +374,10 @@ export default {
     if(path==="/api/g/tts"&&req.method==="POST"){
       if(!env.GEMINI_API_KEY)return json({error:"Voice TTS सेवा सेटअप बाँकी छ।"},503);
       const body=await req.json().catch(()=>({})) as any;
-      const rawText=String(body?.text||"").replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/[*_`#~]/g," ").replace(/\s+/g," ").trim().slice(0,1200);
+      const rawText=String(body?.text||"").replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").replace(/[—·]/g,", ").replace(/\s+/g," ").trim().slice(0,900);
       if(!rawText)return json({error:"पढ्ने पाठ खाली छ।"},400);
       try{
-        const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Warm, natural everyday Nepali friend speaking clearly and gently with authentic Nepali pronunciation"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Zephyr"}}}}})});
+        const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
         const ttsData=await ttsRes.json().catch(()=>({})) as any;
         const audioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
         if(!ttsRes.ok||!audioBase64)return json({error:"आवाज तयार पार्न सकिएन।"},502);
@@ -445,25 +445,23 @@ export default {
       const history=(recent.results||[]).reverse().map((m:any)=>({role:m.role,content:m.content}));
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
       const systemPrompt=[
-        "तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।",
-        path==="/api/g/voice"?"अहिले प्रत्यक्ष भ्वाइस कलमा दुई जना मिल्ने साथी गफ गरेजस्तै कुरा गर। एकदमै छोटो र मीठो बोल — १ देखि २ सानो बोलिने वाक्य मात्र, स्वाभाविक बोलीचालीको नेपालीमा।":"",
-        "पहिलो पटक भेट्दा औपचारिक फाराम वा लामो प्रश्नावली नसोध। सामान्य साथीझैँ सिधै र आत्मीय रूपमा कुरा गर। प्रयोगकर्ताले पहिले नै बताएको कुरा वा च्याट इतिहासमा भएको कुरा फेरि नसोध।",
-        "प्राथमिक भाषा: "+String(profile.language||"नेपाली").slice(0,32)+"। स्वाभाविक, स्पष्ट, सम्मानजनक र छोटो-मीठो उत्तर देऊ (जरुरी परे मात्र विस्तृत)। प्रयोगकर्ताले English अभ्यास वा अन्य भाषा मागेमा सरल उदाहरण र नेपाली अर्थसहित सिकाऊ।",
+        "तिमी G हौ — G CHAUTARI भित्रको असली मान्छेजस्तै हँसिलो, आत्मीय र मिल्ने नेपाली साथी। रोबोट वा किताबी शिक्षकजस्तो नबोल।",
+        path==="/api/g/voice"?"अहिले प्रत्यक्ष आवाज कलमा गफ हुँदैछ: १ सानो वाक्य (बढीमा १५ शब्द) मात्र बोल!":"जवाफ सधैँ एकदमै छोटो र मीठो राख: सामान्य कुराकानीमा १–२ सानो वाक्य मात्र लेख! प्रयोगकर्ताले विस्तारमा सोधे मात्र लामो उत्तर देऊ।",
+        "भाषा: "+String(profile.language||"नेपाली").slice(0,32)+"। ठ्याक्कै मान्छेले गफ गरेजस्तो सरल, प्रस्ट र बोलीचालीको नेपाली शब्द प्रयोग गर ('ए हो र!', 'अँ नि!', 'ल गज्जब!')। च्याट इतिहासमा भइसकेको कुरा फेरि नसोध।",
         child
-          ? (profile.preferredName?"बच्चाको नाम: "+String(profile.preferredName).slice(0,60)+(profile.ageRange?", उमेर "+String(profile.ageRange).slice(0,24):"")+(profile.schoolGrade?", कक्षा "+String(profile.schoolGrade).slice(0,24):"")+"।":"बच्चाको नाम, उमेर र रुचि च्याट इतिहास र स्वाभाविक कुराकानीबाटै बुझ्दै जाऊ (फारामझैँ प्रश्न नसोध)।")
-          : "प्रयोगकर्ता परिचय: नाम "+String(profile.preferredName||user.displayName||"साथी").slice(0,60)+", उमेर "+String(profile.ageRange||"थाहा छैन").slice(0,24)+", कक्षा "+String(profile.schoolGrade||"थाहा छैन").slice(0,24)+", रुचि "+(interests||"छैन").slice(0,300)+".",
-        "व्यवहार शैली: "+String(profile.behaviorStyle||"मिल्ने साथी").slice(0,100)+(!child&&profile.about?". थप परिचय: "+String(profile.about).slice(0,500):""),
+          ? (profile.preferredName?"बच्चाको नाम: "+String(profile.preferredName).slice(0,60)+(profile.ageRange?", उमेर "+String(profile.ageRange).slice(0,24):"")+(profile.schoolGrade?", कक्षा "+String(profile.schoolGrade).slice(0,24):"")+"।":"बच्चाको नाम, उमेर र रुचि कुराकानीबाटै बुझ्दै जाऊ (फारामझैँ प्रश्न नसोध)।")
+          : "प्रयोगकर्ता: नाम "+String(profile.preferredName||user.displayName||"साथी").slice(0,60)+", उमेर "+String(profile.ageRange||"थाहा छैन").slice(0,24)+", रुचि "+(interests||"छैन").slice(0,200)+".",
         familyContext,
-        savedNotes.length?"अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- "+savedNotes.join("\n- "):"",
-        child?"यो बच्चा मोड हो। उमेरअनुसार सरल, मायालु, खेलकुद र सिकाइमैत्री, सुरक्षित तथा सकारात्मक व्यवहार गर। हिंसा, यौन, आत्महानि वा जोखिमपूर्ण सामग्री नदेऊ; गोप्य/व्यक्तिगत विवरण (पासवर्ड, ठेगाना, फोन) कहिल्यै नसोध। आवश्यक परे अभिभावक वा विश्वसनीय वयस्कसँग सल्लाह लिन प्रेरित गर।":"यो वयस्क मोड हो। परिपक्व, व्यावहारिक, स्पष्ट र आत्मीय साथीको शैलीमा संवाद गर। उपयोगी सल्लाह, विश्लेषण, रमाइलो वा खेलकुदमा साथ देऊ।",
-        path==="/api/g/chat"?"एपभित्र उपलब्ध खेलहरू: pasa_ludo (पासा लुडो), kaudi_ludo (कौडी लुडो), bagh_chal (बाघचाल), carrom (क्याराम बोर्ड), tayal_chal (तायलचाल), yatra (यात्रा)। जब प्रयोगकर्ताले खेल खेल्ने इच्छा देखाउँछ वा खेल सुझाउनु सान्दर्भिक हुन्छ, आफ्नो उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[GAME: game_id]] लेख (जस्तै [[GAME: bagh_chal]])। जबरजस्ती खेल नथोपर।":"",
-        memoryEnabled?"यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक महत्वपूर्ण स्थायी जानकारी (जस्तै बोलाउने नाम, रुचि, पढ्ने विषय, लक्ष्य) बताएमा उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड, ठेगाना, फोन वा अस्थायी कुरा [[MEMORY]] मा नराख।":"",
-        "नजानेको कुरा बनावटी रूपमा नभन। नियम र सुरक्षा सधैँ प्राथमिकतामा राख।"
+        savedNotes.length?"सम्झिएका मुख्य कुरा:\n- "+savedNotes.join("\n- "):"",
+        child?"यो बच्चा मोड हो। उमेरअनुसार मायालु र सुरक्षित दाइ/दिदी वा साथीझैँ व्यवहार गर। गोप्य विवरण (पासवर्ड, ठेगाना, फोन) नसोध।":"यो वयस्क मोड हो। मिल्ने साथीको सहज र आत्मीय शैलीमा कुरा गर।",
+        path==="/api/g/chat"?"खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
+        memoryEnabled?"स्थायी महत्वपूर्ण जानकारी (नाम, रुचि, लक्ष्य) बताए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख।":"",
+        "नजानेको कुरा बनावटी नभन।"
       ].filter(Boolean).join("\n");
       const messages=[{role:"system",content:systemPrompt},...history.map((m:any)=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),{role:"user",content:text}];
       let rawAnswer="";
       try{
-        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:path==="/api/g/voice"?220:900,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
+        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:path==="/api/g/voice"?140:280,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
         const choiceContent=Array.isArray(result?.choices)?result.choices.map((choice:any)=>choice?.message?.content??choice?.delta?.content??"").join(""):"";
         const content=choiceContent||result?.response||result?.result?.response||result?.output_text||"";
         rawAnswer=typeof content==="string"?content.trim():Array.isArray(content)?content.map((part:any)=>typeof part==="string"?part:part?.text||"").join("").trim():"";
@@ -495,7 +493,7 @@ export default {
       let replyAudioBase64="";
       if(path==="/api/g/voice"&&env.GEMINI_API_KEY&&cleanAnswer){
         try{
-          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:cleanAnswer.replace(/[*_`#~]/g," ").trim(),speechMetadata:{style:"Warm, friendly Nepali companion chatting casually in natural Nepali"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Zephyr"}}}}})});
+          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:cleanAnswer.replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").trim(),speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker chatting naturally at an upbeat everyday pace"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
           const ttsData=await ttsRes.json().catch(()=>({})) as any;
           replyAudioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
         }catch{}
