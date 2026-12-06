@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getGAIProfile, saveGAIProfile, type GAIProfile } from '../lib/cloudflareService';
 
 const emptyProfile: GAIProfile = { preferredName:'', about:'', ageRange:'', schoolGrade:'', language:'नेपाली', interests:[], behaviorStyle:'मिल्ने साथी', memoryConsent:false, onboardingComplete:false };
