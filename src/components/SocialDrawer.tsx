@@ -1362,15 +1362,14 @@ export const SocialDrawer: React.FC<Props> = ({
                       </>
                     ) : (
                       <>
-                        <button type="button" disabled={sendingFile || isRecordingVoice} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
+                        {activeFriend.uid !== KHELGHAR_CONTACT.uid && <button type="button" disabled={sendingFile || isRecordingVoice} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
                           <Paperclip className="w-4 h-4" />
-                        </button>
-                        <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message'}>
+                        </button>}
+                        {activeFriend.uid !== KHELGHAR_CONTACT.uid && <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message'}>
                           {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                        </button>
+                        </button>}
                         <input
                           type="text"
-                          maxLength={500}
                           value={chatText}
                           disabled={gSending}
                           maxLength={activeFriend.uid === KHELGHAR_CONTACT.uid ? 3500 : 500}
