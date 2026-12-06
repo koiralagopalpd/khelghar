@@ -61,6 +61,7 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           test -d "$ANDROID_HOME/platforms/android-35"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb version
 
       - name: Install dependencies
