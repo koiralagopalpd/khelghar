@@ -1265,7 +1265,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   <div className="flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain space-y-2.5 pr-1">
                     {messages.length === 0 ? (
                       <div className="text-center text-xs text-[#8C7A68] py-8">
-                        नमस्ते भन्नुहोस् वा सिधै खेल चुनौती पठाउनुहोस्!
+                        {activeFriend.uid === KHELGHAR_CONTACT.uid ? 'नमस्ते! म G हुँ। आज तपाईंको दिन कस्तो भयो?' : 'कुराकानी सुरु गर्नुहोस्।'}
                       </div>
                     ) : (
                       messages.map((m) => {
@@ -1348,7 +1348,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
 
                   {/* Message Input */}
-                  {activeFriend.uid === KHELGHAR_CONTACT.uid ? null : <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
+                  <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
                     {voicePreview ? (
                       <>
@@ -1372,19 +1372,22 @@ export const SocialDrawer: React.FC<Props> = ({
                           type="text"
                           maxLength={500}
                           value={chatText}
+                          disabled={gSending}
+                          maxLength={activeFriend.uid === KHELGHAR_CONTACT.uid ? 3500 : 500}
                           onChange={(e) => setChatText(e.target.value)}
-                          placeholder="सन्देश लेख्नुहोस्..."
+                          placeholder={activeFriend.uid === KHELGHAR_CONTACT.uid ? 'G सँग कुरा गर्नुहोस्…' : 'सन्देश लेख्नुहोस्...'}
                           className="flex-1 min-w-0 w-0 px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
                         />
                         <button
                           type="submit"
-                          className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                          disabled={gSending || !chatText.trim()}
+                          className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
                         >
-                          <Send className="w-4 h-4" />
+                          {gSending ? <span className="text-xs">…</span> : <Send className="w-4 h-4" />}
                         </button>
                       </>
                     )}
-                  </form>}
+                  </form>
                 </>
               )}
             </div>
