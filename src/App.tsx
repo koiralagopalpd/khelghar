@@ -207,11 +207,13 @@ function GameShell() {
       let currentTab = 'friends';
       try { currentTab = localStorage.getItem('khelghar.social.tab') || 'friends'; } catch {}
       if (currentTab === 'chat') {
+        // First Back from a conversation returns to the friends list.
         window.dispatchEvent(new Event('khelghar-social-back'));
         window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
         return;
       }
-      window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
+      // A second Back from the friends list closes the Messenger drawer.
+      setShowSocialDrawer(false);
     };
     window.addEventListener('popstate', handleBack);
     return () => {
