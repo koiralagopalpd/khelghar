@@ -41,14 +41,14 @@ const GAdultOnboarding: React.FC<{onComplete?:(complete:boolean)=>void}> = ({onC
 };
 
 type FamilyChild = {id:string;familyId:string;displayName:string;grade:string;status:string};
-type ChildGProfile = {preferredName:string;about:string;language:string;interests:string[];behaviorStyle:string;memoryConsent:boolean;onboardingComplete:boolean};
+type ChildGProfile = {preferredName:string;ageRange:string;about:string;language:string;interests:string[];behaviorStyle:string;memoryConsent:boolean;onboardingComplete:boolean};
 const childApi=async(action:string,data:Record<string,unknown>={})=>{
  const response=await fetch('/api/family',{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:JSON.stringify({action,...data})});
  const result=await response.json().catch(()=>({}));
  if(!response.ok)throw new Error(result.error||'अनुरोध पूरा भएन।');
  return result;
 };
-const emptyChildProfile=(name:string):ChildGProfile=>({preferredName:name,about:'',language:'नेपाली',interests:[],behaviorStyle:'मिल्ने साथी',memoryConsent:false,onboardingComplete:false});
+const emptyChildProfile=(name:string):ChildGProfile=>({preferredName:name,ageRange:'',about:'',language:'नेपाली',interests:[],behaviorStyle:'मिल्ने साथी',memoryConsent:false,onboardingComplete:false});
 const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildModeChange?:(active:boolean)=>void}>=({onComplete,onChildModeChange})=>{
  const [children,setChildren]=useState<Array<FamilyChild & {familyId:string}>>([]);
  const [child,setChild]=useState<FamilyChild|null>(null);
@@ -95,7 +95,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  const save=async()=>{
    if(!token||!profile)return;
    setBusy(true);setError('');
-   try{const r=await childApi('child_profile_save',{childToken:token,profile:{...profile,onboardingComplete:true}});setRemaining(Number(r.remainingMinutes)||remaining);setProfile({...profile,onboardingComplete:true});setDone(true);onComplete?.(true);}
+   if(!/^(?:[5-9]|1[0-7])$/.test(profile.ageRange)){setError('कृपया आफ्नो उमेर लेख।');return;}\n   try{const r=await childApi('child_profile_save',{childToken:token,profile:{...profile,onboardingComplete:true}});setRemaining(Number(r.remainingMinutes)||remaining);setProfile({...profile,onboardingComplete:true});setDone(true);onComplete?.(true);}
    catch(e){setError(e instanceof Error?e.message:'सुरक्षित गर्न सकिएन।');}
    finally{setBusy(false);}
  };
@@ -121,6 +121,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  return <div className="max-h-[55dvh] overflow-y-auto rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
   <div className="flex items-center justify-between gap-2"><div><div className="text-sm font-bold text-violet-100">नमस्ते {child.displayName}! 💜</div><p className="text-[10px] text-sky-100/70">G ले Family Profile बाट तिमी बच्चा भएको चिन्छ। उमेर वा बच्चाको Role फेरि सोध्दैन।</p></div><div className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-1 text-[10px] text-emerald-200">बाँकी {remaining} मिनेट</div></div>
   {done?<div className="space-y-2 rounded-xl bg-emerald-950/20 p-3 text-xs text-emerald-100"><p>😊 {child.displayName}, तिम्रो G Profile तयार छ।</p><p className="text-[10px] text-emerald-100/70">तिमीले अनुमति दिएको परिचय र रुचि मात्र सुरक्षित हुन्छ।</p><button type="button" onClick={()=>setShowExit(true)} className="w-full rounded-lg bg-white/10 py-2 text-xs text-white">अभिभावक मोडमा फर्कनुहोस्</button></div>:<>
+   <label className="block text-[11px] text-sky-100">उमेर कति वर्ष भयो? *<input type="number" inputMode="numeric" min="5" max="17" value={profile.ageRange} onChange={e=>patch({ageRange:e.target.value})} placeholder="उमेर लेख" className="mt-1 w-full rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm text-white"/></label>
    <div className="text-[11px] font-semibold text-violet-200">G सँग कसरी कुरा गर्न मन पर्छ?</div>
    <label className="block text-[11px] text-sky-100">भाषा<select value={profile.language} onChange={e=>patch({language:e.target.value})} className="mt-1 w-full rounded-xl border border-white/10 bg-[#20243A] px-3 py-2.5 text-sm text-white"><option>नेपाली</option><option>English</option><option>नेपाली + English</option><option>हिन्दी</option></select></label>
    <div><div className="mb-1.5 text-[11px] text-sky-100">तिमीलाई के गर्न मन पर्छ?</div><div className="flex flex-wrap gap-1.5">{interestOptions.map(item=><button key={item} type="button" onClick={()=>patch({interests:profile.interests.includes(item)?profile.interests.filter(x=>x!==item):[...profile.interests,item]})} className={`rounded-full border px-2.5 py-1.5 text-[10px] ${profile.interests.includes(item)?'border-violet-300 bg-violet-500/30 text-white':'border-white/10 bg-black/20 text-sky-100/70'}`}>{item}</button>)}</div></div>
