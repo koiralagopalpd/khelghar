@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Volume2 } from "lucide-react";
+import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Volume2, Minimize2, Maximize2 } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 
@@ -163,6 +163,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [notice, setNotice] = useState("");
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
@@ -270,6 +271,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setLocalStream(null);
     setRemoteStream(null);
     setPhase("idle");
+    setIsMinimized(false);
     setMuted(false);
     setCameraOff(false);
     setElapsed(0);
@@ -699,8 +701,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       </button>
       </>}
       {notice && (!backgroundOnly || phase !== "idle") && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
-      {phase !== "idle" && createPortal(<div className="fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3">
-          <div className="relative flex h-[min(88dvh,720px)] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#17130F] shadow-2xl">
+      {phase !== "idle" && createPortal(<div className={isMinimized ? "fixed bottom-3 left-3 right-3 z-[15000] flex justify-center pointer-events-none" : "fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3"}>
+          <div className={"pointer-events-auto relative flex w-full max-w-md flex-col overflow-hidden border border-white/15 bg-[#17130F] shadow-2xl " + (isMinimized ? "h-auto rounded-2xl" : "h-[min(88dvh,720px)] rounded-3xl") }>
+            {phase === "connected" && <button type="button" onClick={() => setIsMinimized(value => !value)} className="absolute right-3 top-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white border border-white/20" aria-label={isMinimized ? "कल फेरि खोल्नुहोस्" : "कल सानो बनाउनुहोस्"} title={isMinimized ? "फेरि खोल्नुहोस्" : "सानो बनाउनुहोस्"}>{isMinimized ? <Maximize2 className="h-5 w-5" /> : <Minimize2 className="h-5 w-5" />}</button>}
+            {isMinimized && <div className="flex items-center justify-between gap-2 px-3 py-3 text-white"><div className="min-w-0"><div className="truncate text-sm font-semibold">{friend.displayName}</div><div className="text-xs text-emerald-300">कलमा · {formatTime(elapsed)}</div></div><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={toggleMute} className="h-10 w-10 rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button><button type="button" onClick={hangUp} className="h-10 w-10 rounded-full bg-rose-600 text-white" aria-label="कल काट्नुहोस्"><PhoneOff /></button></div></div>}
+            <div className={isMinimized ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
             {mode === "video" ? (
               <div className="relative flex-1 min-h-0 bg-black">
                 <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-contain" />
@@ -714,6 +719,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 <span className="text-sm tabular-nums text-emerald-200">{phase === "connected" ? formatTime(elapsed) : ""}</span>
               </div>
             )}
+            </div>
             <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
             {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
             <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-[#211A14] px-4 py-5">
