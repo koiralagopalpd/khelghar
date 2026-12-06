@@ -107,7 +107,6 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  if(done)return null;
  if(!profile||!child)return <div className="text-xs text-rose-200">बच्चाको Profile लोड भएन।</div>;
  return <div className="max-h-[55dvh] overflow-y-auto rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
-  <div className="flex items-center justify-between gap-2"><div><div className="text-sm font-bold text-violet-100">नमस्ते {child.displayName}! 💜</div><p className="text-[10px] text-sky-100/70">तिम्रो नाम Family Profile बाट लिएको छु। पहिलो पटक उमेर सोध्छु, त्यसपछि फेरि सोध्दिनँ।</p></div><div className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-1 text-[10px] text-emerald-200">दैनिक गेम सीमा ३० मिनेट</div></div>
   {!done&&<div className="space-y-3">
    <div className="text-sm font-bold text-violet-100">नमस्ते {child.displayName}! 💜</div>
    <p className="text-[11px] leading-relaxed text-sky-100/80">अब G सँग सिधै कुरा गर्न सक्छौ। पहिलो पटक उमेर मात्र सोध्छु, त्यसपछि फेरि सोध्दिनँ।</p>
@@ -122,7 +121,7 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
 export const GOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildModeChange?:(active:boolean)=>void}>=({onComplete,onChildModeChange})=>{
  const [choice,setChoice]=useState<'ask'|'adult'|'child'>(()=>sessionStorage.getItem('gchautari.childSession')?'child':'ask');
  if(choice==='adult')return <GAdultOnboarding onComplete={onComplete}/>;
- if(choice==='child')return <GChildOnboarding onComplete={onComplete} onChildModeChange={onChildModeChange}/>;
+ if(choice==='child')return <GChildOnboarding onComplete={onComplete} onChildModeChange={(active)=>{onChildModeChange?.(active);if(!active)setChoice('ask');}}/>;
  return <div className="rounded-2xl border border-violet-300/25 bg-gradient-to-br from-[#211D3D] to-[#17283A] p-3 space-y-3">
   <div className="text-sm font-bold text-violet-100">नमस्ते! म G हुँ। 💜</div>
   <p className="text-xs leading-relaxed text-sky-100/80">G सँग कुरा सुरु गर्नुअघि एउटा कुरा सोध्छु — के तपाईं बच्चा हुनुहुन्छ?</p>
