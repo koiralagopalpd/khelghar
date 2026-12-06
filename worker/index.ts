@@ -163,17 +163,17 @@ export default {
         return json({ok:true});
       }
 
-      if(action==="child_unlock"){
+      if(action==="child_unlock"||action==="child_start"){
         const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
         const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
-        if(!parent||!await familyPinMatches(env.DB,familyId,pin))return json({error:"PIN मिलेन वा अभिभावक अनुमति छैन।"},403);
+        if(!parent)return json({error:"Family Profile मा अभिभावकको स्वीकृति आवश्यक छ।"},403);
         const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade,daily_minutes AS dailyMinutes FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
         if(!child)return json({error:"स्वीकृत बच्चाको Profile भेटिएन।"},404);
         const date=new Date(now).toISOString().slice(0,10);
         await env.DB.prepare("INSERT OR IGNORE INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,0,0,?)").bind(memberId,date,now).run();
         const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(memberId,date).first<any>();
         const limit=Number(child.dailyMinutes||30)+Number(usage?.extraMinutes||0),remaining=Math.max(0,limit-Number(usage?.usedMinutes||0));
-        if(remaining<=0)return json({error:"आजको G प्रयोग समय सकियो। भोलि फेरि आउनुहोस्।",remainingMinutes:0},403);
+        
         const childToken=b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
         await env.DB.prepare("INSERT INTO family_child_sessions(token_hash,member_id,family_id,expires_at,last_tick_at,created_at) VALUES(?,?,?,?,?,?)").bind(await digest(childToken),memberId,familyId,now+8*60*60*1000,now,now).run();
         return json({ok:true,childToken,child,remainingMinutes:remaining});
@@ -191,14 +191,15 @@ export default {
           await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({ok:true});
         }
         const date=new Date(now).toISOString().slice(0,10);
-        const elapsed=Math.max(0,Math.min(10,Math.floor((now-Number(session.lastTickAt||now))/60000)));
+        const gameActive=b.gameActive===true;
+        const elapsed=gameActive?Math.max(0,Math.min(2,Math.floor((now-Number(session.lastTickAt||now))/60000))):0;
         if(elapsed>0){
           await env.DB.prepare("INSERT INTO family_child_usage(member_id,usage_date,used_minutes,extra_minutes,updated_at) VALUES(?,?,?,0,?) ON CONFLICT(member_id,usage_date) DO UPDATE SET used_minutes=used_minutes+excluded.used_minutes,updated_at=excluded.updated_at").bind(session.memberId,date,elapsed,now).run();
           await env.DB.prepare("UPDATE family_child_sessions SET last_tick_at=? WHERE token_hash=?").bind(now,tokenHash).run();
-        }
+        }else if(action==="child_tick"){await env.DB.prepare("UPDATE family_child_sessions SET last_tick_at=? WHERE token_hash=?").bind(now,tokenHash).run();}
         const usage=await env.DB.prepare("SELECT used_minutes AS usedMinutes,extra_minutes AS extraMinutes FROM family_child_usage WHERE member_id=? AND usage_date=?").bind(session.memberId,date).first<any>();
         const remaining=Math.max(0,Number(session.dailyMinutes||30)+Number(usage?.extraMinutes||0)-Number(usage?.usedMinutes||0));
-        if(remaining<=0){await env.DB.prepare("DELETE FROM family_child_sessions WHERE token_hash=?").bind(tokenHash).run();return json({error:"आजको G प्रयोग समय सकियो।",remainingMinutes:0},403);}
+        if(remaining<=0&&action==="child_tick")return json({ok:true,remainingMinutes:0,gameLocked:true,gameMessage:"आजको गेम समय सकियो। अभिभावकले PIN बाट बढीमा १५ मिनेट थप्न सक्नुहुन्छ।"});
         if(action==="child_profile_get"){
           const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete FROM family_child_profiles WHERE member_id=?").bind(session.memberId).first<any>();
           return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:{preferredName:session.displayName,about:"",language:"नेपाली",interests:[],behaviorStyle:"मिल्ने साथी",memoryConsent:false,onboardingComplete:false},child:{id:session.memberId,displayName:session.displayName,grade:session.grade},remainingMinutes:remaining});
