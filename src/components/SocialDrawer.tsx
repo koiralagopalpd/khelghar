@@ -171,6 +171,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
   const [gProfileComplete, setGProfileComplete] = useState(false);
   const [childMode, setChildMode] = useState(() => !!sessionStorage.getItem('gchautari.childSession'));
+  const [childGameLocked, setChildGameLocked] = useState(false);
   useEffect(() => {
     if (childMode) {
       setActiveFriend(KHELGHAR_CONTACT);
@@ -187,8 +188,13 @@ export const SocialDrawer: React.FC<Props> = ({
       const childToken = sessionStorage.getItem('gchautari.childSession');
       if (!childToken) return;
       try {
-        const response = await fetch('/api/family', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'child_tick', childToken }) });
+        const gameActive = Boolean(selectedGame || activeRoom?.status === 'playing');
+        const response = await fetch('/api/family', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'child_tick', childToken, gameActive }) });
         if (!response.ok) throw new Error('CHILD_SESSION_ENDED');
+        const result = await response.json();
+        const locked = result.gameLocked === true;
+        setChildGameLocked(locked);
+        if (locked && gameActive) window.dispatchEvent(new CustomEvent('gchautari:child-games-locked'));
       } catch {
         if (!live) return;
         sessionStorage.removeItem('gchautari.childSession');
@@ -1197,16 +1203,16 @@ export const SocialDrawer: React.FC<Props> = ({
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
                       <GOnboarding onComplete={setGProfileComplete} onChildModeChange={setChildMode} />
-                      <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete} onClick={() => {
+                      <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
                       }} className="w-full rounded-xl border border-violet-400/30 bg-sky-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
-                        {gProfileComplete ? '🎮 G सँग खेल्नुहोस्' : '🔒 नाम र उमेर बताएपछि खेल्न मिल्छ'}
+                        {childMode && childGameLocked ? '🔒 आजको गेम समय सकियो — G सँग सिक्न भने पाइन्छ' : gProfileComplete ? '🎮 G सँग खेल्नुहोस्' : '🔒 परिचय पूरा भएपछि खेल्न मिल्छ'}
                       </button>
                       {showKhelgharGamePicker && (
                         <div className="relative z-20 grid grid-cols-2 gap-2 rounded-xl border border-violet-300/30 bg-[#171B31] p-2 shadow-xl">
                           {GAMES_CATALOG.map((game) => (
-                            <button key={game.id} type="button" disabled={hasUnresolvedRoom || !gProfileComplete}
+                            <button key={game.id} type="button" disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
                               onClick={() => { onStartAiGame(game.id); onClose(); }}
                               className="rounded-lg border border-violet-500/25 bg-sky-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40">
                               {game.titleNe}
