@@ -209,7 +209,7 @@ export const SocialDrawer: React.FC<Props> = ({
     const onVisible = () => { if (document.visibilityState === 'visible') void tick(); };
     document.addEventListener('visibilitychange', onVisible);
     return () => { live = false; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, [childMode]);
+  }, [childMode, selectedGame, activeRoom?.status]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
