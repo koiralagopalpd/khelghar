@@ -2160,7 +2160,7 @@ function GameShell() {
         }}
         onEnterRoom={handleEnterRoom}
         onOpenMultiplayer={() => setShowLobbyModal(true)}
-        selectedGame={selectedGameForSocial}
+        selectedGame={selectedGameForSocial ?? activeGame}
         activeRoom={activeRoom}
         onStartAiGame={(gameType) => {
           handleStartAiGame(gameType);
