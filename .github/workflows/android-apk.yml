@@ -10,6 +10,9 @@ on:
       - 'index.html'
       - 'package.json'
       - 'capacitor.config.ts'
+      - 'capacitor.config.json'
+      - 'worker/**'
+      - 'scripts/**'
       - 'vite.config.ts'
       - '.github/workflows/android-apk.yml'
 
@@ -78,6 +81,9 @@ jobs:
 
       - name: Copy the same web app into Android
         run: npx cap sync android
+
+      - name: Configure Android Google OAuth return link
+        run: node scripts/configure-android.mjs
 
       - name: Build debug APK
         working-directory: android
