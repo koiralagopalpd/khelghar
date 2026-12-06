@@ -333,7 +333,7 @@ export default {
       await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_usage (usage_date TEXT NOT NULL,actor_key TEXT NOT NULL,requests INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL,PRIMARY KEY(usage_date,actor_key))").run();
       await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_memories (actor_key TEXT PRIMARY KEY,notes TEXT NOT NULL DEFAULT '[]',updated_at INTEGER NOT NULL)").run();
     };
-    const resolveGActor=async()=>{
+    const resolveGActor=async(modeHint="child")=>{
       await ensureFamilySchema(env.DB);
       const childToken=String(req.headers.get("x-child-session")||"");
       if(childToken){
@@ -344,14 +344,19 @@ export default {
         if(!member)return{errorResponse:json({error:"Family Profile मा बच्चाको विवरण भेटिएन।"},404)};
         return{actorKey:"child:"+member.id,familyId:String(member.familyId||""),profile:{...member},child:true};
       }
+      const mode=modeHint==="adult"?"adult":"child";
       let profile=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
-      if(!profile){profile={preferredName:"",about:"",ageRange:"",schoolGrade:"",language:"नेपाली",interests:"[]",behaviorStyle:"मिल्ने साथी",memoryConsent:0};await env.DB.prepare("INSERT OR IGNORE INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(user.uid,"","","","","नेपाली","[]","मिल्ने साथी",0,0,Date.now(),Date.now()).run();}
+      if(!profile){profile={preferredName:"",about:"",ageRange:"",schoolGrade:"",language:"नेपाली",interests:"[]",behaviorStyle:"मिल्ने साथी",memoryConsent:1};await env.DB.prepare("INSERT OR IGNORE INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(user.uid,"","","","","नेपाली","[]","मिल्ने साथी",1,0,Date.now(),Date.now()).run();}
       const family=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();
+      if(mode==="child"){
+        return{actorKey:"gchild:"+user.uid,familyId:String(family?.familyId||""),profile:{preferredName:"",about:"",ageRange:"",schoolGrade:"",language:profile.language||"नेपाली",interests:"[]",behaviorStyle:"मायालु र खेलकुदमैत्री साथी",memoryConsent:1},child:true};
+      }
       return{actorKey:user.uid,familyId:String(family?.familyId||""),profile,child:false};
     };
     if(path==="/api/g/memory"&&(req.method==="GET"||req.method==="DELETE")){
       await ensureGAiTables();
-      const actor=await resolveGActor();
+      const modeParam=url.searchParams.get("mode")==="adult"?"adult":"child";
+      const actor=await resolveGActor(modeParam);
       if("errorResponse"in actor&&actor.errorResponse)return actor.errorResponse;
       const row=await env.DB.prepare("SELECT notes FROM g_ai_memories WHERE actor_key=?").bind(actor.actorKey).first<any>();
       const notes:string[]=(()=>{try{const parsed=JSON.parse(row?.notes||"[]");return Array.isArray(parsed)?parsed.map((x:any)=>String(x)).filter(Boolean):[];}catch{return[];}})();
@@ -366,9 +371,12 @@ export default {
       await env.DB.prepare("INSERT INTO g_ai_memories(actor_key,notes,updated_at) VALUES(?,?,?) ON CONFLICT(actor_key) DO UPDATE SET notes=excluded.notes,updated_at=excluded.updated_at").bind(actor.actorKey,JSON.stringify(nextNotes),Date.now()).run();
       return json({ok:true,notes:nextNotes});
     }
-    if(path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST"||req.method==="DELETE")){
+    if((path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST"||req.method==="DELETE"))||(path==="/api/g/voice"&&req.method==="POST")){
       await ensureGAiTables();
-      const actor=await resolveGActor();
+      let postBody:any=null;
+      if(req.method==="POST")postBody=await req.json().catch(()=>({}));
+      const modeParam=(url.searchParams.get("mode")||postBody?.mode)==="adult"?"adult":"child";
+      const actor=await resolveGActor(modeParam);
       if("errorResponse"in actor&&actor.errorResponse)return actor.errorResponse;
       const {actorKey,familyId,profile,child}=actor;
       if(req.method==="DELETE"){
@@ -380,7 +388,24 @@ export default {
         return json({items:(rows.results||[]).reverse().map((m:any)=>({id:m.id,role:m.role,text:m.text,createdAt:m.createdAt,senderUid:m.role==="user"?user.uid:"khelghar-ai",inviteGameType:"",...(m.suggestedGame?{suggestedGameType:m.suggestedGame}:{})}))});
       }
       if(!env.AI)return json({error:"G AI सेवा अझै Cloudflare Workers AI binding सँग जोडिएको छैन।"},503);
-      const body=await req.json() as any,text=String(body.text||"").trim();
+      const body=postBody||{};
+      let text=String(body.text||"").trim();
+      if(path==="/api/g/voice"){
+        const audioBase64=String(body.audioBase64||"").replace(/^data:[^;]+;base64,/,"").trim();
+        if(!audioBase64)return json({error:"आवाज रेकर्ड भएन। फेरि प्रयास गर्नुहोस्।"},400);
+        if(audioBase64.length>6*1024*1024)return json({error:"आवाज फाइल धेरै ठूलो भयो। छोटो सन्देश बोल्नुहोस्।"},413);
+        try{
+          const bin=atob(audioBase64);
+          const bytes=new Uint8Array(bin.length);
+          for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+          const stt:any=await env.AI.run("@cf/openai/whisper",{audio:[...bytes]});
+          text=String(stt?.text||stt?.result?.text||"").trim();
+        }catch(error){
+          const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,140);
+          return json({error:"आवाज बुझ्न सकिएन"+(detail?": "+detail:"।")},502);
+        }
+        if(!text)return json({error:"आवाज स्पष्ट सुनिएन। कृपया फेरि बोल्नुहोस्।"},400);
+      }
       if(!text)return json({error:"सन्देश लेख्नुहोस्।"},400);
       if(text.length>3500)return json({error:"एक पटकमा ३,५०० अक्षरसम्मको सन्देश पठाउनुहोस्।"},413);
       const today=new Date().toISOString().slice(0,10),now=Date.now();
@@ -401,21 +426,23 @@ export default {
       }
       const memRow=await env.DB.prepare("SELECT notes FROM g_ai_memories WHERE actor_key=?").bind(actorKey).first<any>();
       const savedNotes:string[]=(()=>{try{const parsed=JSON.parse(memRow?.notes||"[]");return Array.isArray(parsed)?parsed.map((x:any)=>String(x)).filter(Boolean):[];}catch{return[];}})();
-      const memoryEnabled=Number(profile?.memoryConsent||0)===1;
+      const memoryEnabled=child?true:Number(profile?.memoryConsent||0)===1;
       const recent=await env.DB.prepare("SELECT role,content FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 20").bind(actorKey).all<any>();
       const history=(recent.results||[]).reverse().map((m:any)=>({role:m.role,content:m.content}));
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
       const systemPrompt=[
         "तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।",
-        "पहिलो पटक भेट्दा औपचारिक फाराम वा लामो प्रश्नावली नसोध। सामान्य साथीझैँ सिधै र आत्मीय रूपमा कुरा गर। प्रयोगकर्ताले पहिले नै बताएको कुरा वा प्रोफाइलमा भएको कुरा फेरि नसोध।",
+        "पहिलो पटक भेट्दा औपचारिक फाराम वा लामो प्रश्नावली नसोध। सामान्य साथीझैँ सिधै र आत्मीय रूपमा कुरा गर। प्रयोगकर्ताले पहिले नै बताएको कुरा वा च्याट इतिहासमा भएको कुरा फेरि नसोध।",
         "प्राथमिक भाषा: "+String(profile.language||"नेपाली").slice(0,32)+"। स्वाभाविक, स्पष्ट, सम्मानजनक र छोटो-मीठो उत्तर देऊ (जरुरी परे मात्र विस्तृत)। प्रयोगकर्ताले English अभ्यास वा अन्य भाषा मागेमा सरल उदाहरण र नेपाली अर्थसहित सिकाऊ।",
-        "प्रयोगकर्ता परिचय: नाम "+String(profile.preferredName||user.displayName||"साथी").slice(0,60)+", उमेर "+String(profile.ageRange||"थाहा छैन").slice(0,24)+", कक्षा "+String(profile.schoolGrade||"थाहा छैन").slice(0,24)+", रुचि "+(interests||"छैन").slice(0,300)+".",
-        "व्यवहार शैली: "+String(profile.behaviorStyle||"मिल्ने साथी").slice(0,100)+". थप परिचय: "+String(profile.about||"").slice(0,500),
+        child
+          ? (profile.preferredName?"बच्चाको नाम: "+String(profile.preferredName).slice(0,60)+(profile.ageRange?", उमेर "+String(profile.ageRange).slice(0,24):"")+(profile.schoolGrade?", कक्षा "+String(profile.schoolGrade).slice(0,24):"")+"।":"बच्चाको नाम, उमेर र रुचि च्याट इतिहास र स्वाभाविक कुराकानीबाटै बुझ्दै जाऊ (फारामझैँ प्रश्न नसोध)।")
+          : "प्रयोगकर्ता परिचय: नाम "+String(profile.preferredName||user.displayName||"साथी").slice(0,60)+", उमेर "+String(profile.ageRange||"थाहा छैन").slice(0,24)+", कक्षा "+String(profile.schoolGrade||"थाहा छैन").slice(0,24)+", रुचि "+(interests||"छैन").slice(0,300)+".",
+        "व्यवहार शैली: "+String(profile.behaviorStyle||"मिल्ने साथी").slice(0,100)+(!child&&profile.about?". थप परिचय: "+String(profile.about).slice(0,500):""),
         familyContext,
         savedNotes.length?"अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार सरल, मायालु, खेलकुद र सिकाइमैत्री, सुरक्षित तथा सकारात्मक व्यवहार गर। हिंसा, यौन, आत्महानि वा जोखिमपूर्ण सामग्री नदेऊ; गोप्य/व्यक्तिगत विवरण (पासवर्ड, ठेगाना, फोन) कहिल्यै नसोध। आवश्यक परे अभिभावक वा विश्वसनीय वयस्कसँग सल्लाह लिन प्रेरित गर।":"यो वयस्क मोड हो। परिपक्व, व्यावहारिक, स्पष्ट र आत्मीय साथीको शैलीमा संवाद गर। उपयोगी सल्लाह, विश्लेषण, रमाइलो वा खेलकुदमा साथ देऊ।",
         "एपभित्र उपलब्ध खेलहरू: pasa_ludo (पासा लुडो), kaudi_ludo (कौडी लुडो), bagh_chal (बाघचाल), carrom (क्याराम बोर्ड), tayal_chal (तायलचाल), yatra (यात्रा)। जब प्रयोगकर्ताले खेल खेल्ने इच्छा देखाउँछ वा खेल सुझाउनु सान्दर्भिक हुन्छ, आफ्नो उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[GAME: game_id]] लेख (जस्तै [[GAME: bagh_chal]])। जबरजस्ती खेल नथोपर।",
-        memoryEnabled?"यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक महत्वपूर्ण स्थायी जानकारी (जस्तै रुचि, लक्ष्य, पढ्ने विषय, बोलाउने नाम) बताएमा उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड, ठेगाना, फोन वा अस्थायी कुरा [[MEMORY]] मा नराख।":"",
+        memoryEnabled?"यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक महत्वपूर्ण स्थायी जानकारी (जस्तै बोलाउने नाम, रुचि, पढ्ने विषय, लक्ष्य) बताएमा उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड, ठेगाना, फोन वा अस्थायी कुरा [[MEMORY]] मा नराख।":"",
         "नजानेको कुरा बनावटी रूपमा नभन। नियम र सुरक्षा सधैँ प्राथमिकतामा राख।"
       ].filter(Boolean).join("\n");
       const messages=[{role:"system",content:systemPrompt},...history.map((m:any)=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),{role:"user",content:text}];
@@ -448,7 +475,7 @@ export default {
       await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
       await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
       await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
-      return json({reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
+      return json({...(path==="/api/g/voice"?{transcript:text}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}

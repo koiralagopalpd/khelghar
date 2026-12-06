@@ -9,7 +9,8 @@ import {
   MoreVertical,
   Phone,
   RotateCcw,
-  Shield,
+  Volume2,
+  VolumeX,
   Video,
   Trash2,
   Mic,
@@ -62,6 +63,7 @@ import { PrivateCall } from './PrivateCall';
 import { NotificationsCenter } from './NotificationsCenter';
 import type { AppNotification } from '../lib/cloudflareService';
 import { GOnboarding } from './GOnboarding';
+import { GVoiceChatBar, speakGText, stopGSpeech } from './GVoiceChatBar';
 
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
@@ -215,10 +217,52 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
-  const [openChildPickerSignal, setOpenChildPickerSignal] = useState(0);
+  const [gMode, setGMode] = useState<'child' | 'adult'>(() => {
+    try {
+      const saved = localStorage.getItem(`gchautari.gMode.${currentUser?.uid || 'default'}`);
+      return saved === 'adult' ? 'adult' : 'child';
+    } catch {
+      return 'child';
+    }
+  });
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    try {
+      const saved = localStorage.getItem(`gchautari.gMode.${currentUser.uid}`);
+      setGMode(saved === 'adult' ? 'adult' : 'child');
+    } catch {
+      setGMode('child');
+    }
+  }, [currentUser?.uid]);
+  useEffect(() => {
+    const onModeChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ mode?: 'child' | 'adult' }>).detail;
+      if (detail?.mode === 'adult' || detail?.mode === 'child') {
+        setGMode(detail.mode);
+      }
+    };
+    window.addEventListener('gchautari:gmode-changed', onModeChanged);
+    return () => window.removeEventListener('gchautari:gmode-changed', onModeChanged);
+  }, []);
   const [clearingGChat, setClearingGChat] = useState(false);
-  const [gProfileComplete, setGProfileComplete] = useState(false);
+  const [gProfileComplete, setGProfileComplete] = useState(true);
   const [gSending, setGSending] = useState(false);
+  const [gVoiceOpen, setGVoiceOpen] = useState(false);
+  const [gVoiceAutoSignal, setGVoiceAutoSignal] = useState(0);
+  const [gSpeakerOn, setGSpeakerOn] = useState(true);
+  const [gSpeakingId, setGSpeakingId] = useState<string | null>(null);
+  const [voiceLangState, setVoiceLangState] = useState<'ne-NP' | 'en-US'>('ne-NP');
+  const gVoiceOpenRef = useRef(false);
+  const gSpeakerOnRef = useRef(true);
+  useEffect(() => { gVoiceOpenRef.current = gVoiceOpen; }, [gVoiceOpen]);
+  useEffect(() => { gSpeakerOnRef.current = gSpeakerOn; }, [gSpeakerOn]);
+  useEffect(() => {
+    if (!isOpen || tab !== 'chat' || activeFriend?.uid !== KHELGHAR_CONTACT.uid) {
+      stopGSpeech();
+      setGSpeakingId(null);
+      setGVoiceOpen(false);
+    }
+  }, [isOpen, tab, activeFriend?.uid]);
   const [childMode, setChildMode] = useState(() => !!sessionStorage.getItem('gchautari.childSession'));
   const [childGameLocked, setChildGameLocked] = useState(false);
   useEffect(() => {
@@ -406,7 +450,11 @@ export const SocialDrawer: React.FC<Props> = ({
     if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
       let live = true;
       const childToken = sessionStorage.getItem('gchautari.childSession') || '';
-      fetch('/api/g/chat', { credentials: 'include', headers: childToken ? { 'x-child-session': childToken } : {} })
+      const activeMode = childMode ? 'child' : gMode;
+      fetch('/api/g/chat?mode=' + encodeURIComponent(activeMode), {
+        credentials: 'include',
+        headers: childToken ? { 'x-child-session': childToken } : {},
+      })
         .then(async (response) => {
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || 'G को च्याट इतिहास लोड भएन।');
@@ -428,7 +476,7 @@ export const SocialDrawer: React.FC<Props> = ({
       }, 60);
     });
     return () => unsub();
-  }, [currentUser, activeFriend, tab, chatHistoryEpoch, childMode]);
+  }, [currentUser, activeFriend, tab, chatHistoryEpoch, childMode, gMode]);
 
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;
@@ -520,11 +568,12 @@ export const SocialDrawer: React.FC<Props> = ({
     }, 40);
     try {
       const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+      const activeMode = childMode ? 'child' : gMode;
       const response = await fetch('/api/g/chat', {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, mode: activeMode }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `G सन्देश पठाउन सकिएन (HTTP ${response.status})।`);
@@ -532,10 +581,11 @@ export const SocialDrawer: React.FC<Props> = ({
       const suggestedGameType = GAMES_CATALOG.some((g) => g.id === data.suggestedGame)
         ? (data.suggestedGame as GameType)
         : undefined;
+      const replyId = crypto.randomUUID();
       setMessages((previous) => [
         ...previous,
         {
-          id: crypto.randomUUID(),
+          id: replyId,
           senderUid: 'khelghar-ai',
           senderName: 'G',
           participants: [currentUser.uid, KHELGHAR_CONTACT.uid],
@@ -550,6 +600,15 @@ export const SocialDrawer: React.FC<Props> = ({
         const feed = messagesEndRef.current?.parentElement;
         if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
       }, 60);
+      if (gVoiceOpenRef.current && gSpeakerOnRef.current) {
+        setGSpeakingId(replyId);
+        speakGText(data.reply, () => {
+          setGSpeakingId((cur) => (cur === replyId ? null : cur));
+          if (gVoiceOpenRef.current) {
+            setGVoiceAutoSignal((v) => v + 1);
+          }
+        });
+      }
     } catch (err) {
       setMessages((previous) => previous.filter((m) => m.id !== tempUserId));
       setChatText(text);
@@ -559,12 +618,85 @@ export const SocialDrawer: React.FC<Props> = ({
     }
   };
 
+  const sendAudioToG = async (blob: Blob) => {
+    if (!currentUser || !blob.size || gSending) return;
+    setGSending(true);
+    setInviteError('');
+    try {
+      const audioBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('आवाज पढ्न सकिएन।'));
+        reader.readAsDataURL(blob);
+      });
+      const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+      const activeMode = childMode ? 'child' : gMode;
+      const response = await fetch('/api/g/voice', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
+        body: JSON.stringify({ audioBase64, mimeType: blob.type || 'audio/webm', mode: activeMode }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `आवाज सन्देश पठाउन सकिएन (HTTP ${response.status})।`);
+      if (typeof data.reply !== 'string' || !data.reply.trim()) throw new Error('G बाट उत्तर आएन।');
+      const suggestedGameType = GAMES_CATALOG.some((g) => g.id === data.suggestedGame)
+        ? (data.suggestedGame as GameType)
+        : undefined;
+      const replyId = crypto.randomUUID();
+      const now = Date.now();
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          senderUid: currentUser.uid,
+          senderName: currentUser.displayName || 'तपाईं',
+          participants: [currentUser.uid, KHELGHAR_CONTACT.uid],
+          text: String(data.transcript || 'आवाज सन्देश'),
+          createdAt: now,
+          inviteRoomId: '',
+          inviteGameType: '',
+        },
+        {
+          id: replyId,
+          senderUid: 'khelghar-ai',
+          senderName: 'G',
+          participants: [currentUser.uid, KHELGHAR_CONTACT.uid],
+          text: data.reply,
+          createdAt: now + 1,
+          inviteRoomId: '',
+          inviteGameType: '',
+          ...(suggestedGameType ? { suggestedGameType } : {}),
+        },
+      ].slice(-80));
+      setTimeout(() => {
+        const feed = messagesEndRef.current?.parentElement;
+        if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+      }, 60);
+      if (gVoiceOpenRef.current && gSpeakerOnRef.current) {
+        setGSpeakingId(replyId);
+        speakGText(data.reply, () => {
+          setGSpeakingId((cur) => (cur === replyId ? null : cur));
+          if (gVoiceOpenRef.current) {
+            setGVoiceAutoSignal((v) => v + 1);
+          }
+        });
+      }
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'आवाज सन्देश पठाउन सकिएन।');
+    } finally {
+      setGSending(false);
+    }
+  };
+
   const handleClearGChat = async () => {
     if (clearingGChat || gSending) return;
     setClearingGChat(true);
     setInviteError('');
+    stopGSpeech();
+    setGSpeakingId(null);
     try {
-      await clearGChatHistory();
+      await clearGChatHistory(childMode ? 'child' : gMode);
       setMessages([]);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'नयाँ च्याट सुरु गर्न सकिएन।');
@@ -954,6 +1086,29 @@ export const SocialDrawer: React.FC<Props> = ({
             )}
             {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && (
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (gVoiceOpen) {
+                      stopGSpeech();
+                      setGSpeakingId(null);
+                      setGVoiceOpen(false);
+                    } else {
+                      setGVoiceOpen(true);
+                      setGVoiceAutoSignal((v) => v + 1);
+                    }
+                  }}
+                  className={`flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+                    gVoiceOpen
+                      ? 'border-emerald-300/50 bg-emerald-600 text-white'
+                      : 'border-violet-300/25 bg-violet-500/20 text-violet-100 hover:bg-violet-500/30'
+                  }`}
+                  aria-label="G सँग Voice Chat"
+                  title="Voice Chat"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  <span>Voice</span>
+                </button>
                 {messages.length > 0 && (
                   <button
                     type="button"
@@ -964,18 +1119,6 @@ export const SocialDrawer: React.FC<Props> = ({
                     title="नयाँ च्याट"
                   >
                     <RotateCcw className="h-4 w-4" />
-                  </button>
-                )}
-                {!childMode && (
-                  <button
-                    type="button"
-                    onClick={() => setOpenChildPickerSignal((v) => v + 1)}
-                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-violet-300/25 bg-violet-500/15 px-2.5 text-[11px] font-semibold text-violet-100 hover:bg-violet-500/25"
-                    aria-label="बच्चा मोड खोल्नुहोस्"
-                    title="बच्चा मोड"
-                  >
-                    <Shield className="h-3.5 w-3.5" />
-                    <span>बच्चा मोड</span>
                   </button>
                 )}
               </div>
@@ -1382,9 +1525,6 @@ export const SocialDrawer: React.FC<Props> = ({
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
                       <GOnboarding
-                        currentUserUid={currentUser?.uid}
-                        defaultDisplayName={currentUser?.displayName}
-                        openChildPickerSignal={openChildPickerSignal}
                         onComplete={setGProfileComplete}
                         onChildModeChange={(active) => {
                           setChildMode(active);
@@ -1395,7 +1535,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
                         else setShowKhelgharGamePicker((value) => !value);
                       }} className="w-full rounded-xl border border-violet-400/30 bg-sky-600/25 px-3 py-2 text-xs font-semibold text-violet-100 disabled:opacity-40">
-                        {childMode && childGameLocked ? '🔒 आजको गेम समय सकियो — G सँग सिक्न भने पाइन्छ' : gProfileComplete ? '🎮 G सँग खेल्नुहोस्' : '🔒 परिचय पूरा भएपछि खेल्न मिल्छ'}
+                        {childMode && childGameLocked ? '🔒 आजको गेम समय सकियो — G सँग सिक्न भने पाइन्छ' : '🎮 G सँग खेल्नुहोस्'}
                       </button>
                       {showKhelgharGamePicker && (
                         <div className="relative z-20 grid grid-cols-2 gap-2 rounded-xl border border-violet-300/30 bg-[#171B31] p-2 shadow-xl">
@@ -1416,8 +1556,14 @@ export const SocialDrawer: React.FC<Props> = ({
                         <div className="mx-auto max-w-sm py-6 text-center space-y-4">
                           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-300/30 bg-gradient-to-br from-violet-500/30 to-cyan-500/25 text-2xl font-black text-white shadow-lg">G</div>
                           <div className="space-y-1">
-                            <p className="text-sm font-bold text-white">नमस्ते! म G हुँ।</p>
-                            <p className="text-xs leading-relaxed text-slate-300">कथा, पढाइ, भाषा अभ्यास वा खेल — जे मन लाग्छ सिधै सोध्नुहोस्।</p>
+                            <p className="text-sm font-bold text-white">
+                              {childMode || gMode === 'child' ? 'नमस्ते साथी! म G हुँ।' : 'नमस्ते! म G हुँ।'}
+                            </p>
+                            <p className="text-xs leading-relaxed text-slate-300">
+                              {childMode || gMode === 'child'
+                                ? 'कथा, पढाइ, रमाइलो कुरा वा खेल — जे मन लाग्छ सिधै कुरा गरौँ।'
+                                : 'कथा, जानकारी, भाषा अभ्यास वा खेल — जे मन लाग्छ सिधै सोध्नुहोस्।'}
+                            </p>
                           </div>
                           <div className="flex flex-wrap justify-center gap-2">
                             {G_STARTER_PROMPTS.map((prompt) => (
@@ -1505,7 +1651,28 @@ export const SocialDrawer: React.FC<Props> = ({
                               ) : m.payloadKind === 'file' || m.payloadKind === 'voice' ? (
                                 <PrivateAttachment item={m} />
                               ) : isGMessage ? (
-                                <FormattedGText text={m.text} />
+                                <div className="space-y-1.5">
+                                  <FormattedGText text={m.text} />
+                                  <div className="flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (gSpeakingId === m.id) {
+                                          stopGSpeech();
+                                          setGSpeakingId(null);
+                                        } else {
+                                          setGSpeakingId(m.id);
+                                          speakGText(m.text, () => setGSpeakingId((cur) => (cur === m.id ? null : cur)));
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md bg-white/5 px-2 py-0.5 text-[10px] text-violet-200/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                                      aria-label={gSpeakingId === m.id ? 'आवाज रोक्नुहोस्' : 'सुन्नुहोस्'}
+                                    >
+                                      {gSpeakingId === m.id ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                                      <span>{gSpeakingId === m.id ? 'रोक्नुहोस्' : 'सुन्नुहोस्'}</span>
+                                    </button>
+                                  </div>
+                                </div>
                               ) : (
                                 <p className="break-words">{m.text}</p>
                               )}
@@ -1586,6 +1753,40 @@ export const SocialDrawer: React.FC<Props> = ({
                     <div ref={messagesEndRef} />
                   </div>
 
+                  {activeFriend.uid === KHELGHAR_CONTACT.uid && gVoiceOpen && (
+                    <GVoiceChatBar
+                      active={gVoiceOpen}
+                      busy={gSending}
+                      isSpeaking={gSpeakingId !== null}
+                      speakerOn={gSpeakerOn}
+                      voiceLang={voiceLangState}
+                      autoListenSignal={gVoiceAutoSignal}
+                      onChangeVoiceLang={setVoiceLangState}
+                      onToggleSpeaker={() => {
+                        setGSpeakerOn((prev) => {
+                          if (prev) {
+                            stopGSpeech();
+                            setGSpeakingId(null);
+                          }
+                          return !prev;
+                        });
+                      }}
+                      onStopSpeaking={() => {
+                        stopGSpeech();
+                        setGSpeakingId(null);
+                      }}
+                      onSendTranscript={async (spokenText) => {
+                        await sendMessageToG(spokenText);
+                      }}
+                      onSendAudioBlob={sendAudioToG}
+                      onClose={() => {
+                        stopGSpeech();
+                        setGSpeakingId(null);
+                        setGVoiceOpen(false);
+                      }}
+                    />
+                  )}
+
                   {/* Message Input */}
                   <form onSubmit={handleSendChat} className="w-full min-w-0 shrink-0 mt-2 pt-2 border-t border-white/10 flex gap-2 items-center">
                     <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip" className="hidden" onChange={handleSendChatFile} />
@@ -1604,9 +1805,27 @@ export const SocialDrawer: React.FC<Props> = ({
                         {activeFriend.uid !== KHELGHAR_CONTACT.uid && <button type="button" disabled={sendingFile || isRecordingVoice} onClick={() => fileInputRef.current?.click()} className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] disabled:opacity-50" aria-label="फोटो वा फाइल पठाउनुहोस्" title="फोटो वा फाइल पठाउनुहोस्">
                           <Paperclip className="w-4 h-4" />
                         </button>}
-                        {activeFriend.uid !== KHELGHAR_CONTACT.uid && <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message'}>
-                          {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                        </button>}
+                        {activeFriend.uid === KHELGHAR_CONTACT.uid ? (
+                          <button
+                            type="button"
+                            disabled={gSending}
+                            onClick={() => {
+                              setGVoiceOpen(true);
+                              setGVoiceAutoSignal((v) => v + 1);
+                            }}
+                            className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${
+                              gVoiceOpen ? 'bg-violet-600' : 'bg-white/10 hover:bg-white/15'
+                            }`}
+                            aria-label="G सँग आवाजमा कुरा गर्नुहोस्"
+                            title="आवाजमा कुरा गर्नुहोस्"
+                          >
+                            <Mic className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button type="button" disabled={sendingFile} onClick={() => void handleVoiceMessage()} className={`p-2.5 rounded-xl text-white disabled:opacity-50 ${isRecordingVoice ? 'bg-rose-600 animate-pulse' : 'bg-white/10 hover:bg-white/15'}`} aria-label={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message रेकर्ड गर्नुहोस्'} title={isRecordingVoice ? 'रेकर्डिङ रोक्नुहोस्' : 'Voice Message'}>
+                            {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                          </button>
+                        )}
                         <input
                           type="text"
                           value={chatText}

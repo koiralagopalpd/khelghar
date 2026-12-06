@@ -591,6 +591,52 @@ export const AuthProfileModal: React.FC<Props> = ({
               </div>
             </div>
 
+            <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2 text-xs">
+              <div className="font-medium text-violet-200">G AI साथी मोड</div>
+              <p className="text-[11px] text-[#A89682]">
+                Default मा बच्चा मोड सक्रिय रहन्छ। यहाँबाट वयस्क मोड वा बच्चा मोड छान्न सक्नुहुन्छ।
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['child', 'adult'] as const).map((modeOption) => {
+                  const key = `gchautari.gMode.${profile.uid}`;
+                  const currentSaved = (() => {
+                    try {
+                      return localStorage.getItem(key) === 'adult' ? 'adult' : 'child';
+                    } catch {
+                      return 'child';
+                    }
+                  })();
+                  const active = currentSaved === modeOption;
+                  return (
+                    <button
+                      key={modeOption}
+                      type="button"
+                      onClick={() => {
+                        try {
+                          localStorage.setItem(key, modeOption);
+                        } catch {}
+                        window.dispatchEvent(
+                          new CustomEvent('gchautari:gmode-changed', { detail: { mode: modeOption } })
+                        );
+                        setInfoMsg(
+                          modeOption === 'child'
+                            ? 'G अब बच्चा मोडमा सेट गरियो।'
+                            : 'G अब वयस्क मोडमा सेट गरियो।'
+                        );
+                      }}
+                      className={`rounded-lg border py-2 px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-violet-400 bg-violet-600/35 text-white'
+                          : 'border-white/10 bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+                      }`}
+                    >
+                      {modeOption === 'child' ? 'बच्चा मोड (Default)' : 'वयस्क मोड'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <FamilyProfilePanel uid={profile.uid} />
 
             <div className="flex items-center justify-between pt-2 border-t border-white/10">

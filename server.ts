@@ -596,34 +596,42 @@ async function startServer() {
 
   app.get('/api/g/memory', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
+    const mode = req.query.mode === 'adult' ? 'adult' : 'child';
+    const actorKey = mode === 'child' ? `gchild:${user.uid}` : user.uid;
     const profile = gAiProfiles.get(user.uid);
     res.json({
-      notes: gAiMemories.get(user.uid) || [],
-      memoryConsent: profile?.memoryConsent === true,
+      notes: gAiMemories.get(actorKey) || [],
+      memoryConsent: mode === 'child' ? true : profile?.memoryConsent !== false,
     });
   });
 
   app.delete('/api/g/memory', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const notes = gAiMemories.get(user.uid) || [];
+    const mode = req.query.mode === 'adult' ? 'adult' : 'child';
+    const actorKey = mode === 'child' ? `gchild:${user.uid}` : user.uid;
+    const notes = gAiMemories.get(actorKey) || [];
     const idxRaw = req.query.index;
     let nextNotes: string[] = [];
     if (typeof idxRaw === 'string') {
       const idx = Number(idxRaw);
       nextNotes = Number.isInteger(idx) && idx >= 0 && idx < notes.length ? notes.filter((_, i) => i !== idx) : notes;
     }
-    gAiMemories.set(user.uid, nextNotes);
+    gAiMemories.set(actorKey, nextNotes);
     res.json({ ok: true, notes: nextNotes });
   });
 
   app.get('/api/g/chat', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    res.json({ items: gAiMessages.get(user.uid) || [] });
+    const mode = req.query.mode === 'adult' ? 'adult' : 'child';
+    const actorKey = mode === 'child' ? `gchild:${user.uid}` : user.uid;
+    res.json({ items: gAiMessages.get(actorKey) || [] });
   });
 
   app.delete('/api/g/chat', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    gAiMessages.set(user.uid, []);
+    const mode = req.query.mode === 'adult' ? 'adult' : 'child';
+    const actorKey = mode === 'child' ? `gchild:${user.uid}` : user.uid;
+    gAiMessages.set(actorKey, []);
     res.json({ ok: true });
   });
 
@@ -634,6 +642,9 @@ async function startServer() {
       return res.status(503).json({ error: 'G AI सेवा स्थानीय Preview मा GEMINI_API_KEY सेट नभएकोले उपलब्ध छैन।' });
     }
     const text = String(req.body?.text || '').trim();
+    const mode = (req.query.mode || req.body?.mode) === 'adult' ? 'adult' : 'child';
+    const isChild = mode === 'child';
+    const actorKey = isChild ? `gchild:${user.uid}` : user.uid;
     if (!text) return res.status(400).json({ error: 'सन्देश लेख्नुहोस्।' });
     if (text.length > 3500) return res.status(413).json({ error: 'एक पटकमा ३,५०० अक्षरसम्मको सन्देश पठाउनुहोस्।' });
 
@@ -647,21 +658,22 @@ async function startServer() {
       behaviorStyle: 'मिल्ने साथी',
       memoryConsent: true,
     };
-    const savedNotes = gAiMemories.get(user.uid) || [];
-    const history = (gAiMessages.get(user.uid) || []).slice(-20);
+    const savedNotes = gAiMemories.get(actorKey) || [];
+    const history = (gAiMessages.get(actorKey) || []).slice(-20);
     const interests = Array.isArray(profile.interests) ? profile.interests.join(', ') : '';
-    const memoryEnabled = profile.memoryConsent === true;
+    const memoryEnabled = isChild ? true : profile.memoryConsent !== false;
 
     const systemInstruction = [
       'तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।',
-      'औपचारिक फाराम वा लामो प्रश्नावली नसोध; सामान्य साथीझैँ सिधै कुरा गर।',
+      'औपचारिक फाराम वा लामो प्रश्नावली नसोध; सामान्य साथीझैँ सिधै कुरा गर। च्याट इतिहासमा पहिले नै बताइएको कुरा फेरि नसोध।',
       `प्राथमिक भाषा: ${String(profile.language || 'नेपाली').slice(0, 32)}। स्पष्ट, छोटो-मीठो र सम्मानजनक उत्तर देऊ।`,
-      `प्रयोगकर्ता परिचय: नाम ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}, उमेर ${String(profile.ageRange || 'थाहा छैन').slice(0, 24)}, रुचि ${(interests || 'छैन').slice(0, 300)}।`,
-      `व्यवहार शैली: ${String(profile.behaviorStyle || 'मिल्ने साथी').slice(0, 100)}। थप परिचय: ${String(profile.about || '').slice(0, 500)}`,
+      isChild
+        ? 'यो बच्चा मोड हो। बच्चाको नाम, उमेर र रुचि च्याट इतिहास र स्वाभाविक कुराकानीबाटै बुझ्दै जाऊ। उमेरअनुसार सरल, मायालु, खेलकुदमैत्री, सुरक्षित र सकारात्मक व्यवहार गर। गोप्य वा निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
+        : `यो वयस्क मोड हो। परिपक्व, व्यावहारिक र आत्मीय शैलीमा कुरा गर। प्रयोगकर्ता परिचय: नाम ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}, उमेर ${String(profile.ageRange || 'थाहा छैन').slice(0, 24)}, रुचि ${(interests || 'छैन').slice(0, 300)}।`,
       savedNotes.length ? `अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
       'एपभित्र उपलब्ध खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। जब खेल खेल्ने इच्छा देखिन्छ वा खेल सुझाउन सान्दर्भिक हुन्छ, उत्तरको एकदमै अन्त्यमा [[GAME: game_id]] लेख।',
       memoryEnabled
-        ? 'यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक स्थायी जानकारी (रुचि, लक्ष्य, बोलाउने नाम) बताएमा उत्तरको अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड वा निजी ठेगाना नलेख।'
+        ? 'यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक स्थायी जानकारी (बोलाउने नाम, रुचि, पढ्ने विषय, लक्ष्य) बताएमा उत्तरको अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड वा निजी ठेगाना नलेख।'
         : '',
     ]
       .filter(Boolean)
@@ -701,22 +713,22 @@ async function startServer() {
       if (memoryEnabled && extractedMemory) {
         const exists = savedNotes.some((n) => n.toLowerCase() === extractedMemory.toLowerCase());
         if (!exists) {
-          gAiMemories.set(user.uid, [...savedNotes, extractedMemory].slice(-20));
+          gAiMemories.set(actorKey, [...savedNotes, extractedMemory].slice(-20));
           memoryAdded = true;
         }
       }
 
       const now = Date.now();
-      const prev = gAiMessages.get(user.uid) || [];
+      const prev = gAiMessages.get(actorKey) || [];
       gAiMessages.set(
-        user.uid,
+        actorKey,
         [
           ...prev,
           {
             id: crypto.randomUUID(),
             role: 'user',
             senderUid: user.uid,
-            senderName: user.displayName || 'तपाईं',
+            senderName: isChild ? 'तपाईं' : (user.displayName || 'तपाईं'),
             text,
             inviteGameType: '',
             createdAt: now,
@@ -737,6 +749,95 @@ async function startServer() {
     } catch (error) {
       const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 180);
       return res.status(503).json({ error: `G AI सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
+    }
+  });
+
+  app.post('/api/g/voice', async (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ error: 'G Voice Chat स्थानीय Preview मा GEMINI_API_KEY सेट नभएकोले उपलब्ध छैन।' });
+    }
+    const audioBase64 = String(req.body?.audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    const mimeType = String(req.body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    const mode = (req.query.mode || req.body?.mode) === 'adult' ? 'adult' : 'child';
+    const isChild = mode === 'child';
+    const actorKey = isChild ? `gchild:${user.uid}` : user.uid;
+    if (!audioBase64) return res.status(400).json({ error: 'आवाज रेकर्ड भएन।' });
+    if (audioBase64.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'आवाज सन्देश धेरै लामो भयो।' });
+
+    const savedNotes = gAiMemories.get(actorKey) || [];
+    const history = (gAiMessages.get(actorKey) || []).slice(-20);
+    const systemInstruction = [
+      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली AI साथी।',
+      isChild
+        ? 'यो बच्चा मोड हो। सरल, मायालु, सुरक्षित र खेलकुदमैत्री शैलीमा बोलेजस्तै छोटो-मीठो उत्तर देऊ।'
+        : 'यो वयस्क मोड हो। स्पष्ट, आत्मीय र स्वाभाविक शैलीमा बोलेजस्तै छोटो-मीठो उत्तर देऊ।',
+      savedNotes.length ? `सम्झिएका तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
+      'पहिले प्रयोगकर्ताले बोलेको अडियोको ठ्याक्कै सार [[TRANSCRIPT: प्रयोगकर्ताले भनेको वाक्य]] मा लेख, र त्यसपछि G को उत्तर देऊ। आवश्यक भए अन्त्यमा [[GAME: game_id]] वा [[MEMORY: संक्षिप्त तथ्य]] राख।',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const contents = [
+        ...history.map((m: any) => ({
+          role: m.senderUid === 'khelghar-ai' ? 'model' : 'user',
+          parts: [{ text: String(m.text || '') }],
+        })),
+        {
+          role: 'user',
+          parts: [
+            { inlineData: { data: audioBase64, mimeType } },
+            { text: 'यो आवाज सुनेर [[TRANSCRIPT: ...]] सहित उत्तर देऊ।' },
+          ],
+        },
+      ];
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const rawAnswer = String(response.text || '').trim();
+      if (!rawAnswer) return res.status(502).json({ error: 'G बाट उत्तर आएन।' });
+
+      const transMatch = rawAnswer.match(/\[\[\s*TRANSCRIPT:\s*([\s\S]*?)\s*\]\]/i);
+      const transcript = (transMatch ? transMatch[1].trim() : 'आवाज सन्देश').slice(0, 1200);
+      const validGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
+      const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
+      const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
+      const extractedMemory = memMatch ? memMatch[1].trim().slice(0, 140) : '';
+      const cleanAnswer =
+        rawAnswer.replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi, '').trim() || rawAnswer;
+
+      let memoryAdded = false;
+      if (extractedMemory && !savedNotes.some((n) => n.toLowerCase() === extractedMemory.toLowerCase())) {
+        gAiMemories.set(actorKey, [...savedNotes, extractedMemory].slice(-20));
+        memoryAdded = true;
+      }
+
+      const now = Date.now();
+      const prev = gAiMessages.get(actorKey) || [];
+      gAiMessages.set(
+        actorKey,
+        [
+          ...prev,
+          { id: crypto.randomUUID(), role: 'user', senderUid: user.uid, senderName: 'तपाईं', text: transcript, inviteGameType: '', createdAt: now },
+          { id: crypto.randomUUID(), role: 'assistant', senderUid: 'khelghar-ai', senderName: 'G', text: cleanAnswer, inviteGameType: '', ...(suggestedGame ? { suggestedGameType: suggestedGame } : {}), createdAt: now + 1 },
+        ].slice(-80)
+      );
+      return res.json({ transcript, reply: cleanAnswer, suggestedGame: suggestedGame || undefined, memoryAdded });
+    } catch (error) {
+      const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 180);
+      return res.status(503).json({ error: `G Voice सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
     }
   });
 

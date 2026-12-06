@@ -293,7 +293,7 @@ export async function deleteGAIMemoryNote(index:number):Promise<string[]>{
 export async function clearGAIMemory():Promise<void>{
  await api('/g/memory','DELETE');
 }
-export async function clearGChatHistory():Promise<void>{
- await api('/g/chat','DELETE');
+export async function clearGChatHistory(mode:'child'|'adult'='child'):Promise<void>{
+ await api('/g/chat?mode='+encodeURIComponent(mode),'DELETE');
 }
 
