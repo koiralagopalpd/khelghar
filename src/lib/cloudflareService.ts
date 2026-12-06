@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
-import { getCurrentCloudflareUser } from './cloudflareAuth';
+import { getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
 const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
@@ -9,7 +9,8 @@ export const ONLINE_THRESHOLD_MS=150_000;
 const api=async<T=any>(path:string,method='GET',body?:unknown):Promise<T>=>{
  let childToken='';
  try{childToken=sessionStorage.getItem('gchautari.childSession')||'';}catch{}
- const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json',...(childToken?{'x-child-session':childToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const accessToken=getCloudflareAccessToken();
+ const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json',...(accessToken?{Authorization:'Bearer '+accessToken}:{}),...(childToken?{'x-child-session':childToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error(data.error||'Cloudflare सेवा उपलब्ध भएन।');
  return data as T;
