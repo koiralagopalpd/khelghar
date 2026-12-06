@@ -61,7 +61,7 @@ export const AuthProfileModal: React.FC<Props> = ({
     setUnauthorizedHost('');
     setCopiedHost(false);
     try {
-      startGoogleSignIn();
+      await startGoogleSignIn();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('unauthorized-domain')) {
