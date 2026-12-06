@@ -29,22 +29,25 @@ export async function createAccountWithEmail(email:string,password:string,dateOf
 export async function completeLegalAcceptance(dateOfBirth:string,acceptTerms:boolean,acceptPrivacy:boolean){await cloudflareRequest('/auth/complete-legal','POST',{dateOfBirth,acceptTerms,acceptPrivacy});await refresh();}
 export async function signOutCloudflare(){await cloudflareRequest('/auth/logout','POST',{});nativeToken=null;if(isNative())await Preferences.remove({key:'gchautari.native.session'});current=null;ready=true;listeners.forEach(fn=>fn(null));}
 let deepLinkListenerReady=false;
+async function completeNativeDeepLink(url:string){
+ try{
+  const parsed=new URL(url);
+  if(parsed.protocol!=='gchautari:'||parsed.hostname!=='auth')return;
+  const code=parsed.searchParams.get('code');if(!code)return;
+  await Browser.close().catch(()=>{});
+  const response=await fetch(API_ORIGIN+'/api/auth/native/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code})});
+  const data=await response.json();
+  if(!response.ok||!data.token)throw new Error(data.error||'Google Login पूरा भएन।');
+  nativeToken=data.token;await Preferences.set({key:'gchautari.native.session',value:nativeToken});
+  current=data.user||null;ready=true;listeners.forEach(fn=>fn(current));
+ }catch(error){console.error('Native Google sign-in failed',error);}
+}
 async function setupNativeDeepLinks(){
  if(!isNative()||deepLinkListenerReady)return;
  deepLinkListenerReady=true;
- await App.addListener('appUrlOpen',async({url})=>{
-  try{
-   const parsed=new URL(url);
-   if(parsed.protocol!=='gchautari:'||parsed.hostname!=='auth')return;
-   const code=parsed.searchParams.get('code');if(!code)return;
-   await Browser.close().catch(()=>{});
-   const response=await fetch(API_ORIGIN+'/api/auth/native/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code})});
-   const data=await response.json();
-   if(!response.ok||!data.token)throw new Error(data.error||'Google Login पूरा भएन।');
-   nativeToken=data.token;await Preferences.set({key:'gchautari.native.session',value:nativeToken});
-   current=data.user||null;ready=true;listeners.forEach(fn=>fn(current));
-  }catch(error){console.error('Native Google sign-in failed',error);}
- });
+ await App.addListener('appUrlOpen',({url})=>completeNativeDeepLink(url));
+ const launch=await App.getLaunchUrl();
+ if(launch?.url)await completeNativeDeepLink(launch.url);
 }
 if(isNative())void setupNativeDeepLinks().then(()=>loadNativeToken()).then(()=>refresh());
 export async function startGoogleSignIn(){
