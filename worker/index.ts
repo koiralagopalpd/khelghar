@@ -177,7 +177,7 @@ export default {
       }
 
       if(action==="child_unlock"||action==="child_start"){
-        const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
+        const familyId=String(b.familyId||""),memberId=String(b.memberId||"");
         const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
         if(!parent)return json({error:"Family Profile मा अभिभावकको स्वीकृति आवश्यक छ।"},403);
         const child=await env.DB.prepare("SELECT id,display_name AS displayName,grade,daily_minutes AS dailyMinutes FROM family_members WHERE id=? AND family_id=? AND role='child' AND status='accepted'").bind(memberId,familyId).first<any>();
