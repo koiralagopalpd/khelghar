@@ -60,6 +60,7 @@ export interface ChatMessage {
   deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered';
   deliveryError?: string;
   blob?: Blob;
+  suggestedGameType?: GameType;
 }
 
 export interface RoomPlayer {

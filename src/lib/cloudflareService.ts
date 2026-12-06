@@ -279,3 +279,21 @@ export async function getGAIProfile():Promise<GAIProfile|null>{
 export async function saveGAIProfile(profile:GAIProfile):Promise<void>{
  await api('/g/profile','PUT',profile);
 }
+export interface GAIMemoryData {
+ notes:string[];
+ memoryConsent:boolean;
+}
+export async function getGAIMemory():Promise<GAIMemoryData>{
+ return api<GAIMemoryData>('/g/memory');
+}
+export async function deleteGAIMemoryNote(index:number):Promise<string[]>{
+ const r=await api<{ok:boolean;notes:string[]}>('/g/memory?index='+encodeURIComponent(String(index)),'DELETE');
+ return r.notes||[];
+}
+export async function clearGAIMemory():Promise<void>{
+ await api('/g/memory','DELETE');
+}
+export async function clearGChatHistory():Promise<void>{
+ await api('/g/chat','DELETE');
+}
+

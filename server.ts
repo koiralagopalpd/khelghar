@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,6 +108,7 @@ const pushSubscriptions = new Map<string, { endpoint: string; uid: string; p256d
 const notificationsStore = new Map<string, any[]>();
 const gAiProfiles = new Map<string, any>();
 const gAiMessages = new Map<string, any[]>();
+const gAiMemories = new Map<string, string[]>();
 const musicStates = new Map<string, any>();
 const LEGAL_VERSION = '2026-12-05';
 
@@ -592,13 +594,150 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/g/memory', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const profile = gAiProfiles.get(user.uid);
+    res.json({
+      notes: gAiMemories.get(user.uid) || [],
+      memoryConsent: profile?.memoryConsent === true,
+    });
+  });
+
+  app.delete('/api/g/memory', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const notes = gAiMemories.get(user.uid) || [];
+    const idxRaw = req.query.index;
+    let nextNotes: string[] = [];
+    if (typeof idxRaw === 'string') {
+      const idx = Number(idxRaw);
+      nextNotes = Number.isInteger(idx) && idx >= 0 && idx < notes.length ? notes.filter((_, i) => i !== idx) : notes;
+    }
+    gAiMemories.set(user.uid, nextNotes);
+    res.json({ ok: true, notes: nextNotes });
+  });
+
   app.get('/api/g/chat', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     res.json({ items: gAiMessages.get(user.uid) || [] });
   });
 
-  app.post('/api/g/chat', (_req, res) => {
-    res.status(503).json({ error: 'G AI सेवा Cloudflare Workers AI binding सँग चल्छ।' });
+  app.delete('/api/g/chat', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    gAiMessages.set(user.uid, []);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/g/chat', async (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ error: 'G AI सेवा स्थानीय Preview मा GEMINI_API_KEY सेट नभएकोले उपलब्ध छैन।' });
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text) return res.status(400).json({ error: 'सन्देश लेख्नुहोस्।' });
+    if (text.length > 3500) return res.status(413).json({ error: 'एक पटकमा ३,५०० अक्षरसम्मको सन्देश पठाउनुहोस्।' });
+
+    const profile = gAiProfiles.get(user.uid) || {
+      preferredName: user.displayName,
+      about: '',
+      ageRange: '',
+      schoolGrade: '',
+      language: 'नेपाली',
+      interests: [],
+      behaviorStyle: 'मिल्ने साथी',
+      memoryConsent: true,
+    };
+    const savedNotes = gAiMemories.get(user.uid) || [];
+    const history = (gAiMessages.get(user.uid) || []).slice(-20);
+    const interests = Array.isArray(profile.interests) ? profile.interests.join(', ') : '';
+    const memoryEnabled = profile.memoryConsent === true;
+
+    const systemInstruction = [
+      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।',
+      'औपचारिक फाराम वा लामो प्रश्नावली नसोध; सामान्य साथीझैँ सिधै कुरा गर।',
+      `प्राथमिक भाषा: ${String(profile.language || 'नेपाली').slice(0, 32)}। स्पष्ट, छोटो-मीठो र सम्मानजनक उत्तर देऊ।`,
+      `प्रयोगकर्ता परिचय: नाम ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}, उमेर ${String(profile.ageRange || 'थाहा छैन').slice(0, 24)}, रुचि ${(interests || 'छैन').slice(0, 300)}।`,
+      `व्यवहार शैली: ${String(profile.behaviorStyle || 'मिल्ने साथी').slice(0, 100)}। थप परिचय: ${String(profile.about || '').slice(0, 500)}`,
+      savedNotes.length ? `अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
+      'एपभित्र उपलब्ध खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। जब खेल खेल्ने इच्छा देखिन्छ वा खेल सुझाउन सान्दर्भिक हुन्छ, उत्तरको एकदमै अन्त्यमा [[GAME: game_id]] लेख।',
+      memoryEnabled
+        ? 'यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक स्थायी जानकारी (रुचि, लक्ष्य, बोलाउने नाम) बताएमा उत्तरको अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड वा निजी ठेगाना नलेख।'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const contents = [
+        ...history.map((m: any) => ({
+          role: m.senderUid === 'khelghar-ai' ? 'model' : 'user',
+          parts: [{ text: String(m.text || '') }],
+        })),
+        { role: 'user', parts: [{ text }] },
+      ];
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const rawAnswer = String(response.text || '').trim();
+      if (!rawAnswer) return res.status(502).json({ error: 'G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।' });
+
+      const validGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
+      const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
+      const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
+      const extractedMemory = memMatch ? memMatch[1].trim().slice(0, 140) : '';
+      const cleanAnswer = rawAnswer.replace(/\[\[\s*(?:GAME|MEMORY):\s*[^\]]*\]\]/gi, '').trim() || rawAnswer;
+
+      let memoryAdded = false;
+      if (memoryEnabled && extractedMemory) {
+        const exists = savedNotes.some((n) => n.toLowerCase() === extractedMemory.toLowerCase());
+        if (!exists) {
+          gAiMemories.set(user.uid, [...savedNotes, extractedMemory].slice(-20));
+          memoryAdded = true;
+        }
+      }
+
+      const now = Date.now();
+      const prev = gAiMessages.get(user.uid) || [];
+      gAiMessages.set(
+        user.uid,
+        [
+          ...prev,
+          {
+            id: crypto.randomUUID(),
+            role: 'user',
+            senderUid: user.uid,
+            senderName: user.displayName || 'तपाईं',
+            text,
+            inviteGameType: '',
+            createdAt: now,
+          },
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            senderUid: 'khelghar-ai',
+            senderName: 'G',
+            text: cleanAnswer,
+            inviteGameType: '',
+            ...(suggestedGame ? { suggestedGameType: suggestedGame } : {}),
+            createdAt: now + 1,
+          },
+        ].slice(-80)
+      );
+      return res.json({ reply: cleanAnswer, suggestedGame: suggestedGame || undefined, memoryAdded });
+    } catch (error) {
+      const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 180);
+      return res.status(503).json({ error: `G AI सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
+    }
   });
 
   app.get('/api/notifications', (req, res) => {

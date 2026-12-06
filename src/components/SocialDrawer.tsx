@@ -8,6 +8,8 @@ import {
   MessageSquare,
   MoreVertical,
   Phone,
+  RotateCcw,
+  Settings2,
   Video,
   Trash2,
   Mic,
@@ -30,6 +32,7 @@ import {
   UserProfile,
 } from '../types/game';
 import {
+  clearGChatHistory,
   createGameRoom,
   addKhelgharToGroupRoom,
   findUserByUsername,
@@ -62,6 +65,48 @@ import { GOnboarding } from './GOnboarding';
 
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
+
+const G_STARTER_PROMPTS = [
+  'रमाइलो नेपाली कथा सुनाऊ',
+  'English बोल्न अभ्यास गरौँ',
+  'आज बाघचाल खेलौँ',
+  'पढाइमा सहयोग चाहियो',
+];
+
+const renderInlineGText = (line: string): React.ReactNode[] => {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-bold text-white">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={idx} className="rounded bg-black/40 px-1.5 py-0.5 text-[12px] text-cyan-200">{part.slice(1, -1)}</code>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+};
+
+const FormattedGText: React.FC<{ text: string }> = ({ text }) => {
+  const lines = String(text || '').split('\n');
+  return (
+    <div className="space-y-1.5 break-words leading-relaxed">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+        const bulletMatch = trimmed.match(/^(?:[-•*]|\d+[.)])\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-violet-300" />
+              <span className="min-w-0 flex-1">{renderInlineGText(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+        return <p key={i}>{renderInlineGText(line)}</p>;
+      })}
+    </div>
+  );
+};
 
 const VoicePreviewPlayer: React.FC<{ file: File }> = ({ file }) => {
   const [url, setUrl] = useState('');
@@ -170,6 +215,8 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
+  const [showGSettings, setShowGSettings] = useState(false);
+  const [clearingGChat, setClearingGChat] = useState(false);
   const [gProfileComplete, setGProfileComplete] = useState(false);
   const [gSending, setGSending] = useState(false);
   const [childMode, setChildMode] = useState(() => !!sessionStorage.getItem('gchautari.childSession'));
@@ -196,6 +243,9 @@ export const SocialDrawer: React.FC<Props> = ({
         const result = await response.json();
         const locked = result.gameLocked === true;
         setChildGameLocked(locked);
+        if (typeof result.remainingMinutes === 'number') {
+          window.dispatchEvent(new CustomEvent('gchautari:child-remaining', { detail: { remainingMinutes: result.remainingMinutes } }));
+        }
         if (locked && gameActive) window.dispatchEvent(new CustomEvent('gchautari:child-games-locked'));
       } catch {
         if (!live) return;
@@ -443,42 +493,96 @@ export const SocialDrawer: React.FC<Props> = ({
     }
   };
 
+  const sendMessageToG = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!currentUser || !text || gSending) return;
+    setChatText('');
+    setGSending(true);
+    setInviteError('');
+    const tempUserId = crypto.randomUUID();
+    const sentAt = Date.now();
+    setMessages((previous) => [
+      ...previous,
+      {
+        id: tempUserId,
+        senderUid: currentUser.uid,
+        senderName: currentUser.displayName || 'तपाईं',
+        participants: [currentUser.uid, KHELGHAR_CONTACT.uid],
+        text,
+        createdAt: sentAt,
+        inviteRoomId: '',
+        inviteGameType: '',
+      },
+    ].slice(-80));
+    setTimeout(() => {
+      const feed = messagesEndRef.current?.parentElement;
+      if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+    }, 40);
+    try {
+      const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+      const response = await fetch('/api/g/chat', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
+        body: JSON.stringify({ text }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `G सन्देश पठाउन सकिएन (HTTP ${response.status})।`);
+      if (typeof data.reply !== 'string' || !data.reply.trim()) throw new Error('G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।');
+      const suggestedGameType = GAMES_CATALOG.some((g) => g.id === data.suggestedGame)
+        ? (data.suggestedGame as GameType)
+        : undefined;
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          senderUid: 'khelghar-ai',
+          senderName: 'G',
+          participants: [currentUser.uid, KHELGHAR_CONTACT.uid],
+          text: data.reply,
+          createdAt: Date.now(),
+          inviteRoomId: '',
+          inviteGameType: '',
+          ...(suggestedGameType ? { suggestedGameType } : {}),
+        },
+      ].slice(-80));
+      setTimeout(() => {
+        const feed = messagesEndRef.current?.parentElement;
+        if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+      }, 60);
+    } catch (err) {
+      setMessages((previous) => previous.filter((m) => m.id !== tempUserId));
+      setChatText(text);
+      setInviteError(err instanceof Error ? err.message : 'G सँग कुरा गर्न सकिएन।');
+    } finally {
+      setGSending(false);
+    }
+  };
+
+  const handleClearGChat = async () => {
+    if (clearingGChat || gSending) return;
+    setClearingGChat(true);
+    setInviteError('');
+    try {
+      await clearGChatHistory();
+      setMessages([]);
+      setShowGSettings(false);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'नयाँ च्याट सुरु गर्न सकिएन।');
+    } finally {
+      setClearingGChat(false);
+    }
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !activeFriend || !chatText.trim() || gSending) return;
     const text = chatText;
-    setChatText('');
     if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
-      setGSending(true);
-      setInviteError('');
-      try {
-        const childToken = sessionStorage.getItem('gchautari.childSession') || '';
-        const response = await fetch('/api/g/chat', {
-          method: 'POST', credentials: 'include',
-          headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
-          body: JSON.stringify({ text }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || `G सन्देश पठाउन सकिएन (HTTP ${response.status})।`);
-        if (typeof data.reply !== 'string' || !data.reply.trim()) throw new Error('G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।');
-        // Use the successful POST response directly; a second GET must not turn a sent message into a false failure.
-        const sentAt = Date.now();
-        setMessages((previous) => [...previous,
-          { id: crypto.randomUUID(), senderUid: currentUser.uid, senderName: currentUser.displayName || 'तपाईं', participants: [currentUser.uid, KHELGHAR_CONTACT.uid], text, createdAt: sentAt, inviteRoomId: '', inviteGameType: '' },
-          { id: crypto.randomUUID(), senderUid: 'khelghar-ai', senderName: 'G', participants: [currentUser.uid, KHELGHAR_CONTACT.uid], text: data.reply, createdAt: sentAt + 1, inviteRoomId: '', inviteGameType: '' },
-        ].slice(-80));
-        setTimeout(() => {
-          const feed = messagesEndRef.current?.parentElement;
-          if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
-        }, 80);
-      } catch (err) {
-        setChatText(text);
-        setInviteError(err instanceof Error ? err.message : 'G सँग कुरा गर्न सकिएन।');
-      } finally {
-        setGSending(false);
-      }
+      await sendMessageToG(text);
       return;
     }
+    setChatText('');
     try {
       await sendChatMessage({
         sender: currentUser,
@@ -848,6 +952,37 @@ export const SocialDrawer: React.FC<Props> = ({
               <button type="button" onClick={onOpenProfile} className="rounded-xl border border-cyan-300/20 bg-gradient-to-br from-cyan-400/15 to-violet-400/15 p-2.5 text-cyan-100 shadow-lg shadow-cyan-950/20 hover:border-cyan-200/40 hover:bg-cyan-300/20 transition-all" aria-label="Profile and settings" title="Profile and settings">
                 <User className="h-5 w-5" />
               </button>
+            )}
+            {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && (
+              <div className="flex items-center gap-1">
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={clearingGChat || gSending}
+                    onClick={() => void handleClearGChat()}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+                    aria-label="नयाँ च्याट सुरु गर्नुहोस्"
+                    title="नयाँ च्याट"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                )}
+                {!childMode && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGSettings((v) => !v)}
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                      showGSettings
+                        ? 'border-violet-300/50 bg-violet-500/30 text-white'
+                        : 'border-white/10 bg-white/5 text-violet-200 hover:bg-white/10'
+                    }`}
+                    aria-label="G सेटिङ र मेमोरी"
+                    title="G सेटिङ र मेमोरी"
+                  >
+                    <Settings2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             )}
             {tab === 'chat' && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
               <div className="flex items-center gap-1">
@@ -1250,7 +1385,18 @@ export const SocialDrawer: React.FC<Props> = ({
                   {/* Messages Feed */}
                   {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                     <div className="mb-2 space-y-2">
-                      <GOnboarding onComplete={setGProfileComplete} onChildModeChange={setChildMode} />
+                      <GOnboarding
+                        currentUserUid={currentUser?.uid}
+                        defaultDisplayName={currentUser?.displayName}
+                        showSettings={showGSettings}
+                        onCloseSettings={() => setShowGSettings(false)}
+                        onClearChat={() => void handleClearGChat()}
+                        onComplete={setGProfileComplete}
+                        onChildModeChange={(active) => {
+                          setChildMode(active);
+                          if (active) setShowGSettings(false);
+                        }}
+                      />
                       {inviteError && <div role="alert" aria-live="polite" className="rounded-xl border border-rose-400/40 bg-rose-500/15 p-2.5 text-xs leading-relaxed text-rose-200">{inviteError}</div>}
                       <button type="button" disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)} onClick={() => {
                         if (selectedGame) { onStartAiGame(selectedGame); onClose(); }
@@ -1272,14 +1418,41 @@ export const SocialDrawer: React.FC<Props> = ({
                     </div>
                   )}
                   <div className="flex-1 min-w-0 min-h-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain space-y-2.5 pr-1">
-                    {messages.length === 0 ? (
-                      <div className="text-center text-xs text-[#8C7A68] py-8">
-                        {activeFriend.uid === KHELGHAR_CONTACT.uid ? 'नमस्ते! म G हुँ। आज तपाईंको दिन कस्तो भयो?' : 'कुराकानी सुरु गर्नुहोस्।'}
-                      </div>
+                    {messages.length === 0 && !gSending ? (
+                      activeFriend.uid === KHELGHAR_CONTACT.uid ? (
+                        <div className="mx-auto max-w-sm py-6 text-center space-y-4">
+                          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-300/30 bg-gradient-to-br from-violet-500/30 to-cyan-500/25 text-2xl font-black text-white shadow-lg">G</div>
+                          <div className="space-y-1">
+                            <p className="text-sm font-bold text-white">नमस्ते! म G हुँ।</p>
+                            <p className="text-xs leading-relaxed text-slate-300">कथा, पढाइ, भाषा अभ्यास वा खेल — जे मन लाग्छ सिधै सोध्नुहोस्।</p>
+                          </div>
+                          <div className="flex flex-wrap justify-center gap-2">
+                            {G_STARTER_PROMPTS.map((prompt) => (
+                              <button
+                                key={prompt}
+                                type="button"
+                                disabled={gSending}
+                                onClick={() => void sendMessageToG(prompt)}
+                                className="rounded-xl border border-violet-300/25 bg-violet-500/15 px-3 py-1.5 text-xs text-violet-100 hover:bg-violet-500/25 transition-colors cursor-pointer disabled:opacity-40"
+                              >
+                                {prompt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-center text-xs text-[#8C7A68] py-8">
+                          कुराकानी सुरु गर्नुहोस्।
+                        </div>
+                      )
                     ) : (
                       messages.map((m) => {
                         const isMe = m.senderUid === currentUser?.uid;
                         const isGameSignal = Boolean(m.inviteGameType);
+                        const isGMessage = activeFriend.uid === KHELGHAR_CONTACT.uid && !isMe;
+                        const suggestedGame = isGMessage && m.suggestedGameType
+                          ? GAMES_CATALOG.find((g) => g.id === m.suggestedGameType)
+                          : undefined;
                         const isSystemLog = [
                           'REJECT', 'TIMEOUT', 'PLAYED', 'PAUSE', 'DISMISS',
                           'REOPEN', 'EXIT_REQ', 'REOPEN_REQ', 'REOPEN_REJECT',
@@ -1322,10 +1495,12 @@ export const SocialDrawer: React.FC<Props> = ({
                             className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                           >
                             <div
-                              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-sm space-y-1 ${
+                              className={`max-w-[85%] px-3.5 py-2.5 rounded-2xl text-sm space-y-1.5 ${
                                 isMe
                                   ? 'bg-amber-600 text-white rounded-br-sm'
-                                  : 'bg-[#2A2018] border border-sky-400/25 text-[#F5EFE6] rounded-bl-sm'
+                                  : isGMessage
+                                    ? 'bg-gradient-to-br from-[#23203D] to-[#1A2538] border border-violet-300/25 text-[#F5EFE6] rounded-bl-sm'
+                                    : 'bg-[#2A2018] border border-sky-400/25 text-[#F5EFE6] rounded-bl-sm'
                               }`}
                             >
                               {isGameSignal ? (
@@ -1336,8 +1511,23 @@ export const SocialDrawer: React.FC<Props> = ({
                                 </div>
                               ) : m.payloadKind === 'file' || m.payloadKind === 'voice' ? (
                                 <PrivateAttachment item={m} />
+                              ) : isGMessage ? (
+                                <FormattedGText text={m.text} />
                               ) : (
                                 <p className="break-words">{m.text}</p>
+                              )}
+                              {suggestedGame && (
+                                <button
+                                  type="button"
+                                  disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
+                                  onClick={() => {
+                                    onStartAiGame(suggestedGame.id);
+                                    onClose();
+                                  }}
+                                  className="mt-1 w-full rounded-xl border border-violet-300/35 bg-gradient-to-r from-violet-600/80 to-blue-600/80 px-3 py-2 text-xs font-bold text-white hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                                >
+                                  🎮 {suggestedGame.titleNe} सुरु गर्नुहोस् →
+                                </button>
                               )}
                               {showJoinBtn && (
                                 <button
@@ -1387,6 +1577,18 @@ export const SocialDrawer: React.FC<Props> = ({
                           </div>
                         );
                       })
+                    )}
+                    {activeFriend.uid === KHELGHAR_CONTACT.uid && gSending && (
+                      <div className="flex flex-col items-start">
+                        <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-violet-300/25 bg-gradient-to-br from-[#23203D] to-[#1A2538] px-3.5 py-2.5 text-xs text-violet-100">
+                          <span className="flex items-center gap-1">
+                            <span className="h-1.5 w-1.5 rounded-full bg-violet-300 animate-bounce" />
+                            <span className="h-1.5 w-1.5 rounded-full bg-violet-300 animate-bounce [animation-delay:150ms]" />
+                            <span className="h-1.5 w-1.5 rounded-full bg-violet-300 animate-bounce [animation-delay:300ms]" />
+                          </span>
+                          <span>G सोच्दैछ…</span>
+                        </div>
+                      </div>
                     )}
                     <div ref={messagesEndRef} />
                   </div>
