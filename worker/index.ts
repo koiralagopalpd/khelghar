@@ -295,8 +295,8 @@ export default {
         if(!member)return json({error:"Family Profile मा बच्चाको विवरण भेटिएन।"},404);
         actorKey="child:"+member.id;familyId=member.familyId;profile={...member};child=true;
       }else{
-        profile=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent FROM g_ai_profiles WHERE uid=? AND onboarding_complete=1").bind(user.uid).first<any>();
-        if(!profile)return json({error:"पहिले G सँग आफ्नो परिचय पूरा गर्नुहोस्।"},409);
+        profile=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
+        if(!profile){profile={preferredName:"",about:"",ageRange:"",schoolGrade:"",language:"नेपाली",interests:"[]",behaviorStyle:"मिल्ने साथी",memoryConsent:0};await env.DB.prepare("INSERT OR IGNORE INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(user.uid,"","","","","नेपाली","[]","मिल्ने साथी",0,0,Date.now(),Date.now()).run();}
         const family=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();
         familyId=family?.familyId||"";
       }
@@ -326,6 +326,7 @@ export default {
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
       const systemPrompt=[
         "तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, उपयोगी नेपाली AI साथी।",
+        "पहिलो पटक भेट्दा औपचारिक फाराम वा लामो प्रश्नावली नबनाऊ। सामान्य साथीझैँ सिधै कुराकानी गर। परिचय अपूरो छ भने स्वाभाविक रूपमा एक पटकमा एउटा मात्र कुरा सोध: पहिले के भनेर बोलाउने, त्यसपछि उमेर, भाषा, रुचि र कस्तो साथी मन पर्छ। प्रयोगकर्ताले पहिले नै बताएको कुरा फेरि नसोध। प्रयोगकर्ताले उमेर बताउन नचाहे दबाब नदेऊ; उमेर थाहा नहुँदासम्म सुरक्षित र तटस्थ शैली राख। कुराकानी रोक्ने वा गेम खोल्न बाध्य नबनाऊ।
         "प्राथमिक भाषा नेपाली हो। प्रयोगकर्ताले English अभ्यास मागेमा सरल English सिकाऊ र आवश्यक परे नेपाली अर्थ देऊ। स्वाभाविक, स्पष्ट, सम्मानजनक नेपाली प्रयोग गर; अनावश्यक लामो उत्तर नदेऊ।",
         "परिचय: नाम "+String(profile.preferredName||"साथी").slice(0,60)+", उमेर "+String(profile.ageRange||"थाहा छैन").slice(0,24)+", कक्षा "+String(profile.schoolGrade||"थाहा छैन").slice(0,24)+", रुचि "+interests.slice(0,300)+".",
         "आफ्नो व्यवहार: "+String(profile.behaviorStyle||"मिल्ने साथी").slice(0,100)+". थप जानकारी: "+String(profile.about||"").slice(0,500),
