@@ -1,6 +1,6 @@
 {
   "name": "Chautari Khel Ghar",
   "description": "Nepali multi-game room with Pasa Ludo, Kaudi Changa-Po Ludo, Bagh-Chal, and Carrom Board featuring player profiles, friend requests, live chat, and real-time multiplayer.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

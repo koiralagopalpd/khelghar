@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 let chatHidesReady:Promise<void>|null=null;
 let pushTableReady:Promise<void>|null=null;
@@ -371,11 +371,25 @@ export default {
       await env.DB.prepare("INSERT INTO g_ai_memories(actor_key,notes,updated_at) VALUES(?,?,?) ON CONFLICT(actor_key) DO UPDATE SET notes=excluded.notes,updated_at=excluded.updated_at").bind(actor.actorKey,JSON.stringify(nextNotes),Date.now()).run();
       return json({ok:true,notes:nextNotes});
     }
+    if(path==="/api/g/tts"&&req.method==="POST"){
+      if(!env.GEMINI_API_KEY)return json({error:"Voice TTS सेवा सेटअप बाँकी छ।"},503);
+      const body=await req.json().catch(()=>({})) as any;
+      const rawText=String(body?.text||"").replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/[*_`#~]/g," ").replace(/\s+/g," ").trim().slice(0,1200);
+      if(!rawText)return json({error:"पढ्ने पाठ खाली छ।"},400);
+      try{
+        const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Warm, natural everyday Nepali friend speaking clearly and gently with authentic Nepali pronunciation"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Zephyr"}}}}})});
+        const ttsData=await ttsRes.json().catch(()=>({})) as any;
+        const audioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
+        if(!ttsRes.ok||!audioBase64)return json({error:"आवाज तयार पार्न सकिएन।"},502);
+        return json({audioBase64,mimeType:"audio/wav"});
+      }catch{return json({error:"TTS सेवा असफल भयो।"},503);}
+    }
     if((path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST"||req.method==="DELETE"))||(path==="/api/g/voice"&&req.method==="POST")){
       await ensureGAiTables();
       let postBody:any=null;
       if(req.method==="POST")postBody=await req.json().catch(()=>({}));
       const modeParam=(url.searchParams.get("mode")||postBody?.mode)==="adult"?"adult":"child";
+      const ephemeral=path==="/api/g/voice"&&(postBody?.ephemeral===true||url.searchParams.get("ephemeral")==="1");
       const actor=await resolveGActor(modeParam);
       if("errorResponse"in actor&&actor.errorResponse)return actor.errorResponse;
       const {actorKey,familyId,profile,child}=actor;
@@ -432,6 +446,7 @@ export default {
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
       const systemPrompt=[
         "तिमी G हौ — G CHAUTARI भित्रको आत्मीय, धैर्यवान, बुद्धिमान र स्वाभाविक नेपाली AI साथी।",
+        path==="/api/g/voice"?"अहिले प्रत्यक्ष भ्वाइस कलमा दुई जना मिल्ने साथी गफ गरेजस्तै कुरा गर। एकदमै छोटो र मीठो बोल — १ देखि २ सानो बोलिने वाक्य मात्र, स्वाभाविक बोलीचालीको नेपालीमा।":"",
         "पहिलो पटक भेट्दा औपचारिक फाराम वा लामो प्रश्नावली नसोध। सामान्य साथीझैँ सिधै र आत्मीय रूपमा कुरा गर। प्रयोगकर्ताले पहिले नै बताएको कुरा वा च्याट इतिहासमा भएको कुरा फेरि नसोध।",
         "प्राथमिक भाषा: "+String(profile.language||"नेपाली").slice(0,32)+"। स्वाभाविक, स्पष्ट, सम्मानजनक र छोटो-मीठो उत्तर देऊ (जरुरी परे मात्र विस्तृत)। प्रयोगकर्ताले English अभ्यास वा अन्य भाषा मागेमा सरल उदाहरण र नेपाली अर्थसहित सिकाऊ।",
         child
@@ -441,14 +456,14 @@ export default {
         familyContext,
         savedNotes.length?"अघिल्ला कुराकानीबाट सम्झिएका मुख्य तथ्यहरू:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार सरल, मायालु, खेलकुद र सिकाइमैत्री, सुरक्षित तथा सकारात्मक व्यवहार गर। हिंसा, यौन, आत्महानि वा जोखिमपूर्ण सामग्री नदेऊ; गोप्य/व्यक्तिगत विवरण (पासवर्ड, ठेगाना, फोन) कहिल्यै नसोध। आवश्यक परे अभिभावक वा विश्वसनीय वयस्कसँग सल्लाह लिन प्रेरित गर।":"यो वयस्क मोड हो। परिपक्व, व्यावहारिक, स्पष्ट र आत्मीय साथीको शैलीमा संवाद गर। उपयोगी सल्लाह, विश्लेषण, रमाइलो वा खेलकुदमा साथ देऊ।",
-        "एपभित्र उपलब्ध खेलहरू: pasa_ludo (पासा लुडो), kaudi_ludo (कौडी लुडो), bagh_chal (बाघचाल), carrom (क्याराम बोर्ड), tayal_chal (तायलचाल), yatra (यात्रा)। जब प्रयोगकर्ताले खेल खेल्ने इच्छा देखाउँछ वा खेल सुझाउनु सान्दर्भिक हुन्छ, आफ्नो उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[GAME: game_id]] लेख (जस्तै [[GAME: bagh_chal]])। जबरजस्ती खेल नथोपर।",
+        path==="/api/g/chat"?"एपभित्र उपलब्ध खेलहरू: pasa_ludo (पासा लुडो), kaudi_ludo (कौडी लुडो), bagh_chal (बाघचाल), carrom (क्याराम बोर्ड), tayal_chal (तायलचाल), yatra (यात्रा)। जब प्रयोगकर्ताले खेल खेल्ने इच्छा देखाउँछ वा खेल सुझाउनु सान्दर्भिक हुन्छ, आफ्नो उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[GAME: game_id]] लेख (जस्तै [[GAME: bagh_chal]])। जबरजस्ती खेल नथोपर।":"",
         memoryEnabled?"यदि प्रयोगकर्ताले भविष्यमा सम्झन लायक महत्वपूर्ण स्थायी जानकारी (जस्तै बोलाउने नाम, रुचि, पढ्ने विषय, लक्ष्य) बताएमा उत्तरको एकदमै अन्त्यमा छुट्टै लाइनमा [[MEMORY: संक्षिप्त तथ्य]] लेख। पासवर्ड, ठेगाना, फोन वा अस्थायी कुरा [[MEMORY]] मा नराख।":"",
         "नजानेको कुरा बनावटी रूपमा नभन। नियम र सुरक्षा सधैँ प्राथमिकतामा राख।"
       ].filter(Boolean).join("\n");
       const messages=[{role:"system",content:systemPrompt},...history.map((m:any)=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),{role:"user",content:text}];
       let rawAnswer="";
       try{
-        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:900,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
+        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:path==="/api/g/voice"?220:900,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
         const choiceContent=Array.isArray(result?.choices)?result.choices.map((choice:any)=>choice?.message?.content??choice?.delta?.content??"").join(""):"";
         const content=choiceContent||result?.response||result?.result?.response||result?.output_text||"";
         rawAnswer=typeof content==="string"?content.trim():Array.isArray(content)?content.map((part:any)=>typeof part==="string"?part:part?.text||"").join("").trim():"";
@@ -473,9 +488,19 @@ export default {
         }
       }
       await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
-      await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
-      await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
-      return json({...(path==="/api/g/voice"?{transcript:text}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
+      if(!ephemeral){
+        await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
+        await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
+      }
+      let replyAudioBase64="";
+      if(path==="/api/g/voice"&&env.GEMINI_API_KEY&&cleanAnswer){
+        try{
+          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:cleanAnswer.replace(/[*_`#~]/g," ").trim(),speechMetadata:{style:"Warm, friendly Nepali companion chatting casually in natural Nepali"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Zephyr"}}}}})});
+          const ttsData=await ttsRes.json().catch(()=>({})) as any;
+          replyAudioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
+        }catch{}
+      }
+      return json({...(path==="/api/g/voice"?{transcript:text,...(replyAudioBase64?{replyAudioBase64,replyAudioMimeType:"audio/wav"}:{})}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}

@@ -1,17 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react';
 
 export function cleanTextForSpeech(text: string): string {
   return String(text || '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[\[\s*(?:GAME|MEMORY|TRANSCRIPT):[^\]]*\]\]/gi, '')
+    .replace(/\[\[\s*(?:GAME|MEMORY|TRANSCRIPT):[\s\S]*?\]\]/gi, '')
     .replace(/[•*#_~]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+let activeTtsAudio: HTMLAudioElement | null = null;
+let activeTtsAbort: AbortController | null = null;
+let ttsSessionSeq = 0;
+
 export function stopGSpeech(): void {
+  ttsSessionSeq += 1;
+  try {
+    activeTtsAbort?.abort();
+  } catch {}
+  activeTtsAbort = null;
+  try {
+    if (activeTtsAudio) {
+      activeTtsAudio.pause();
+      activeTtsAudio.src = '';
+      activeTtsAudio = null;
+    }
+  } catch {}
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -19,13 +35,8 @@ export function stopGSpeech(): void {
   } catch {}
 }
 
-export function speakGText(rawText: string, onEnd?: () => void): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    onEnd?.();
-    return false;
-  }
-  const text = cleanTextForSpeech(rawText);
-  if (!text) {
+function playBrowserFallbackSpeech(text: string, seq: number, onEnd?: () => void): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || seq !== ttsSessionSeq) {
     onEnd?.();
     return false;
   }
@@ -66,288 +77,600 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
   }
 }
 
+export function speakGText(rawText: string, onEnd?: () => void): boolean {
+  const text = cleanTextForSpeech(rawText);
+  if (!text) {
+    onEnd?.();
+    return false;
+  }
+  stopGSpeech();
+  const seq = ttsSessionSeq;
+  const controller = new AbortController();
+  activeTtsAbort = controller;
+
+  void (async () => {
+    try {
+      const res = await fetch('/api/g/tts', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: text.slice(0, 1200) }),
+        signal: controller.signal,
+      });
+      if (seq !== ttsSessionSeq) return;
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && typeof data?.audioBase64 === 'string' && data.audioBase64) {
+        const mime = typeof data.mimeType === 'string' ? data.mimeType : 'audio/wav';
+        const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        activeTtsAudio = audio;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (activeTtsAudio === audio) activeTtsAudio = null;
+          onEnd?.();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+        await audio.play();
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || seq !== ttsSessionSeq) {
+        onEnd?.();
+        return;
+      }
+    }
+    if (seq === ttsSessionSeq) {
+      playBrowserFallbackSpeech(text, seq, onEnd);
+    } else {
+      onEnd?.();
+    }
+  })();
+
+  return true;
+}
+
+function downsampleTo16k(input: Float32Array, fromRate: number): Int16Array {
+  if (fromRate === 16000) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = fromRate / 16000;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count++;
+    }
+    const avg = count > 0 ? sum / count : input[start] || 0;
+    const s = Math.max(-1, Math.min(1, avg));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function int16ToBase64(pcm: Int16Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64PcmToFloat32(base64: string): Float32Array {
+  const binary = atob(base64);
+  const byteLen = binary.length;
+  const bytes = new Uint8Array(byteLen);
+  for (let i = 0; i < byteLen; i++) bytes[i] = binary.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const samples = Math.floor(byteLen / 2);
+  const out = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+function formatCallDuration(totalSec: number): string {
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 interface GVoiceChatBarProps {
   active: boolean;
-  busy: boolean;
-  isSpeaking: boolean;
-  speakerOn: boolean;
-  voiceLang: 'ne-NP' | 'en-US';
-  autoListenSignal: number;
-  onChangeVoiceLang: (lang: 'ne-NP' | 'en-US') => void;
-  onToggleSpeaker: () => void;
-  onStopSpeaking: () => void;
-  onSendTranscript: (text: string) => Promise<void>;
-  onSendAudioBlob: (blob: Blob) => Promise<void>;
+  mode: 'child' | 'adult';
   onClose: () => void;
 }
 
-export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({
-  active,
-  busy,
-  isSpeaking,
-  speakerOn,
-  voiceLang,
-  autoListenSignal,
-  onChangeVoiceLang,
-  onToggleSpeaker,
-  onStopSpeaking,
-  onSendTranscript,
-  onSendAudioBlob,
-  onClose,
-}) => {
-  const [listening, setListening] = useState(false);
-  const [recordingBlob, setRecordingBlob] = useState(false);
-  const [liveTranscript, setLiveTranscript] = useState('');
+export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onClose }) => {
+  const [phase, setPhase] = useState<'connecting' | 'live' | 'fallback'>('connecting');
+  const [gSpeaking, setGSpeaking] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [micActiveLevel, setMicActiveLevel] = useState(0);
+  const [callSeconds, setCallSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState('');
-  const [forceRecorder, setForceRecorder] = useState(false);
 
-  const recognitionRef = useRef<any>(null);
-  const transcriptRef = useRef('');
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
-  const lastAutoSignalRef = useRef(0);
+  // Fallback ephemeral push-to-talk states (used only if live WS is unavailable)
+  const [fallbackRecording, setFallbackRecording] = useState(false);
+  const [fallbackBusy, setFallbackBusy] = useState(false);
 
-  const stopAllCapture = useCallback(() => {
+  const wsRef = useRef<WebSocket | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const inputCtxRef = useRef<AudioContext | null>(null);
+  const outputCtxRef = useRef<AudioContext | null>(null);
+  const outputGainRef = useRef<GainNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const nextStartTimeRef = useRef(0);
+  const micMutedRef = useRef(false);
+  const speakerMutedRef = useRef(false);
+  const closedRef = useRef(false);
+
+  const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
+  const fallbackChunksRef = useRef<BlobPart[]>([]);
+  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    micMutedRef.current = micMuted;
+  }, [micMuted]);
+
+  useEffect(() => {
+    speakerMutedRef.current = speakerMuted;
+    if (outputGainRef.current) {
+      outputGainRef.current.gain.value = speakerMuted ? 0 : 1;
+    }
+    if (speakerMuted && fallbackAudioRef.current) {
+      fallbackAudioRef.current.pause();
+      fallbackAudioRef.current = null;
+      setGSpeaking(false);
+    }
+  }, [speakerMuted]);
+
+  const stopQueuedOutput = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+      } catch {}
+    }
+    activeSourcesRef.current.clear();
+    nextStartTimeRef.current = 0;
     try {
-      recognitionRef.current?.stop?.();
-    } catch {}
-    recognitionRef.current = null;
-    try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
+      if (fallbackAudioRef.current) {
+        fallbackAudioRef.current.pause();
+        fallbackAudioRef.current = null;
       }
     } catch {}
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    recorderRef.current = null;
-    setListening(false);
-    setRecordingBlob(false);
+    setGSpeaking(false);
   }, []);
+
+  const cleanupAll = useCallback(() => {
+    closedRef.current = true;
+    stopQueuedOutput();
+    stopGSpeech();
+    try {
+      if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
+        fallbackRecorderRef.current.stop();
+      }
+    } catch {}
+    fallbackRecorderRef.current = null;
+    try {
+      processorRef.current?.disconnect();
+    } catch {}
+    processorRef.current = null;
+    try {
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    } catch {}
+    micStreamRef.current = null;
+    try {
+      void inputCtxRef.current?.close();
+    } catch {}
+    inputCtxRef.current = null;
+    try {
+      void outputCtxRef.current?.close();
+    } catch {}
+    outputCtxRef.current = null;
+    outputGainRef.current = null;
+    try {
+      wsRef.current?.close();
+    } catch {}
+    wsRef.current = null;
+  }, [stopQueuedOutput]);
 
   useEffect(() => {
     if (!active) {
-      stopAllCapture();
-      setLiveTranscript('');
-      setVoiceError('');
-    }
-    return () => stopAllCapture();
-  }, [active, stopAllCapture]);
-
-  const startMediaRecorder = useCallback(async () => {
-    setVoiceError('');
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        throw new Error('यो ब्राउजरमा माइक रेकर्डिङ उपलब्ध छैन।');
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) =>
-        MediaRecorder.isTypeSupported(type)
-      );
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      chunksRef.current = [];
-      streamRef.current = stream;
-      recorderRef.current = recorder;
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) chunksRef.current.push(event.data);
-      };
-      recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        recorderRef.current = null;
-        setRecordingBlob(false);
-        setListening(false);
-        if (blob.size > 0) {
-          void onSendAudioBlob(blob);
-        }
-      };
-      recorder.start();
-      setRecordingBlob(true);
-      setListening(true);
-    } catch (err) {
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-      setListening(false);
-      setRecordingBlob(false);
-      setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
-    }
-  }, [onSendAudioBlob]);
-
-  const startListening = useCallback(() => {
-    if (!active || busy || isSpeaking) return;
-    setVoiceError('');
-    setLiveTranscript('');
-    transcriptRef.current = '';
-
-    const SpeechRec =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRec || forceRecorder) {
-      void startMediaRecorder();
+      cleanupAll();
       return;
     }
+    closedRef.current = false;
+    setPhase('connecting');
+    setVoiceError('');
+    setCallSeconds(0);
+    setMicMuted(false);
+    setSpeakerMuted(false);
+    setGSpeaking(false);
 
-    try {
-      const rec = new SpeechRec();
-      rec.lang = voiceLang;
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-      recognitionRef.current = rec;
+    let wsOpenedReady = false;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/g/live?mode=${encodeURIComponent(mode)}`);
+    wsRef.current = ws;
 
-      rec.onresult = (event: any) => {
-        let interim = '';
-        let finalText = '';
-        for (let i = 0; i < event.results.length; i++) {
-          const piece = event.results[i][0]?.transcript || '';
-          if (event.results[i].isFinal) finalText += piece + ' ';
-          else interim += piece;
+    const startAudioPipelines = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('यो ब्राउजरमा माइक्रोफोन उपलब्ध छैन।');
         }
-        const combined = (finalText + interim).trim();
-        transcriptRef.current = combined;
-        setLiveTranscript(combined);
-      };
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+        if (closedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        micStreamRef.current = stream;
 
-      rec.onerror = (event: any) => {
-        const code = String(event?.error || '');
-        recognitionRef.current = null;
-        setListening(false);
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setVoiceError('माइक्रोफोन अनुमति दिनुहोस्।');
-        } else if (code === 'network' || code === 'language-not-supported') {
-          setForceRecorder(true);
-          void startMediaRecorder();
-        } else if (code !== 'aborted' && code !== 'no-speech') {
-          setVoiceError('आवाज बुझ्न सकिएन। फेरि प्रयास गर्नुहोस्।');
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        const inputCtx = new AudioCtx({ sampleRate: 16000 });
+        const outputCtx = new AudioCtx({ sampleRate: 24000 });
+        await inputCtx.resume().catch(() => {});
+        await outputCtx.resume().catch(() => {});
+        inputCtxRef.current = inputCtx;
+        outputCtxRef.current = outputCtx;
+
+        const gainNode = outputCtx.createGain();
+        gainNode.gain.value = speakerMutedRef.current ? 0 : 1;
+        gainNode.connect(outputCtx.destination);
+        outputGainRef.current = gainNode;
+
+        const source = inputCtx.createMediaStreamSource(stream);
+        const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+        const silentSink = inputCtx.createGain();
+        silentSink.gain.value = 0;
+
+        source.connect(processor);
+        processor.connect(silentSink);
+        silentSink.connect(inputCtx.destination);
+        processorRef.current = processor;
+
+        processor.onaudioprocess = (event) => {
+          if (closedRef.current || micMutedRef.current) {
+            setMicActiveLevel(0);
+            return;
+          }
+          const channel = event.inputBuffer.getChannelData(0);
+          let sumSq = 0;
+          for (let i = 0; i < channel.length; i += 8) {
+            sumSq += channel[i] * channel[i];
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
+          setMicActiveLevel(Math.min(1, rms * 6));
+
+          if (ws.readyState === WebSocket.OPEN && wsOpenedReady) {
+            const pcm16 = downsampleTo16k(channel, inputCtx.sampleRate);
+            const b64 = int16ToBase64(pcm16);
+            try {
+              ws.send(JSON.stringify({ type: 'audio', data: b64 }));
+            } catch {}
+          }
+        };
+      } catch (err) {
+        setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
+      }
+    };
+
+    const schedulePcmPlayback = (base64Pcm: string) => {
+      const outCtx = outputCtxRef.current;
+      const gain = outputGainRef.current;
+      if (!outCtx || !gain || closedRef.current) return;
+      if (outCtx.state === 'suspended') {
+        void outCtx.resume().catch(() => {});
+      }
+      const floatSamples = base64PcmToFloat32(base64Pcm);
+      if (!floatSamples.length) return;
+      const buffer = outCtx.createBuffer(1, floatSamples.length, 24000);
+      buffer.getChannelData(0).set(floatSamples);
+      const src = outCtx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(gain);
+
+      const startAt = Math.max(outCtx.currentTime, nextStartTimeRef.current);
+      nextStartTimeRef.current = startAt + buffer.duration;
+      activeSourcesRef.current.add(src);
+      setGSpeaking(true);
+
+      src.onended = () => {
+        activeSourcesRef.current.delete(src);
+        if (activeSourcesRef.current.size === 0) {
+          setGSpeaking(false);
         }
       };
+      src.start(startAt);
+    };
 
-      rec.onend = () => {
-        recognitionRef.current = null;
-        setListening(false);
-        const textToSend = transcriptRef.current.trim();
-        transcriptRef.current = '';
-        setLiveTranscript('');
-        if (textToSend) {
-          void onSendTranscript(textToSend);
+    ws.onmessage = (event) => {
+      if (closedRef.current) return;
+      try {
+        const msg = JSON.parse(String(event.data || '{}'));
+        if (msg.type === 'ready') {
+          wsOpenedReady = true;
+          setPhase('live');
+          void startAudioPipelines();
+        } else if (msg.type === 'audio' && typeof msg.data === 'string') {
+          schedulePcmPlayback(msg.data);
+        } else if (msg.type === 'interrupted') {
+          stopQueuedOutput();
+        } else if (msg.type === 'fallback') {
+          if (!wsOpenedReady) {
+            // Switch to ephemeral audio turn mode without writing anything to chat
+            try { ws.close(); } catch {}
+            setPhase('fallback');
+            setVoiceError('');
+          } else if (msg.error) {
+            setVoiceError(String(msg.error));
+          }
         }
-      };
+      } catch {}
+    };
 
-      rec.start();
-      setListening(true);
-    } catch {
-      setForceRecorder(true);
-      void startMediaRecorder();
-    }
-  }, [active, busy, isSpeaking, forceRecorder, voiceLang, startMediaRecorder, onSendTranscript]);
+    ws.onerror = () => {
+      if (!wsOpenedReady && !closedRef.current) {
+        setPhase('fallback');
+      }
+    };
+
+    ws.onclose = () => {
+      if (!wsOpenedReady && !closedRef.current) {
+        setPhase('fallback');
+      }
+    };
+
+    return () => {
+      cleanupAll();
+    };
+  }, [active, mode, cleanupAll, stopQueuedOutput]);
 
   useEffect(() => {
-    if (!active) return;
-    if (autoListenSignal !== lastAutoSignalRef.current) {
-      lastAutoSignalRef.current = autoListenSignal;
-      const timer = setTimeout(() => {
-        startListening();
-      }, 320);
-      return () => clearTimeout(timer);
+    if (!active || phase !== 'live') return;
+    const timer = window.setInterval(() => {
+      setCallSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [active, phase]);
+
+  const sendEphemeralAudio = useCallback(
+    async (blob: Blob) => {
+      if (!blob.size || closedRef.current) return;
+      setFallbackBusy(true);
+      setVoiceError('');
+      try {
+        const audioBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('आवाज पढ्न सकिएन।'));
+          reader.readAsDataURL(blob);
+        });
+        const childToken = sessionStorage.getItem('gchautari.childSession') || '';
+        const response = await fetch('/api/g/voice', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'content-type': 'application/json',
+            ...(childToken ? { 'x-child-session': childToken } : {}),
+          },
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: blob.type || 'audio/webm',
+            mode,
+            ephemeral: true,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'आवाज पठाउन सकिएन।');
+        if (speakerMutedRef.current || closedRef.current) return;
+
+        if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
+          const mime = typeof data.replyAudioMimeType === 'string' ? data.replyAudioMimeType : 'audio/wav';
+          const audio = new Audio(`data:${mime};base64,${data.replyAudioBase64}`);
+          fallbackAudioRef.current = audio;
+          setGSpeaking(true);
+          audio.onended = () => {
+            if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
+            setGSpeaking(false);
+          };
+          audio.onerror = () => {
+            if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
+            setGSpeaking(false);
+          };
+          await audio.play();
+        } else if (typeof data.reply === 'string' && data.reply.trim()) {
+          setGSpeaking(true);
+          speakGText(data.reply, () => setGSpeaking(false));
+        }
+      } catch (err) {
+        setVoiceError(err instanceof Error ? err.message : 'आवाजमा कुरा गर्न सकिएन।');
+      } finally {
+        setFallbackBusy(false);
+      }
+    },
+    [mode]
+  );
+
+  const toggleFallbackRecord = useCallback(async () => {
+    if (gSpeaking) {
+      stopQueuedOutput();
+      stopGSpeech();
+      return;
     }
-  }, [active, autoListenSignal, startListening]);
+    if (fallbackBusy) return;
+    if (fallbackRecording && fallbackRecorderRef.current) {
+      fallbackRecorderRef.current.stop();
+      return;
+    }
+    setVoiceError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) =>
+        MediaRecorder.isTypeSupported(t)
+      );
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      fallbackChunksRef.current = [];
+      fallbackRecorderRef.current = recorder;
+      recorder.ondataavailable = (e) => {
+        if (e.data.size) fallbackChunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(fallbackChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        stream.getTracks().forEach((t) => t.stop());
+        fallbackRecorderRef.current = null;
+        setFallbackRecording(false);
+        if (blob.size > 0) void sendEphemeralAudio(blob);
+      };
+      recorder.start();
+      setFallbackRecording(true);
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
+    }
+  }, [gSpeaking, fallbackBusy, fallbackRecording, sendEphemeralAudio, stopQueuedOutput]);
 
   if (!active) return null;
 
-  const handleMicPress = () => {
-    if (isSpeaking) {
-      onStopSpeaking();
-      return;
-    }
-    if (busy) return;
-    if (recordingBlob && recorderRef.current) {
-      recorderRef.current.stop();
-      return;
-    }
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      return;
-    }
-    startListening();
-  };
+  const statusLabel =
+    phase === 'connecting'
+      ? 'G सँग Live आवाज जोडिँदैछ…'
+      : phase === 'live'
+        ? gSpeaking
+          ? 'G बोल्दैछ…'
+          : micMuted
+            ? 'माइक म्युट छ'
+            : 'गफ हुँदैछ · सिधै बोल्नुहोस्'
+        : gSpeaking
+          ? 'G बोल्दैछ…'
+          : fallbackBusy
+            ? 'G सुन्दै र सोच्दैछ…'
+            : fallbackRecording
+              ? 'बोल्नुहोस्… पठाउन थिच्नुहोस्'
+              : 'बोल्न माइक थिच्नुहोस्';
 
-  const statusText = isSpeaking
-    ? 'G बोल्दैछ…'
-    : busy
-      ? 'G सोच्दैछ…'
-      : recordingBlob
-        ? 'रेकर्ड हुँदैछ… पठाउन थिच्नुहोस्'
-        : listening
-          ? 'सुन्दैछु… बोल्नुहोस्'
-          : 'बोल्न माइक थिच्नुहोस्';
+  const orbScale = gSpeaking
+    ? 'scale-110 ring-4 ring-violet-400/50 shadow-[0_0_24px_rgba(167,139,250,0.65)]'
+    : micActiveLevel > 0.08 && !micMuted
+      ? 'scale-105 ring-4 ring-emerald-400/45 shadow-[0_0_20px_rgba(52,211,153,0.5)]'
+      : 'ring-2 ring-white/15';
 
   return (
-    <div className="mb-2 rounded-2xl border border-violet-300/30 bg-gradient-to-r from-[#231D42] via-[#1B253B] to-[#162C3D] p-3 shadow-lg space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleMicPress}
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition-all cursor-pointer disabled:opacity-50 ${
-              listening || recordingBlob
-                ? 'bg-rose-600 shadow-[0_0_16px_rgba(225,29,72,0.65)] animate-pulse'
-                : isSpeaking
-                  ? 'bg-amber-600 shadow-[0_0_14px_rgba(217,119,6,0.55)]'
-                  : 'bg-gradient-to-br from-violet-600 to-blue-600 hover:brightness-110'
-            }`}
-            aria-label={listening || recordingBlob ? 'आवाज रोक्नुहोस्' : isSpeaking ? 'बोल्न रोक्नुहोस्' : 'बोल्नुहोस्'}
+    <div className="mb-2 rounded-2xl border border-violet-300/30 bg-gradient-to-r from-[#1E1A3B] via-[#18243A] to-[#132C3B] p-3.5 shadow-xl space-y-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-cyan-500 text-base font-black text-white transition-all duration-150 ${orbScale}`}
           >
-            {listening || recordingBlob || isSpeaking ? (
-              <Square className="h-4 w-4 fill-current" />
-            ) : (
-              <Mic className="h-4 w-4" />
+            G
+            {phase === 'live' && (
+              <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[#18243A] bg-emerald-400" />
             )}
-          </button>
+          </div>
+
           <div className="min-w-0">
-            <div className="text-xs font-bold text-white truncate">{statusText}</div>
-            <div className="text-[11px] text-violet-200/80 truncate">
-              {liveTranscript || (voiceLang === 'ne-NP' ? 'नेपाली आवाज' : 'English Voice')}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-white truncate">{statusLabel}</span>
+              {phase === 'live' && (
+                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                  LIVE {formatCallDuration(callSeconds)}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px] text-cyan-100/70 truncate">
+              {phase === 'live'
+                ? 'दुई जना साथी गफ गरेजस्तै सिधै बोल्नुहोस् — लेखिरहनु पर्दैन'
+                : 'प्रत्यक्ष नेपाली आवाज संवाद'}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {phase === 'fallback' ? (
+            <button
+              type="button"
+              disabled={fallbackBusy}
+              onClick={() => void toggleFallbackRecord()}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl text-white transition-colors disabled:opacity-50 ${
+                fallbackRecording
+                  ? 'bg-rose-600 animate-pulse'
+                  : gSpeaking
+                    ? 'bg-amber-600'
+                    : 'bg-violet-600 hover:bg-violet-500'
+              }`}
+              aria-label={fallbackRecording ? 'पठाउन थिच्नुहोस्' : 'बोल्नुहोस्'}
+              title={fallbackRecording ? 'पठाउनुहोस्' : 'बोल्नुहोस्'}
+            >
+              {fallbackRecording || gSpeaking ? (
+                <Square className="h-4 w-4 fill-current" />
+              ) : (
+                <Mic className="h-4 w-4" />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setMicMuted((m) => !m)}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                micMuted
+                  ? 'border-rose-400/40 bg-rose-500/20 text-rose-200'
+                  : 'border-emerald-300/30 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+              }`}
+              aria-label={micMuted ? 'माइक खोल्नुहोस्' : 'माइक म्युट गर्नुहोस्'}
+              title={micMuted ? 'माइक अन गर्नुहोस्' : 'माइक म्युट'}
+            >
+              {micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={listening || busy}
-            onClick={() => onChangeVoiceLang(voiceLang === 'ne-NP' ? 'en-US' : 'ne-NP')}
-            className="rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-[10px] font-bold text-cyan-100 hover:bg-white/10 disabled:opacity-40"
-            title="आवाजको भाषा बदल्नुहोस्"
-          >
-            {voiceLang === 'ne-NP' ? 'नेपाली' : 'EN'}
-          </button>
-          <button
-            type="button"
-            onClick={onToggleSpeaker}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
-              speakerOn
-                ? 'border-emerald-300/30 bg-emerald-500/20 text-emerald-200'
-                : 'border-white/10 bg-white/5 text-slate-400'
+            onClick={() => setSpeakerMuted((s) => !s)}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+              speakerMuted
+                ? 'border-white/10 bg-white/5 text-slate-400'
+                : 'border-cyan-300/30 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30'
             }`}
-            aria-label={speakerOn ? 'स्पिकर बन्द गर्नुहोस्' : 'स्पिकर खोल्नुहोस्'}
-            title={speakerOn ? 'स्पिकर चालु' : 'स्पिकर बन्द'}
+            aria-label={speakerMuted ? 'स्पिकर खोल्नुहोस्' : 'स्पिकर बन्द गर्नुहोस्'}
+            title={speakerMuted ? 'स्पिकर बन्द' : 'स्पिकर चालु'}
           >
-            {speakerOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            {speakerMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
+
           <button
             type="button"
             onClick={() => {
-              stopAllCapture();
-              onStopSpeaking();
+              cleanupAll();
               onClose();
             }}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-300/30 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-            aria-label="Voice Chat बन्द गर्नुहोस्"
-            title="Voice Chat बन्द गर्नुहोस्"
+            className="flex h-9 items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-600 px-2.5 text-xs font-bold text-white hover:bg-rose-500"
+            aria-label="आवाज कल काट्नुहोस्"
+            title="आवाज कल काट्नुहोस्"
           >
-            <PhoneOff className="h-4 w-4" />
+            <PhoneOff className="h-3.5 w-3.5" />
+            <span>काट्नुहोस्</span>
           </button>
         </div>
       </div>

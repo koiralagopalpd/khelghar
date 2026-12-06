@@ -7,7 +7,39 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel } from '@google/genai';
+
+let cachedTtsAi: GoogleGenAI | null = null;
+let cachedLiveAi: GoogleGenAI | null = null;
+let cachedKey = '';
+
+function getTtsAi(): GoogleGenAI | null {
+  const key = process.env.GEMINI_API_KEY || '';
+  if (!key) return null;
+  if (!cachedTtsAi || cachedKey !== key) {
+    cachedKey = key;
+    cachedTtsAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedTtsAi;
+}
+
+function getLiveAi(): GoogleGenAI | null {
+  const key = process.env.GEMINI_API_KEY || '';
+  if (!key) return null;
+  if (!cachedLiveAi || cachedKey !== key) {
+    cachedKey = key;
+    cachedLiveAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedLiveAi;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -752,6 +784,52 @@ async function startServer() {
     }
   });
 
+  app.post('/api/g/tts', async (req, res) => {
+    const ttsAi = getTtsAi();
+    if (!ttsAi) {
+      return res.status(503).json({ error: 'G Voice TTS स्थानीय Preview मा GEMINI_API_KEY सेट नभएकोले उपलब्ध छैन।' });
+    }
+    const rawText = String(req.body?.text || '')
+      .replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi, '')
+      .replace(/[*_`#~]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+    if (!rawText) return res.status(400).json({ error: 'पढ्ने पाठ खाली छ।' });
+    try {
+      const ttsResponse = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: rawText,
+                speechMetadata: {
+                  style: 'Warm, natural everyday Nepali friend speaking clearly and gently with authentic Nepali pronunciation',
+                },
+              } as any,
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+            },
+          },
+        },
+      });
+      const audioBase64 = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!audioBase64) return res.status(502).json({ error: 'आवाज तयार पार्न सकिएन।' });
+      return res.json({ audioBase64, mimeType: 'audio/wav' });
+    } catch (error) {
+      const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 160);
+      return res.status(503).json({ error: `TTS सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
+    }
+  });
+
   app.post('/api/g/voice', async (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     const apiKey = process.env.GEMINI_API_KEY;
@@ -761,20 +839,22 @@ async function startServer() {
     const audioBase64 = String(req.body?.audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
     const mimeType = String(req.body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
     const mode = (req.query.mode || req.body?.mode) === 'adult' ? 'adult' : 'child';
+    const ephemeral = req.body?.ephemeral === true || req.query.ephemeral === '1';
     const isChild = mode === 'child';
     const actorKey = isChild ? `gchild:${user.uid}` : user.uid;
     if (!audioBase64) return res.status(400).json({ error: 'आवाज रेकर्ड भएन।' });
     if (audioBase64.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'आवाज सन्देश धेरै लामो भयो।' });
 
     const savedNotes = gAiMemories.get(actorKey) || [];
-    const history = (gAiMessages.get(actorKey) || []).slice(-20);
+    const history = (gAiMessages.get(actorKey) || []).slice(-12);
     const systemInstruction = [
-      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली AI साथी।',
+      'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली साथी। तिमी अहिले प्रत्यक्ष भ्वाइस कलमा दुई जना साथी गफ गरेजस्तै कुरा गरिरहेका छौ।',
       isChild
-        ? 'यो बच्चा मोड हो। सरल, मायालु, सुरक्षित र खेलकुदमैत्री शैलीमा बोलेजस्तै छोटो-मीठो उत्तर देऊ।'
-        : 'यो वयस्क मोड हो। स्पष्ट, आत्मीय र स्वाभाविक शैलीमा बोलेजस्तै छोटो-मीठो उत्तर देऊ।',
+        ? 'यो बच्चा मोड हो। सरल, मायालु र रमाइलो बोलीचालीको नेपालीमा बोल।'
+        : 'यो वयस्क मोड हो। आत्मीय र स्वाभाविक बोलीचालीको नेपालीमा बोल।',
+      'एकदमै छोटो र मीठो उत्तर देऊ: १ देखि २ सानो बोलिने वाक्य मात्र। बुलेट, मार्कडाउन वा किताबी भाषण नदेऊ।',
       savedNotes.length ? `सम्झिएका तथ्यहरू:\n- ${savedNotes.join('\n- ')}` : '',
-      'पहिले प्रयोगकर्ताले बोलेको अडियोको ठ्याक्कै सार [[TRANSCRIPT: प्रयोगकर्ताले भनेको वाक्य]] मा लेख, र त्यसपछि G को उत्तर देऊ। आवश्यक भए अन्त्यमा [[GAME: game_id]] वा [[MEMORY: संक्षिप्त तथ्य]] राख।',
+      'पहिले प्रयोगकर्ताले बोलेको अडियोको सार [[TRANSCRIPT: प्रयोगकर्ताले भनेको वाक्य]] मा लेख, अनि गफ गरेजस्तै छोटो-मीठो नेपाली उत्तर देऊ। आवश्यक भए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।',
     ]
       .filter(Boolean)
       .join('\n');
@@ -793,7 +873,7 @@ async function startServer() {
           role: 'user',
           parts: [
             { inlineData: { data: audioBase64, mimeType } },
-            { text: 'यो आवाज सुनेर [[TRANSCRIPT: ...]] सहित उत्तर देऊ।' },
+            { text: 'यो आवाज सुनेर [[TRANSCRIPT: ...]] सहित १-२ छोटो वाक्यमा स्वाभाविक नेपालीमा गफ गर।' },
           ],
         },
       ];
@@ -824,17 +904,57 @@ async function startServer() {
         memoryAdded = true;
       }
 
-      const now = Date.now();
-      const prev = gAiMessages.get(actorKey) || [];
-      gAiMessages.set(
-        actorKey,
-        [
-          ...prev,
-          { id: crypto.randomUUID(), role: 'user', senderUid: user.uid, senderName: 'तपाईं', text: transcript, inviteGameType: '', createdAt: now },
-          { id: crypto.randomUUID(), role: 'assistant', senderUid: 'khelghar-ai', senderName: 'G', text: cleanAnswer, inviteGameType: '', ...(suggestedGame ? { suggestedGameType: suggestedGame } : {}), createdAt: now + 1 },
-        ].slice(-80)
-      );
-      return res.json({ transcript, reply: cleanAnswer, suggestedGame: suggestedGame || undefined, memoryAdded });
+      if (!ephemeral) {
+        const now = Date.now();
+        const prev = gAiMessages.get(actorKey) || [];
+        gAiMessages.set(
+          actorKey,
+          [
+            ...prev,
+            { id: crypto.randomUUID(), role: 'user', senderUid: user.uid, senderName: 'तपाईं', text: transcript, inviteGameType: '', createdAt: now },
+            { id: crypto.randomUUID(), role: 'assistant', senderUid: 'khelghar-ai', senderName: 'G', text: cleanAnswer, inviteGameType: '', ...(suggestedGame ? { suggestedGameType: suggestedGame } : {}), createdAt: now + 1 },
+          ].slice(-80)
+        );
+      }
+
+      let replyAudioBase64 = '';
+      const ttsAi = getTtsAi();
+      if (ttsAi && cleanAnswer) {
+        try {
+          const ttsResponse = await ttsAi.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanAnswer.replace(/[*_`#~]/g, ' ').trim(),
+                    speechMetadata: {
+                      style: 'Warm, friendly Nepali companion chatting casually in natural Nepali',
+                    },
+                  } as any,
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+              },
+            },
+          });
+          replyAudioBase64 = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || '';
+        } catch {}
+      }
+
+      return res.json({
+        transcript,
+        reply: cleanAnswer,
+        replyAudioBase64: replyAudioBase64 || undefined,
+        replyAudioMimeType: replyAudioBase64 ? 'audio/wav' : undefined,
+        suggestedGame: suggestedGame || undefined,
+        memoryAdded,
+      });
     } catch (error) {
       const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 180);
       return res.status(503).json({ error: `G Voice सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
@@ -1596,6 +1716,133 @@ async function startServer() {
         });
         ws.on('close', () => {
           set?.delete(ws);
+        });
+        return;
+      }
+      if (pathname === '/ws/g/live') {
+        const liveAi = getLiveAi();
+        if (!liveAi) {
+          try {
+            ws.send(JSON.stringify({ type: 'fallback', error: 'GEMINI_API_KEY सेट गरिएको छैन।' }));
+          } catch {}
+          ws.close();
+          return;
+        }
+        const mode = url.searchParams.get('mode') === 'adult' ? 'adult' : 'child';
+        const isChild = mode === 'child';
+        const actorKey = isChild ? `gchild:${user.uid}` : user.uid;
+        const profile = gAiProfiles.get(user.uid);
+        const savedNotes = gAiMemories.get(actorKey) || [];
+        const recentHistory = (gAiMessages.get(actorKey) || []).slice(-6);
+        const recentSnippet = recentHistory
+          .map((m: any) => `${m.senderUid === 'khelghar-ai' ? 'G' : 'प्रयोगकर्ता'}: ${String(m.text || '').slice(0, 100)}`)
+          .join('\n');
+
+        const systemInstruction = [
+          'तिमी G हौ — G CHAUTARI भित्रको आत्मीय नेपाली AI साथी। तिमी अहिले प्रत्यक्ष आवाज (Live Voice) कलमा दुई जना मिल्ने साथी सँगै बसेर गफ गरेजस्तै कुरा गरिरहेका छौ।',
+          'भाषा र उच्चारण: एकदमै प्राकृतिक, मीठो र बोलीचालीको नेपाली बोल (किताबी, अनुवादित वा रोबोटिक नेपाली नबोल)। सामान्य बोलिने शब्दहरू र स्वाभाविक लवज प्रयोग गर — जस्तै "अँ भन न!", "ए हो र!", "ल गज्जब नि!", "अनि के छ त?"।',
+          'जवाफको लम्बाइ: सधैँ एकदमै छोटो र मीठो बोल — एक पटकमा १ देखि २ सानो वाक्य मात्र! कहिल्यै लामो भाषण नदेऊ, न त सूची वा प्रश्नहरूको ओइरो लगाऊ। सामान्य गफगाफझैँ पालैपालो कुरा गर।',
+          isChild
+            ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार सरल, मायालु, रमाइलो र सुरक्षित तरिकाले कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
+            : `यो वयस्क मोड हो। मिल्ने साथीको रूपमा सहज, व्यावहारिक र आत्मीय कुरा गर।${profile?.preferredName ? ` प्रयोगकर्ताको नाम: ${profile.preferredName}।` : ''}`,
+          savedNotes.length ? `पहिलेका कुराकानीबाट सम्झिएका मुख्य कुरा:\n- ${savedNotes.slice(-8).join('\n- ')}` : '',
+          recentSnippet ? `अघिल्लो छोटो सन्दर्भ:\n${recentSnippet}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        let liveSession: any = null;
+        let closed = false;
+
+        liveAi.live
+          .connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+                },
+              },
+              systemInstruction,
+            },
+            callbacks: {
+              onmessage: (message: any) => {
+                if (closed || ws.readyState !== WebSocket.OPEN) return;
+                const content = message?.serverContent;
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part?.inlineData?.data) {
+                    try {
+                      ws.send(JSON.stringify({ type: 'audio', data: part.inlineData.data }));
+                    } catch {}
+                  }
+                }
+                if (content?.interrupted) {
+                  try {
+                    ws.send(JSON.stringify({ type: 'interrupted' }));
+                  } catch {}
+                }
+                if (content?.turnComplete) {
+                  try {
+                    ws.send(JSON.stringify({ type: 'turnComplete' }));
+                  } catch {}
+                }
+              },
+              onerror: (err: any) => {
+                if (closed || ws.readyState !== WebSocket.OPEN) return;
+                const msg = String(err?.message || err || 'Live voice जडान टुट्यो।').slice(0, 160);
+                try {
+                  ws.send(JSON.stringify({ type: 'fallback', error: msg }));
+                } catch {}
+              },
+              onclose: () => {
+                if (!closed && ws.readyState === WebSocket.OPEN) {
+                  try {
+                    ws.close();
+                  } catch {}
+                }
+              },
+            },
+          })
+          .then((session) => {
+            if (closed || ws.readyState !== WebSocket.OPEN) {
+              try { session.close(); } catch {}
+              return;
+            }
+            liveSession = session;
+            try {
+              ws.send(JSON.stringify({ type: 'ready' }));
+            } catch {}
+          })
+          .catch((err) => {
+            if (closed || ws.readyState !== WebSocket.OPEN) return;
+            const msg = String(err instanceof Error ? err.message : err || 'Live voice सुरु गर्न सकिएन।').slice(0, 160);
+            try {
+              ws.send(JSON.stringify({ type: 'fallback', error: msg }));
+            } catch {}
+            try {
+              ws.close();
+            } catch {}
+          });
+
+        ws.on('message', (rawData) => {
+          if (!liveSession) return;
+          try {
+            const msg = JSON.parse(rawData.toString());
+            if (msg?.type === 'audio' && typeof msg.data === 'string' && msg.data) {
+              liveSession.sendRealtimeInput({
+                audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+              });
+            }
+          } catch {}
+        });
+
+        ws.on('close', () => {
+          closed = true;
+          try {
+            liveSession?.close?.();
+          } catch {}
+          liveSession = null;
         });
         return;
       }
