@@ -338,8 +338,12 @@ export default {
       await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
       let answer="";
       try{
-        const result=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:420,temperature:0.65});
-        answer=String(result?.response||result?.result?.response||"").trim();
+        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:420,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
+        // Gemma 4 returns OpenAI-compatible choices[].message.content;
+        // older Workers AI models return response. Accept both formats.
+        const choiceContent=Array.isArray(result?.choices)?result.choices.map((choice:any)=>choice?.message?.content??choice?.delta?.content??"").join(""):"";
+        const content=choiceContent||result?.response||result?.result?.response||result?.output_text||"";
+        answer=typeof content==="string"?content.trim():Array.isArray(content)?content.map((part:any)=>typeof part==="string"?part:part?.text||"").join("").trim():"";
       }catch(error){
         const detail=String(error instanceof Error?error.message:error).replace(/[\\r\\n]+/g," ").slice(0,180);
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
