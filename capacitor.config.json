@@ -1,0 +1,8 @@
+{
+  "appId": "com.gchautari.app",
+  "appName": "G CHAUTARI",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}
