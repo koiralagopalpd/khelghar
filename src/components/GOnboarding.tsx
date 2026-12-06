@@ -49,6 +49,11 @@ const GChildOnboarding:React.FC<{onComplete?:(complete:boolean)=>void;onChildMod
  const [done,setDone]=useState(false);
  const [showExit,setShowExit]=useState(false);
  const [parentMode,setParentMode]=useState(false);
+ useEffect(()=>{
+   const onChildBack=()=>setShowExit(value=>!value);
+   window.addEventListener('gchautari-child-back',onChildBack);
+   return()=>window.removeEventListener('gchautari-child-back',onChildBack);
+ },[]);
  const patch=(value:Partial<ChildGProfile>)=>setProfile(p=>p?({...p,...value}):p);
  const applySession=(result:any)=>{
    const nextChild=result.child as FamilyChild;
