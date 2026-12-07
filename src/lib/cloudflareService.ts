@@ -146,13 +146,13 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
  if(!force&&Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
-  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store'});
+  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store',headers:accessToken?{Authorization:'Bearer '+accessToken}:{}});
   if(!res.ok)throw new Error('Private Chat queue sync failed');
   const data=await res.json() as {items:any[]};
   const updatedChats=new Set<string>();
   for(const item of data.items||[]){
    if(item.recipientUid!==uid)continue;
-   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store'});
+   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store',headers:accessToken?{Authorization:'Bearer '+accessToken}:{}});
    if(!content.ok)continue;
    const blob=await content.blob();
    const ct=String(item.contentType||'').toLowerCase();
@@ -171,14 +171,14 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
 export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{let lastSignature:string|null=null,live=true,busy=false,timer:ReturnType<typeof setInterval>|null=null;const run=async()=>{if(!live||busy)return;busy=true;try{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');const items=r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));const signature=JSON.stringify(items);if(signature!==lastSignature){lastSignature=signature;cb(items);}}catch{}finally{busy=false;}};const schedule=()=>{if(timer)clearInterval(timer);timer=setInterval(()=>{void run();},document.visibilityState==='visible'?10000:60000);};const onVisible=()=>{schedule();if(document.visibilityState==='visible')void run();};void run();schedule();document.addEventListener('visibilitychange',onVisible);return()=>{live=false;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);};}
 async function uploadPrivateChatPayload(p:{id:string;chatId:string;recipientUid:string;payloadKind:'text'|'file'|'voice';text:string;fileName?:string;contentType:string;blob?:Blob}){
  if(p.payloadKind==='text'){
-  const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'content-type':'text/plain; charset=utf-8'},body:p.text});
+  const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'content-type':'text/plain; charset=utf-8'},body:p.text});
   const result=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
   return;
  }
  if(!p.blob||!p.blob.size)throw new Error('फाइल उपलब्ध छैन।');
  const fileName=p.fileName||'attachment';
- const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
+ const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
  const result=await response.json().catch(()=>({}));
  if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
 }
