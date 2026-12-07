@@ -89,8 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${GOOGLE_SERVICES_B64:-}" ]; then
-            echo "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
-            echo "Decoded android/app/google-services.json"
+            printf '%s' "$GOOGLE_SERVICES_B64" | tr -d '\r\n ' | base64 -d > android/app/google-services.json
+            node -e "JSON.parse(require('fs').readFileSync('android/app/google-services.json', 'utf8')); console.log('Validated android/app/google-services.json')"
           else
             echo "ANDROID_GOOGLE_SERVICES_JSON_B64 not set; building without google-services.json"
           fi
@@ -139,7 +139,7 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_PATH="/tmp/gchautari-release.jks"
-          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
           ./gradlew assembleRelease \
             -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \

@@ -82,6 +82,7 @@ export async function buildAuthenticatedWsUrl(pathWithQuery: string): Promise<st
 export async function cloudflareRequest<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
   if (isNative()) await loadNativeToken();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (isNative()) headers['X-Client-Platform'] = 'capacitor-android';
   if (nativeToken) headers.Authorization = 'Bearer ' + nativeToken;
   const r = await fetch(apiUrl('/api' + path), {
     method,
@@ -114,12 +115,20 @@ export function onCloudflareAuthStateChanged(fn: (user: CloudflareUser | null) =
   };
 }
 
+async function persistNativeAuthToken(data: any) {
+  if (isNative() && typeof data?.token === 'string' && data.token) {
+    nativeToken = data.token;
+    await Preferences.set({ key: 'gchautari.native.session', value: data.token }).catch(() => {});
+  }
+}
+
 export async function signInWithEmail(email: string, password: string) {
   if (isNative()) {
     nativeToken = null;
     await Preferences.remove({ key: 'gchautari.native.session' });
   }
-  await cloudflareRequest('/auth/login', 'POST', { email, password });
+  const res = await cloudflareRequest<{ token?: string }>('/auth/login', 'POST', { email, password });
+  await persistNativeAuthToken(res);
   await refresh();
 }
 
@@ -134,13 +143,14 @@ export async function createAccountWithEmail(
     nativeToken = null;
     await Preferences.remove({ key: 'gchautari.native.session' });
   }
-  await cloudflareRequest('/auth/register', 'POST', {
+  const res = await cloudflareRequest<{ token?: string }>('/auth/register', 'POST', {
     email,
     password,
     dateOfBirth,
     acceptTerms,
     acceptPrivacy,
   });
+  await persistNativeAuthToken(res);
   await refresh();
 }
 
@@ -174,7 +184,8 @@ export async function requestPasswordReset(email: string): Promise<{ message?: s
 }
 
 export async function confirmPasswordReset(email: string, code: string, newPassword: string): Promise<void> {
-  await cloudflareRequest('/auth/reset-password', 'POST', { email, code, newPassword });
+  const res = await cloudflareRequest<{ token?: string }>('/auth/reset-password', 'POST', { email, code, newPassword });
+  await persistNativeAuthToken(res);
   await refresh();
 }
 

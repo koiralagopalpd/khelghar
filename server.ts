@@ -575,7 +575,8 @@ async function startServer() {
     usersByEmail.set(email, uid);
     const token = createSession(uid);
     res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
-    return res.json({ user: toAuthUser(newUser) });
+    const isNativeReq = req.headers['x-client-platform'] === 'capacitor-android';
+    return res.json({ user: toAuthUser(newUser), ...(isNativeReq ? { token } : {}) });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -592,7 +593,8 @@ async function startServer() {
     }
     const token = createSession(u.uid);
     res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
-    return res.json({ user: toAuthUser(u) });
+    const isNativeReq = req.headers['x-client-platform'] === 'capacitor-android';
+    return res.json({ user: toAuthUser(u), ...(isNativeReq ? { token } : {}) });
   });
 
   app.get('/api/auth/session', (req, res) => {
@@ -692,7 +694,8 @@ async function startServer() {
     }
     const token = createSession(u.uid);
     res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
-    return res.json({ ok: true });
+    const isNativeReq = req.headers['x-client-platform'] === 'capacitor-android';
+    return res.json({ ok: true, ...(isNativeReq ? { token } : {}) });
   });
 
   app.post('/api/auth/logout', (req, res) => {

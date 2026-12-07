@@ -81,6 +81,20 @@ for (const item of deepLinkHosts) {
 }
 
 xml = xml.replace(activityMatch[0], activityBlock);
+
+if (!xml.includes('com.google.firebase.messaging.default_notification_icon')) {
+  xml = xml.replace(
+    '</application>',
+    '        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_chautari" />\n    </application>'
+  );
+}
+if (!xml.includes('com.google.firebase.messaging.default_notification_channel_id')) {
+  xml = xml.replace(
+    '</application>',
+    '        <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="messages_channel" />\n    </application>'
+  );
+}
+
 fs.writeFileSync(manifestPath, xml);
 
 const verifiedXml = fs.readFileSync(manifestPath, 'utf8');
@@ -93,6 +107,7 @@ for (const token of [
   'android:host="auth"',
   'android:host="call"',
   'android:host="chat"',
+  'default_notification_channel_id',
 ]) {
   if (!verifiedXml.includes(token)) {
     throw new Error(`AndroidManifest.xml verification failed for ${token}`);
@@ -163,6 +178,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -290,6 +306,31 @@ public class MainActivity extends BridgeActivity {
 
     private class GChautariAndroidBridge {
         @JavascriptInterface
+        public boolean isFirebaseConfigured() {
+            try {
+                int resId = getResources().getIdentifier("google_app_id", "string", getPackageName());
+                if (resId == 0) return false;
+                String val = getString(resId);
+                return val != null && !val.trim().isEmpty();
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.fromParts("package", getPackageName(), null));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void setCallAudioMode(final boolean active, final boolean speakerOn) {
             runOnUiThread(() -> {
                 try {
@@ -342,16 +383,19 @@ public class MainActivity extends BridgeActivity {
                     if (callId != null && !callId.isEmpty()) {
                         launchIntent.putExtra("callId", callId);
                     }
+                    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
                     PendingIntent pendingIntent = PendingIntent.getActivity(
                         MainActivity.this,
                         DEFAULT_CALL_NOTIFICATION_ID,
                         launchIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                        piFlags
                     );
+                    int statIcon = getResources().getIdentifier("ic_stat_chautari", "drawable", getPackageName());
+                    if (statIcon == 0) statIcon = getApplicationInfo().icon;
                     String safeName = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "साथी";
                     String callKind = "video".equalsIgnoreCase(mode) ? "भिडियो कल आउँदैछ..." : "अडियो कल आउँदैछ...";
                     NotificationCompat.Builder builder = new NotificationCompat.Builder(MainActivity.this, CALLS_CHANNEL_ID)
-                        .setSmallIcon(getApplicationInfo().icon)
+                        .setSmallIcon(statIcon)
                         .setContentTitle(safeName)
                         .setContentText(callKind)
                         .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -392,13 +436,28 @@ public class MainActivity extends BridgeActivity {
 
 fs.writeFileSync(mainActivityPath, patchedMainActivity);
 
-// Configure adaptive G CHAUTARI launcher icon vectors so the APK does not show the default Capacitor icon
+// Configure adaptive G CHAUTARI launcher icon vectors + monochrome notification icon
 const resDir = path.join(androidRoot, 'app/src/main/res');
 if (fs.existsSync(resDir)) {
   const drawableDir = path.join(resDir, 'drawable');
   const mipmapV26Dir = path.join(resDir, 'mipmap-anydpi-v26');
   fs.mkdirSync(drawableDir, { recursive: true });
   fs.mkdirSync(mipmapV26Dir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(drawableDir, 'ic_stat_chautari.xml'),
+    `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,17.5c-3.04,0 -5.5,-2.46 -5.5,-5.5S8.96,6.5 12,6.5c1.48,0 2.75,0.58 3.69,1.52l-1.5,1.44C13.6,8.88 12.86,8.5 12,8.5c-1.93,0 -3.5,1.57 -3.5,3.5s1.57,3.5 3.5,3.5c1.56,0 2.75,-0.92 3.12,-2.25H12v-1.95h5.34c0.07,0.34 0.11,0.7 0.11,1.1C17.45,15.54 15.17,17.5 12,17.5z" />
+</vector>
+`
+  );
 
   fs.writeFileSync(
     path.join(drawableDir, 'ic_launcher_background.xml'),
