@@ -1731,7 +1731,7 @@ function GameShell() {
 
   return (
     <div
-      className="h-[100dvh] w-full overflow-hidden bg-[#100E13] text-[#F5EFE6] flex flex-col"
+      className="gchautari-app-shell h-[100dvh] w-full overflow-hidden bg-[#100E13] text-[#F5EFE6] flex flex-col"
     >
       {activeGame && (
         <>
