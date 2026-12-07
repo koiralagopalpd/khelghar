@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Music2, Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-react';
+import { buildAuthenticatedWsUrl } from '../lib/cloudflareAuth';
 
 declare global { interface Window { SC?: any; } }
 
@@ -121,22 +122,24 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
 
     const connect = () => {
       if (!alive) return;
-      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(protocol + '//' + location.host + '/ws/chat/' + encodeURIComponent(chatId));
-      socketRef.current = socket;
-      socket.onopen = () => setConnection('जोडियो');
-      socket.onmessage = (message) => {
-        try {
-          const packet = JSON.parse(String(message.data));
-          if (packet.type === 'connected' && packet.musicState) applyRemote(packet.musicState);
-          if (packet.type === 'music:control') applyRemote(packet);
-        } catch {}
-      };
-      socket.onclose = () => {
-        setConnection('पुनः जोडिँदै…');
-        if (alive) retry = setTimeout(connect, 3000);
-      };
-      socket.onerror = () => socket.close();
+      void buildAuthenticatedWsUrl('/ws/chat/' + encodeURIComponent(chatId)).then((wsUrl) => {
+        if (!alive) return;
+        const socket = new WebSocket(wsUrl);
+        socketRef.current = socket;
+        socket.onopen = () => setConnection('जोडियो');
+        socket.onmessage = (message) => {
+          try {
+            const packet = JSON.parse(String(message.data));
+            if (packet.type === 'connected' && packet.musicState) applyRemote(packet.musicState);
+            if (packet.type === 'music:control') applyRemote(packet);
+          } catch {}
+        };
+        socket.onclose = () => {
+          setConnection('पुनः जोडिँदै…');
+          if (alive) retry = setTimeout(connect, 3000);
+        };
+        socket.onerror = () => socket.close();
+      });
     };
     connect();
 

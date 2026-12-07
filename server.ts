@@ -126,6 +126,7 @@ const users = new Map<string, StoredUser>();
 const usersByEmail = new Map<string, string>();
 const usersByUsername = new Map<string, string>();
 const sessions = new Map<string, { uid: string; expiresAt: number }>();
+const wsTickets = new Map<string, { uid: string; expiresAt: number }>();
 const friendRequests = new Map<string, StoredFriendRequest>();
 const chats = new Map<string, StoredChat>();
 const chatMessages = new Map<string, StoredChatMessage[]>();
@@ -551,6 +552,17 @@ async function startServer() {
     if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
     (req as any).khelUser = user;
     next();
+  });
+
+  app.post('/api/auth/ws-ticket', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const now = Date.now();
+    for (const [k, v] of wsTickets) {
+      if (v.expiresAt <= now) wsTickets.delete(k);
+    }
+    const ticket = crypto.randomBytes(32).toString('base64url');
+    wsTickets.set(sha256(ticket), { uid: user.uid, expiresAt: now + 60_000 });
+    res.json({ ticket, expiresIn: 60 });
   });
 
   app.get('/api/profile', (req, res) => {
@@ -1137,8 +1149,14 @@ async function startServer() {
     const now = Date.now();
     let recipientOnline = true;
     if (type === 'offer') {
+      const targetSockets = callInboxSockets.get(toUid);
+      const lastCallPing = callPresence.get(toUid) || 0;
       const targetUser = users.get(toUid);
-      recipientOnline = !!targetUser?.updatedAt && now - targetUser.updatedAt <= 150_000;
+      recipientOnline = Boolean(
+        (targetSockets && targetSockets.size > 0) ||
+        (lastCallPing && now - lastCallPing <= 300_000) ||
+        (targetUser?.updatedAt && now - targetUser.updatedAt <= 150_000)
+      );
     }
     const event = {
       type: 'call:signal',
@@ -1694,7 +1712,18 @@ async function startServer() {
       socket.destroy();
       return;
     }
-    const user = getUserFromRequest(req);
+    let user = getUserFromRequest(req);
+    if (!user) {
+      const ticket = url.searchParams.get('ticket') || '';
+      if (/^[A-Za-z0-9_-]{24,100}$/.test(ticket)) {
+        const key = sha256(ticket);
+        const rec = wsTickets.get(key);
+        wsTickets.delete(key);
+        if (rec && rec.expiresAt > Date.now()) {
+          user = users.get(rec.uid) ?? null;
+        }
+      }
+    }
     if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();

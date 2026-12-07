@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
-import { getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
+import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
 const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
@@ -10,7 +10,7 @@ const api=async<T=any>(path:string,method='GET',body?:unknown):Promise<T>=>{
  let childToken='';
  try{childToken=sessionStorage.getItem('gchautari.childSession')||'';}catch{}
  const accessToken=getCloudflareAccessToken();
- const res=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json',...(accessToken?{Authorization:'Bearer '+accessToken}:{}),...(childToken?{'x-child-session':childToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const res=await fetch(apiUrl('/api'+path),{method,credentials:'include',headers:{'content-type':'application/json',...(accessToken?{Authorization:'Bearer '+accessToken}:{}),...(childToken?{'x-child-session':childToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error(data.error||'Cloudflare सेवा उपलब्ध भएन।');
  return data as T;
@@ -113,23 +113,26 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
  };
  const connect=()=>{
   if(!live)return;
-  const protocol=location.protocol==='https:'?'wss:':'ws:';
-  socket=new WebSocket(protocol+'//'+location.host+'/ws/chat/'+encodeURIComponent(chatId));
-  socket.onopen=()=>{void sync().catch(()=>{});scheduleSync();};
-  socket.onmessage=(event)=>{
-   try{
-    const packet=JSON.parse(String(event.data));
-    if(packet.type==='chat:message'&&packet.message){
-     const incoming=packet.message as ChatMessage;
-     if(incoming.senderUid!==uid&&!incoming.inviteGameType)void syncR2(true).catch(()=>{});
-     else append([incoming]);
-    }else if(packet.type==='chat:delivery'&&packet.messageId){
-     void updatePrivateChatItemStatus(String(packet.messageId),{deliveryStatus:'delivered',deliveryError:''}).then(()=>{if(live)return syncLocal();}).catch(()=>{});
-    }
-   }catch{}
-  };
-  socket.onclose=()=>{if(live){scheduleSync();retry=setTimeout(connect,10000);}};
-  socket.onerror=()=>socket?.close();
+  void buildAuthenticatedWsUrl('/ws/chat/'+encodeURIComponent(chatId)).then((wsUrl)=>{
+   if(!live)return;
+   const ws=new WebSocket(wsUrl);
+   socket=ws;
+   ws.onopen=()=>{void sync().catch(()=>{});scheduleSync();};
+   ws.onmessage=(event)=>{
+    try{
+     const packet=JSON.parse(String(event.data));
+     if(packet.type==='chat:message'&&packet.message){
+      const incoming=packet.message as ChatMessage;
+      if(incoming.senderUid!==uid&&!incoming.inviteGameType)void syncR2(true).catch(()=>{});
+      else append([incoming]);
+     }else if(packet.type==='chat:delivery'&&packet.messageId){
+      void updatePrivateChatItemStatus(String(packet.messageId),{deliveryStatus:'delivered',deliveryError:''}).then(()=>{if(live)return syncLocal();}).catch(()=>{});
+     }
+    }catch{}
+   };
+   ws.onclose=()=>{if(live){scheduleSync();retry=setTimeout(connect,6000);}};
+   ws.onerror=()=>ws.close();
+  });
  };
  const onLocalEvent=(event:Event)=>{const detail=(event as CustomEvent<{chatId?:string}>).detail;if(detail?.chatId===chatId&&live)void syncLocal().catch(()=>{});};
  const onVisibility=()=>{scheduleSync();if(document.visibilityState==='visible')void sync().catch(()=>{});};
@@ -146,13 +149,13 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
  if(!force&&Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
-  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
+  const res=await fetch(apiUrl('/api/private-chat'),{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
   if(!res.ok)throw new Error('Private Chat queue sync failed');
   const data=await res.json() as {items:any[]};
   const updatedChats=new Set<string>();
   for(const item of data.items||[]){
    if(item.recipientUid!==uid)continue;
-   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
+   const content=await fetch(apiUrl('/api/private-chat/'+encodeURIComponent(item.id)+'/content'),{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
    if(!content.ok)continue;
    const blob=await content.blob();
    const ct=String(item.contentType||'').toLowerCase();
@@ -171,14 +174,14 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
 export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{let lastSignature:string|null=null,live=true,busy=false,timer:ReturnType<typeof setInterval>|null=null;const run=async()=>{if(!live||busy)return;busy=true;try{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');const items=r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));const signature=JSON.stringify(items);if(signature!==lastSignature){lastSignature=signature;cb(items);}}catch{}finally{busy=false;}};const schedule=()=>{if(timer)clearInterval(timer);timer=setInterval(()=>{void run();},document.visibilityState==='visible'?10000:60000);};const onVisible=()=>{schedule();if(document.visibilityState==='visible')void run();};void run();schedule();document.addEventListener('visibilitychange',onVisible);return()=>{live=false;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);};}
 async function uploadPrivateChatPayload(p:{id:string;chatId:string;recipientUid:string;payloadKind:'text'|'file'|'voice';text:string;fileName?:string;contentType:string;blob?:Blob}){
  if(p.payloadKind==='text'){
-  const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'content-type':'text/plain; charset=utf-8'},body:p.text});
+  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'content-type':'text/plain; charset=utf-8'},body:p.text});
   const result=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
   return;
  }
  if(!p.blob||!p.blob.size)throw new Error('फाइल उपलब्ध छैन।');
  const fileName=p.fileName||'attachment';
- const response=await fetch('/api/private-chat',{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
+ const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
  const result=await response.json().catch(()=>({}));
  if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
 }
@@ -251,7 +254,7 @@ export async function updateRoomControl(p:{room:GameRoom;control:RoomControlMeta
 export async function leaveGameRoom(room:GameRoom,uid:string){const latest=(await getRoomById(room.id))||room;if(latest.hostUid===uid&&latest.status==='waiting'){await deleteGameRoom(latest.id);return;}if(latest.status==='waiting'&&latest.playerUids.includes(uid)){const next={...latest,playerUids:latest.playerUids.filter(x=>x!==uid),players:latest.players.filter(x=>x.uid!==uid).map((x,i)=>({...x,seatIndex:i})),updatedAt:Date.now()};await api('/room-hub/'+encodeURIComponent(room.id),'PUT',next);roomCache.set(room.id,next);await api('/data/rooms/'+encodeURIComponent(room.id),'PATCH',next);}}
 export type GroupRoomChatMessage={id:string;roomId:string;senderUid:string;senderName:string;text:string;createdAt:number};
 export async function sendGroupRoomChat(roomId:string,text:string):Promise<void>{const value=text.trim().slice(0,240);if(!value)return;await api('/room-hub/'+encodeURIComponent(roomId)+'/broadcast','POST',{text:value});}
-export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;return !!room&&(room.playerUids.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;const protocol=location.protocol==='https:'?'wss:':'ws:';socket=new WebSocket(protocol+'//'+location.host+'/ws/'+encodeURIComponent(id));socket.onopen=()=>{socket?.send(JSON.stringify({type:'room:get'}));};socket.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}}catch{}};socket.onclose=()=>{if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},5000);};socket.onerror=()=>socket?.close();};void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);socket?.close();};}
+export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;return !!room&&(room.playerUids.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;void buildAuthenticatedWsUrl('/ws/'+encodeURIComponent(id)).then((wsUrl)=>{if(!live)return;const ws=new WebSocket(wsUrl);socket=ws;ws.onopen=()=>{ws.send(JSON.stringify({type:'room:get'}));};ws.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}}catch{}};ws.onclose=()=>{if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},5000);};ws.onerror=()=>ws.close();});};void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);socket?.close();};}
 export function subscribeMyActiveRooms(uid:string,cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>x.playerUids.includes(uid)&&(x.status==='playing'||x.status==='waiting')&&(x.gameState as any)?._roomControl?.phase!=='dismissed').sort((a,b)=>toMillis(b.updatedAt)-toMillis(a.updatedAt)));},undefined,5000);}
 export function subscribePublicWaitingRooms(cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>x.isPublic&&x.status==='waiting').sort((a,b)=>toMillis(b.createdAt)-toMillis(a.createdAt)).slice(0,15));},undefined,60000);}
 export async function recordMatchResult(p:{uid:string;gameType:GameType;won:boolean;roomId?:string}):Promise<number>{const id=p.roomId?p.roomId+'_'+p.uid:crypto.randomUUID();if(p.roomId)await new Promise(resolve=>setTimeout(resolve,350));let lastError:unknown;for(let attempt=0;attempt<(p.roomId?5:1);attempt++){try{const r=await api<{points:number}>('/data/scoreClaims','POST',{claim:{id,uid:p.uid,roomId:p.roomId||'',gameType:p.gameType,won:p.won}});return r.points;}catch(error){lastError=error;if(!p.roomId||attempt===4)break;await new Promise(resolve=>setTimeout(resolve,300));}}throw lastError instanceof Error?lastError:new Error('Score could not be saved');}

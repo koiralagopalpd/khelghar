@@ -52,6 +52,16 @@ export const AuthProfileModal: React.FC<Props> = ({
     }
   }, [profile, authUser, displayName]);
 
+  useEffect(() => {
+    const onNativeAuthError = (event: Event) => {
+      const msg = (event as CustomEvent<{ message?: string }>).detail?.message;
+      if (msg) setError(msg);
+      setLoading(false);
+    };
+    window.addEventListener('gchautari:native-auth-error', onNativeAuthError);
+    return () => window.removeEventListener('gchautari:native-auth-error', onNativeAuthError);
+  }, []);
+
   if (!isOpen) return null;
 
   const handleGoogleLogin = async () => {

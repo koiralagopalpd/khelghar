@@ -1,15 +1,46 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Volume2, Minimize2, Maximize2 } from "lucide-react";
+import {
+  Phone,
+  Video,
+  PhoneOff,
+  Mic,
+  MicOff,
+  Camera,
+  CameraOff,
+  SwitchCamera,
+  Volume2,
+  VolumeX,
+  Minimize2,
+  Maximize2,
+  Lock,
+} from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
-import { getCloudflareAccessToken } from "../lib/cloudflareAuth";
+import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
+
+declare global {
+  interface Window {
+    GChautariAndroid?: {
+      setCallAudioMode?: (active: boolean, speakerOn: boolean) => void;
+      keepScreenOn?: (keepOn: boolean) => void;
+    };
+  }
+}
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
-type Signal = { type: "offer" | "answer" | "ice" | "restart" | "end" | "reject"; callId: string; fromUid: string; toUid: string; mode?: Mode; fromName?: string; payload?: any; reason?: string };
-// One authenticated WebSocket carries every incoming call signal for this signed-in tab.
-// Polling is retained only as a low-frequency fallback for browsers/proxies that block WebSockets.
+type Signal = {
+  type: "offer" | "answer" | "ice" | "restart" | "end" | "reject";
+  callId: string;
+  fromUid: string;
+  toUid: string;
+  mode?: Mode;
+  fromName?: string;
+  payload?: any;
+  reason?: string;
+};
+
 type CallInboxHandler = (packet: any) => void;
 const callInboxSubscribers = new Map<string, Set<CallInboxHandler>>();
 let callInboxSocket: WebSocket | null = null;
@@ -18,27 +49,77 @@ let callInboxFallbackTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let callInboxHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxBusy = false;
+let callInboxConnectSeq = 0;
+
+// Bounded deduplication across WebSocket + HTTP poll fallback so re-queued offers never double-ring.
+const seenSignalKeys = new Set<string>();
+const endedCallIds = new Set<string>();
 // One active peer-to-peer call per signed-in tab, shared by every hidden friend listener.
 let activeCallFriendUid: string | null = null;
 
+function rememberSeenKey(key: string): boolean {
+  if (seenSignalKeys.has(key)) return false;
+  seenSignalKeys.add(key);
+  if (seenSignalKeys.size > 500) {
+    const oldest = seenSignalKeys.values().next().value;
+    if (oldest) seenSignalKeys.delete(oldest);
+  }
+  return true;
+}
+
+function markCallEnded(callId: string | undefined | null) {
+  if (!callId) return;
+  endedCallIds.add(callId);
+  if (endedCallIds.size > 120) {
+    const oldest = endedCallIds.values().next().value;
+    if (oldest) endedCallIds.delete(oldest);
+  }
+}
+
+function signalDedupeKey(packet: any): string {
+  if (packet?.signalId) return `id:${packet.signalId}`;
+  if (packet?.signalType === "ice") {
+    const cand = packet?.payload?.candidate || "";
+    return `ice:${packet.callId}:${packet.fromUid}:${cand}`;
+  }
+  return `sig:${packet.callId}:${packet.signalType}:${packet.fromUid}:${packet.reason || ""}`;
+}
+
 function dispatchCallInboxPacket(userUid: string, packet: any) {
   if (packet?.type !== "call:signal" || packet.toUid !== userUid || !packet.fromUid) return;
-  for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) callback(packet);
+  if (packet.callId && endedCallIds.has(packet.callId) && packet.signalType !== "end" && packet.signalType !== "reject") {
+    return;
+  }
+  if (!rememberSeenKey(signalDedupeKey(packet))) return;
+  for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) {
+    callback(packet);
+  }
 }
 
 async function pollCallInbox(userUid: string) {
   if (callInboxBusy) return;
   callInboxBusy = true;
   try {
-    const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store", headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
+    const token = getCloudflareAccessToken();
+    const response = await fetch(apiUrl("/api/call-inbox/poll"), {
+      credentials: "include",
+      cache: "no-store",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
     if (!response.ok) return;
     const data = await response.json();
-    if (Array.isArray(data.events)) for (const packet of data.events) dispatchCallInboxPacket(userUid, packet);
-  } catch { /* Retry only while the WebSocket is unavailable. */ }
-  finally { callInboxBusy = false; }
+    if (Array.isArray(data.events)) {
+      for (const packet of data.events) dispatchCallInboxPacket(userUid, packet);
+    }
+  } catch {
+    /* Retry only while the WebSocket is unavailable. */
+  } finally {
+    callInboxBusy = false;
+  }
 }
 
 function stopCallInboxTransport() {
+  callInboxConnectSeq += 1;
   if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
   if (callInboxReconnectTimer) clearTimeout(callInboxReconnectTimer);
   if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
@@ -48,49 +129,85 @@ function stopCallInboxTransport() {
   const socket = callInboxSocket;
   callInboxSocket = null;
   callInboxSocketUid = null;
-  if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "no call listeners");
+  if (socket && socket.readyState < WebSocket.CLOSING) {
+    socket.close(1000, "no call listeners");
+  }
 }
 
 function startCallInboxTransport(userUid: string) {
   if (typeof WebSocket === "undefined") {
-    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 5000);
+    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
     void pollCallInbox(userUid);
     return;
   }
   if (callInboxSocketUid === userUid && callInboxSocket && callInboxSocket.readyState <= WebSocket.OPEN) return;
   if (callInboxSocket) stopCallInboxTransport();
   callInboxSocketUid = userUid;
-  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${scheme}//${window.location.host}/api/call-inbox/ws`);
-  callInboxSocket = socket;
-  socket.onopen = () => {
-    if (callInboxSocket !== socket) return;
-    if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
-    callInboxFallbackTimer = null;
-    const heartbeat = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "call:heartbeat" })); };
-    heartbeat();
-    if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
-    callInboxHeartbeatTimer = setInterval(heartbeat, 25000);
-    // Drain any signal queued during the WebSocket handshake.
-    void pollCallInbox(userUid);
-  };
-  socket.onmessage = (event) => {
-    try { dispatchCallInboxPacket(userUid, JSON.parse(String(event.data))); } catch { /* Ignore malformed frames. */ }
-  };
-  socket.onerror = () => { try { socket.close(); } catch {} };
-  socket.onclose = () => {
-    if (callInboxSocket !== socket || callInboxSubscribers.size === 0) return;
-    callInboxSocket = null;
-    callInboxSocketUid = null;
-    if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
-    callInboxHeartbeatTimer = null;
-    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 5000);
-    void pollCallInbox(userUid);
-    if (!callInboxReconnectTimer) callInboxReconnectTimer = setTimeout(() => {
-      callInboxReconnectTimer = null;
-      if (callInboxSubscribers.size) startCallInboxTransport(userUid);
-    }, 2500);
-  };
+  const seq = ++callInboxConnectSeq;
+
+  void buildAuthenticatedWsUrl("/api/call-inbox/ws").then((wsUrl) => {
+    if (seq !== callInboxConnectSeq || callInboxSubscribers.size === 0 || callInboxSocketUid !== userUid) {
+      return;
+    }
+    const socket = new WebSocket(wsUrl);
+    callInboxSocket = socket;
+    socket.onopen = () => {
+      if (callInboxSocket !== socket) return;
+      if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
+      callInboxFallbackTimer = null;
+      const heartbeat = () => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "call:heartbeat" }));
+        }
+      };
+      heartbeat();
+      if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+      callInboxHeartbeatTimer = setInterval(heartbeat, 25000);
+      // Drain any signal queued while the WebSocket was offline or connecting.
+      void pollCallInbox(userUid);
+    };
+    socket.onmessage = (event) => {
+      try {
+        dispatchCallInboxPacket(userUid, JSON.parse(String(event.data)));
+      } catch {
+        /* Ignore malformed frames. */
+      }
+    };
+    socket.onerror = () => {
+      try {
+        socket.close();
+      } catch {}
+    };
+    socket.onclose = () => {
+      if (callInboxSocket !== socket) return;
+      callInboxSocket = null;
+      callInboxSocketUid = null;
+      if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+      callInboxHeartbeatTimer = null;
+      if (callInboxSubscribers.size === 0) return;
+      if (!callInboxFallbackTimer) {
+        callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
+      }
+      void pollCallInbox(userUid);
+      if (!callInboxReconnectTimer) {
+        callInboxReconnectTimer = setTimeout(() => {
+          callInboxReconnectTimer = null;
+          if (callInboxSubscribers.size) startCallInboxTransport(userUid);
+        }, 2500);
+      }
+    };
+  }).catch(() => {
+    if (seq !== callInboxConnectSeq || callInboxSubscribers.size === 0) return;
+    if (!callInboxFallbackTimer) {
+      callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
+    }
+    if (!callInboxReconnectTimer) {
+      callInboxReconnectTimer = setTimeout(() => {
+        callInboxReconnectTimer = null;
+        if (callInboxSubscribers.size) startCallInboxTransport(userUid);
+      }, 3000);
+    }
+  });
 }
 
 function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInboxHandler) {
@@ -108,23 +225,28 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
 
 function mediaErrorMessage(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") return "माइक्रोफोन/क्यामेरा अनुमति रोकिएको छ। यो Browser को Site settings मा Microphone र Camera लाई Allow गरेर फेरि प्रयास गर्नुहोस्। फोनको Microphone access पनि ON हुनुपर्छ।";
-  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "यो उपकरणमा आवश्यक माइक्रोफोन वा क्यामेरा भेटिएन।";
-  if (name === "NotReadableError" || name === "TrackStartError") return "माइक्रोफोन/क्यामेरा अर्को App ले प्रयोग गरिरहेको हुन सक्छ। अरू App बन्द गरेर फेरि प्रयास गर्नुहोस्।";
-  if (name === "OverconstrainedError") return "यो उपकरणमा मागिएको क्यामेरा सेटिङ उपलब्ध छैन।";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "माइक्रोफोन/क्यामेरा अनुमति रोकिएको छ। फोनको App Settings वा Browser Settings मा Microphone र Camera Allow गरेर फेरि प्रयास गर्नुहोस्।";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "यो उपकरणमा आवश्यक माइक्रोफोन वा क्यामेरा भेटिएन।";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "माइक्रोफोन/क्यामेरा अर्को App ले प्रयोग गरिरहेको हुन सक्छ। अरू App बन्द गरेर फेरि प्रयास गर्नुहोस्।";
+  }
+  if (name === "OverconstrainedError") {
+    return "यो उपकरणमा मागिएको क्यामेरा सेटिङ उपलब्ध छैन।";
+  }
   return error instanceof Error ? error.message : "माइक्रोफोन वा क्यामेरा खोल्न सकिएन।";
 }
 
 async function getCallMedia(mode: Mode): Promise<MediaStream> {
   if (!window.isSecureContext) {
-    throw new Error("यो Browser ले सुरक्षित HTTPS जडानमा मात्र माइक्रोफोन/क्यामेरा चलाउन सक्छ। Khelghar को HTTPS ठेगाना खोल्नुहोस्।");
+    throw new Error("यो उपकरणमा सुरक्षित HTTPS जडानमा मात्र माइक्रोफोन/क्यामेरा चलाउन सकिन्छ।");
   }
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-    throw new Error("यो मोबाइल Browser ले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन। Browser अपडेट गर्नुहोस् वा Chrome प्रयोग गर्नुहोस्।");
+    throw new Error("यो उपकरणले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन।");
   }
-  // Capture microphone only. The SoundCloud iframe/player audio is deliberately NOT added
-  // to the outgoing WebRTC stream; browser AEC/NS/AGC reduce speaker music leaking acoustically
-  // back into the microphone. Keep these as ideal/advanced processing hints for Android support.
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       echoCancellation: { ideal: true },
@@ -132,9 +254,15 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
       autoGainControl: { ideal: true },
       channelCount: { ideal: 1 },
     },
-    video: mode === "video"
-      ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 24, max: 30 } }
-      : false,
+    video:
+      mode === "video"
+        ? {
+            facingMode: { ideal: "user" },
+            width: { ideal: 1280, max: 1280 },
+            height: { ideal: 720, max: 720 },
+            frameRate: { ideal: 24, max: 30 },
+          }
+        : false,
   });
   const mic = stream.getAudioTracks()[0];
   if (mic) {
@@ -146,12 +274,18 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
         autoGainControl: true,
         channelCount: 1,
       });
-    } catch { /* Some mobile browsers expose processing but reject applyConstraints; capture hints remain. */ }
+    } catch {
+      /* Ignore unsupported applyConstraints on older Android WebViews. */
+    }
   }
   return stream;
 }
 
-export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile; backgroundOnly?: boolean }> = ({ currentUser, friend, backgroundOnly = false }) => {
+export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile; backgroundOnly?: boolean }> = ({
+  currentUser,
+  friend,
+  backgroundOnly = false,
+}) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [mode, setMode] = useState<Mode>("audio");
@@ -160,12 +294,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+  const [isFrontCamera, setIsFrontCamera] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const [notice, setNotice] = useState("");
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-  const socketRef = useRef<WebSocket | null>(null);
+
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const localRef = useRef<MediaStream | null>(null);
   const remoteRef = useRef<MediaStream | null>(null);
@@ -177,11 +312,16 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const ringAudioRef = useRef<{ context: AudioContext; gain: GainNode; timer: ReturnType<typeof setInterval> } | null>(null);
   const loggedCallsRef = useRef<Set<string>>(new Set());
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const iceRestartAttemptsRef = useRef(0);
-  const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }]);
+  const dialingRef = useRef(false);
+  const acceptingRef = useRef(false);
+  const callCancelledRef = useRef(false);
+  const iceServersRef = useRef<RTCIceServer[]>([
+    { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: "stun:stun.l.google.com:19302" },
+  ]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
     if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
@@ -191,21 +331,65 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     const offline = result.includes("अफलाइन");
     const busy = result.includes("अर्को कल");
     const rejected = result.includes("अस्वीकार");
-    const label = missed ? "📞 मिस्ड कल" : offline ? "📞 अफलाइन" : busy ? "📞 व्यस्त" : rejected ? "📞 अस्वीकार" : call.mode === "video" ? "📹 भिडियो कल" : "📞 आवाज कल";
-    const time = !missed && !offline && !busy && !rejected && duration ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}` : "";
+    const label = missed
+      ? "📞 मिस्ड कल"
+      : offline
+        ? "📞 अफलाइन"
+        : busy
+          ? "📞 व्यस्त"
+          : rejected
+            ? "📞 अस्वीकार"
+            : call.mode === "video"
+              ? "📹 भिडियो कल"
+              : "📞 आवाज कल";
+    const time =
+      !missed && !offline && !busy && !rejected && duration
+        ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}`
+        : "";
     void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
   };
 
+  // Sync Android native audio routing (MODE_IN_COMMUNICATION + speakerphone) and wake lock.
+  useEffect(() => {
+    const active = phase !== "idle";
+    try {
+      window.GChautariAndroid?.setCallAudioMode?.(active, speakerOn);
+      window.GChautariAndroid?.keepScreenOn?.(active);
+    } catch {}
+  }, [phase, speakerOn]);
+
+  // Pleasant ringtone / ringback tone & incoming call vibration.
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
+    let vibTimer: ReturnType<typeof setInterval> | null = null;
+    if (phase === "incoming") {
+      try {
+        navigator.vibrate?.([350, 200, 350, 600]);
+        vibTimer = setInterval(() => {
+          try {
+            navigator.vibrate?.([350, 200, 350, 600]);
+          } catch {}
+        }, 2200);
+      } catch {}
+    }
+
+    let context: AudioContext | null = null;
+    let first: OscillatorNode | null = null;
+    let second: OscillatorNode | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
     try {
       const AudioContextClass = window.AudioContext;
-      const context = new AudioContextClass();
+      context = new AudioContextClass();
       const gain = context.createGain();
-      const first = context.createOscillator();
-      const second = context.createOscillator();
-      first.frequency.value = 440;
-      second.frequency.value = 480;
+      first = context.createOscillator();
+      second = context.createOscillator();
+      if (phase === "incoming") {
+        first.frequency.value = 523.25; // C5
+        second.frequency.value = 659.25; // E5
+      } else {
+        first.frequency.value = 440;
+        second.frequency.value = 480;
+      }
       gain.gain.value = 0.0001;
       first.connect(gain);
       second.connect(gain);
@@ -213,28 +397,45 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       first.start();
       second.start();
       void context.resume().catch(() => {});
-      const timer = setInterval(() => {
-        const on = Date.now() % 4000 < 1700;
-        gain.gain.setTargetAtTime(on ? 0.055 : 0.0001, context.currentTime, 0.04);
-      }, 120);
-      ringAudioRef.current = { context, gain, timer };
-      return () => {
-        clearInterval(timer);
-        try { first.stop(); second.stop(); } catch {}
-        void context.close().catch(() => {});
-        ringAudioRef.current = null;
-      };
+      timer = setInterval(() => {
+        if (!context) return;
+        const cycle = phase === "incoming" ? Date.now() % 2200 < 950 : Date.now() % 4000 < 1600;
+        gain.gain.setTargetAtTime(cycle ? 0.06 : 0.0001, context.currentTime, 0.035);
+      }, 100);
     } catch {
-      return;
+      /* Ignore WebAudio restriction before gesture. */
     }
+
+    return () => {
+      if (vibTimer) clearInterval(vibTimer);
+      try {
+        navigator.vibrate?.(0);
+      } catch {}
+      if (timer) clearInterval(timer);
+      try {
+        first?.stop();
+        second?.stop();
+      } catch {}
+      if (context) void context.close().catch(() => {});
+    };
   }, [phase]);
 
-
-  const signal = async (packet: { type: Signal["type"]; callId: string; toUid: string; mode?: Mode; payload?: any; reason?: string }): Promise<any> => {
-    const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/signal", {
+  const signal = async (packet: {
+    type: Signal["type"];
+    callId: string;
+    toUid: string;
+    mode?: Mode;
+    payload?: any;
+    reason?: string;
+  }): Promise<any> => {
+    const token = getCloudflareAccessToken();
+    const response = await fetch(apiUrl("/api/call-hub/" + encodeURIComponent(chatId) + "/signal"), {
       method: "POST",
       credentials: "include",
-      headers: { "content-type": "application/json", ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(packet),
     });
     const data = await response.json().catch(() => ({}));
@@ -248,6 +449,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const cleanup = () => {
+    const endingCallId = callRef.current?.id;
+    markCallEnded(endingCallId);
+    callCancelledRef.current = true;
+    dialingRef.current = false;
+    acceptingRef.current = false;
     if (activeCallFriendUid === friend.uid) {
       activeCallFriendUid = null;
       window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false } }));
@@ -259,6 +465,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (peerRef.current) {
       peerRef.current.ontrack = null;
       peerRef.current.onicecandidate = null;
+      peerRef.current.oniceconnectionstatechange = null;
       peerRef.current.onconnectionstatechange = null;
       peerRef.current.close();
       peerRef.current = null;
@@ -275,10 +482,17 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setIsMinimized(false);
     setMuted(false);
     setCameraOff(false);
+    setSpeakerOn(false);
+    setIsFrontCamera(true);
     setElapsed(0);
+    setAudioNeedsTap(false);
+    try {
+      window.GChautariAndroid?.setCallAudioMode?.(false, false);
+      window.GChautariAndroid?.keepScreenOn?.(false);
+    } catch {}
   };
 
-  const makePeer = (callId: string, callMode: Mode, remoteUid: string) => {
+  const makePeer = (callId: string, _callMode: Mode, remoteUid: string) => {
     if (peerRef.current) return peerRef.current;
     const pc = new RTCPeerConnection({
       iceServers: iceServersRef.current,
@@ -305,6 +519,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
         recoveryTimerRef.current = null;
         iceRestartAttemptsRef.current = 0;
+        clearTimer();
+        if (callRef.current && !callRef.current.startedAt) callRef.current.startedAt = Date.now();
+        setPhase("connected");
         return;
       }
       if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
@@ -326,7 +543,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 setNotice("नेटवर्क पुनः जडान हुन सकेन। कल समाप्त भयो।");
               }
             }, 15000);
-          } catch { setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।"); }
+          } catch {
+            setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।");
+          }
         }, pc.iceConnectionState === "failed" ? 300 : 6500);
       }
     };
@@ -337,10 +556,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         setPhase("connected");
       } else if (pc.connectionState === "failed") {
         setNotice("नेटवर्क कमजोर भयो। पुनः जडान प्रयास हुँदैछ…");
-      } else if (pc.connectionState === "closed") cleanup();
+      } else if (pc.connectionState === "closed") {
+        cleanup();
+      }
     };
-    if (localRef.current) localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
-    // Keep audio as the priority stream. Video is the first thing reduced when bandwidth is poor.
+    if (localRef.current) {
+      localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
+    }
     for (const sender of pc.getSenders()) {
       if (sender.track?.kind !== "video") continue;
       try {
@@ -350,7 +572,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         params.encodings[0].maxBitrate = 1_200_000;
         params.encodings[0].maxFramerate = 24;
         void sender.setParameters(params).catch(() => {});
-      } catch { /* Browser may not support sender encoding controls. */ }
+      } catch {
+        /* Ignore unsupported sender parameter controls. */
+      }
     }
     return pc;
   };
@@ -361,7 +585,9 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     const pending = [...iceQueueRef.current];
     iceQueueRef.current = [];
     for (const candidate of pending) {
-      try { await pc.addIceCandidate(candidate); } catch {}
+      try {
+        await pc.addIceCandidate(candidate);
+      } catch {}
     }
   };
 
@@ -369,20 +595,24 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (packet.type !== "call:signal" || packet.toUid !== currentUser.uid || packet.fromUid === currentUser.uid) return;
     const incoming = { ...packet, type: packet.signalType } as Signal;
     if (incoming.type === "offer") {
-      if (activeCallFriendUid || callRef.current) {
+      if (endedCallIds.has(incoming.callId)) return;
+      if (activeCallFriendUid || callRef.current || dialingRef.current || acceptingRef.current) {
+        if (callRef.current?.id === incoming.callId) return;
         void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
         return;
       }
+      callCancelledRef.current = false;
       activeCallFriendUid = friend.uid;
       window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
-      callRef.current = { id: incoming.callId, mode: incoming.mode || "audio", role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
+      const incomingMode = incoming.mode || "audio";
+      callRef.current = { id: incoming.callId, mode: incomingMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
       iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
       delete orphanIceRef.current[incoming.callId];
-      setMode(incoming.mode || "audio");
+      setMode(incomingMode);
+      setSpeakerOn(incomingMode === "video");
       setCallerName(incoming.fromName || friend.displayName);
       setPhase("incoming");
-      try { navigator.vibrate?.([250, 120, 250]); } catch {}
       clearTimer();
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === incoming.callId && callRef.current.role === "callee") {
@@ -393,30 +623,58 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }, 45000);
       return;
     }
+
     const active = callRef.current;
     if (!active || active.id !== incoming.callId || incoming.fromUid !== active.remoteUid) {
-      if (incoming.type === "ice" && incoming.payload) {
-        orphanIceRef.current[incoming.callId] = [...(orphanIceRef.current[incoming.callId] || []), incoming.payload as RTCIceCandidateInit].slice(-30);
+      if (incoming.type === "ice" && incoming.payload && !endedCallIds.has(incoming.callId)) {
+        orphanIceRef.current[incoming.callId] = [
+          ...(orphanIceRef.current[incoming.callId] || []),
+          incoming.payload as RTCIceCandidateInit,
+        ].slice(-30);
       }
       return;
     }
+
     if (incoming.type === "restart" && active.role === "callee" && incoming.payload && peerRef.current) {
-      void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(async () => {
-        const answer = await peerRef.current!.createAnswer();
-        await peerRef.current!.setLocalDescription(answer);
-        await signal({ type: "answer", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: peerRef.current!.localDescription });
-      }).catch(() => setNotice("नेटवर्क पुनः जडान गर्न सकिएन।"));
+      void peerRef.current
+        .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
+        .then(flushIce)
+        .then(async () => {
+          const answer = await peerRef.current!.createAnswer();
+          await peerRef.current!.setLocalDescription(answer);
+          await signal({
+            type: "answer",
+            callId: active.id,
+            toUid: active.remoteUid,
+            mode: active.mode,
+            payload: peerRef.current!.localDescription,
+          });
+        })
+        .catch(() => setNotice("नेटवर्क पुनः जडान गर्न सकिएन।"));
     } else if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
-      void peerRef.current.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit).then(flushIce).then(() => setPhase("connecting")).catch(() => {
-        setNotice("कलको जवाफ बुझ्न सकिएन।");
-        cleanup();
-      });
+      void peerRef.current
+        .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
+        .then(flushIce)
+        .then(() => setPhase("connecting"))
+        .catch(() => {
+          setNotice("कलको जवाफ बुझ्न सकिएन।");
+          cleanup();
+        });
     } else if (incoming.type === "ice" && incoming.payload) {
       const candidate = incoming.payload as RTCIceCandidateInit;
       if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
       else iceQueueRef.current.push(candidate);
     } else if (incoming.type === "end" || incoming.type === "reject") {
-      const message = incoming.reason === "busy" ? "साथी अहिले अर्को कलमा हुनुहुन्छ।" : incoming.reason === "no_answer" ? "कल उठाइएन।" : incoming.reason === "cancelled" ? "कल रद्द भयो।" : incoming.type === "reject" ? "कल अस्वीकार गरियो।" : "कल समाप्त भयो।";
+      const message =
+        incoming.reason === "busy"
+          ? "साथी अहिले अर्को कलमा हुनुहुन्छ।"
+          : incoming.reason === "no_answer"
+            ? "कल उठाइएन।"
+            : incoming.reason === "cancelled"
+              ? "कल रद्द भयो।"
+              : incoming.type === "reject"
+                ? "कल अस्वीकार गरियो।"
+                : "कल समाप्त भयो।";
       if (active.role === "caller") logCall(active, message);
       cleanup();
       setNotice(message);
@@ -436,21 +694,30 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   }, [currentUser.uid, friend.uid]);
 
   useEffect(() => {
-    if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
+    if (remoteVideoRef.current && remoteStream) {
+      remoteVideoRef.current.srcObject = remoteStream;
+      void remoteVideoRef.current.play().catch(() => {});
+    }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
       if (mode === "audio" && remoteStream) {
-        void remoteAudioRef.current.play().then(() => setAudioNeedsTap(false)).catch(() => setAudioNeedsTap(true));
-      } else setAudioNeedsTap(false);
+        void remoteAudioRef.current
+          .play()
+          .then(() => setAudioNeedsTap(false))
+          .catch(() => setAudioNeedsTap(true));
+      } else {
+        setAudioNeedsTap(false);
+      }
     }
   }, [remoteStream, phase, mode]);
 
   useEffect(() => {
-    if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
-  }, [localStream, phase]);
+    if (localVideoRef.current && localStream) {
+      localVideoRef.current.srcObject = localStream;
+    }
+  }, [localStream, phase, isMinimized]);
 
-  // Adapt outgoing video to real network conditions without sacrificing the audio track.
-  // Audio is never disabled by this controller; only video bitrate/resolution is reduced.
+  // Adapt outgoing video bitrate/resolution to live network stats while keeping voice prioritized.
   useEffect(() => {
     if (phase !== "connected") return;
     const pc = peerRef.current;
@@ -466,8 +733,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         let rtt = 0;
         let loss = 0;
         stats.forEach((item: any) => {
-          if (item.type === "candidate-pair" && item.state === "succeeded" && item.nominated) rtt = Math.max(rtt, Number(item.currentRoundTripTime) || 0);
-          if (item.type === "remote-inbound-rtp" && item.kind === "video") loss = Math.max(loss, Number(item.fractionLost) || 0);
+          if (item.type === "candidate-pair" && item.state === "succeeded" && item.nominated) {
+            rtt = Math.max(rtt, Number(item.currentRoundTripTime) || 0);
+          }
+          if (item.type === "remote-inbound-rtp" && item.kind === "video") {
+            loss = Math.max(loss, Number(item.fractionLost) || 0);
+          }
         });
         const poor = rtt > 0.45 || loss > 0.08;
         const moderate = rtt > 0.25 || loss > 0.03;
@@ -487,10 +758,15 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
             } catch {}
           }
         }
-      } catch {}
-      finally { busy = false; }
+      } catch {
+      } finally {
+        busy = false;
+      }
     }, 3000);
-    return () => { stopped = true; clearInterval(timer); };
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }, [phase]);
 
   useEffect(() => {
@@ -502,29 +778,40 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     return () => clearInterval(timer);
   }, [phase]);
 
-  // Keep the display awake during an active call where the browser supports Screen Wake Lock.
-  // Android may release the lock when the tab is backgrounded; reacquire it when the call tab becomes visible again.
   useEffect(() => {
     if (phase === "idle") return;
-    const wakeLockApi = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock;
+    const wakeLockApi = (
+      navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }
+    ).wakeLock;
     if (!wakeLockApi) return;
     let live = true;
     let sentinel: { release: () => Promise<void> } | null = null;
     const acquire = async () => {
       if (!live || document.visibilityState !== "visible" || sentinel) return;
-      try { sentinel = await wakeLockApi.request("screen"); }
-      catch { /* Wake Lock is optional; the call continues without it. */ }
+      try {
+        sentinel = await wakeLockApi.request("screen");
+      } catch {
+        /* Native bridge keepScreenOn handles Android APK screen wake. */
+      }
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") void acquire();
-      else if (sentinel) { const current = sentinel; sentinel = null; void current.release().catch(() => {}); }
+      else if (sentinel) {
+        const current = sentinel;
+        sentinel = null;
+        void current.release().catch(() => {});
+      }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     void acquire();
     return () => {
       live = false;
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (sentinel) { const current = sentinel; sentinel = null; void current.release().catch(() => {}); }
+      if (sentinel) {
+        const current = sentinel;
+        sentinel = null;
+        void current.release().catch(() => {});
+      }
     };
   }, [phase]);
 
@@ -536,38 +823,59 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const loadIceServers = async () => {
     try {
-      const response = await fetch("/api/turn-credentials", { credentials: "include", cache: "no-store", headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
+      const token = getCloudflareAccessToken();
+      const response = await fetch(apiUrl("/api/turn-credentials"), {
+        credentials: "include",
+        cache: "no-store",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (!response.ok) return;
       const data = await response.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
-    } catch { /* STUN remains as a fallback. */ }
+    } catch {
+      /* STUN remains as fallback. */
+    }
   };
 
   const startCall = async (callMode: Mode) => {
-    if (phase !== "idle") return;
-    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) { setNotice("अर्कै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।"); return; }
+    if (phase !== "idle" || dialingRef.current || callRef.current) return;
+    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) {
+      setNotice("अर्कै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।");
+      return;
+    }
+    dialingRef.current = true;
+    callCancelledRef.current = false;
     activeCallFriendUid = friend.uid;
+    const callId = crypto.randomUUID();
+    callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: friend.uid, startedAt: 0 };
+    setMode(callMode);
+    setSpeakerOn(callMode === "video");
+    setCallerName(friend.displayName);
+    setPhase("outgoing");
     window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
+
     try {
-      const stream = await getCallMedia(callMode);
+      const [stream] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
+      if (callCancelledRef.current || callRef.current?.id !== callId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       localRef.current = stream;
       setLocalStream(stream);
-      const callId = crypto.randomUUID();
-      callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: friend.uid, startedAt: 0 };
-      setMode(callMode);
-      await loadIceServers();
       const pc = makePeer(callId, callMode, friend.uid);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await pc.setLocalDescription(offer);
+      if (callCancelledRef.current || callRef.current?.id !== callId) return;
       const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
+      if (callCancelledRef.current || callRef.current?.id !== callId) return;
       if (!delivery.recipientOnline) {
         void signal({ type: "end", callId, toUid: friend.uid, reason: "offline" }).catch(() => {});
-        logCall(callRef.current!, "साथी अफलाइन हुनुहुन्छ");
+        if (callRef.current) logCall(callRef.current, "साथी अफलाइन हुनुहुन्छ");
         cleanup();
         setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
         return;
       }
-      setPhase("outgoing");
+      clearTimer();
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === callId && callRef.current.role === "caller") {
           void signal({ type: "end", callId, toUid: friend.uid, reason: "no_answer" }).catch(() => {});
@@ -577,8 +885,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         }
       }, 45000);
     } catch (error) {
-      cleanup();
-      setNotice(mediaErrorMessage(error));
+      if (!callCancelledRef.current) {
+        cleanup();
+        setNotice(mediaErrorMessage(error));
+      }
+    } finally {
+      dialingRef.current = false;
     }
   };
 
@@ -596,20 +908,32 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const acceptCall = async () => {
     const active = callRef.current;
     const offer = offerRef.current;
-    if (!active || active.role !== "callee" || !offer) return;
+    if (!active || active.role !== "callee" || !offer || acceptingRef.current) return;
+    acceptingRef.current = true;
+    callCancelledRef.current = false;
+    clearTimer();
+    setPhase("connecting");
     try {
-      clearTimer();
-      const stream = await getCallMedia(active.mode);
+      const [stream] = await Promise.all([getCallMedia(active.mode), loadIceServers()]);
+      if (callCancelledRef.current || callRef.current?.id !== active.id) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       localRef.current = stream;
       setLocalStream(stream);
-      await loadIceServers();
       const pc = makePeer(active.id, active.mode, active.remoteUid);
       await pc.setRemoteDescription(offer);
       await flushIce();
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await signal({ type: "answer", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
-      setPhase("connecting");
+      if (callCancelledRef.current || callRef.current?.id !== active.id) return;
+      await signal({
+        type: "answer",
+        callId: active.id,
+        toUid: active.remoteUid,
+        mode: active.mode,
+        payload: pc.localDescription,
+      });
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === active.id && peerRef.current?.connectionState !== "connected") {
           void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "connect_timeout" }).catch(() => {});
@@ -618,9 +942,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         }
       }, 25000);
     } catch (error) {
-      void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "media_error" }).catch(() => {});
-      cleanup();
-      setNotice(mediaErrorMessage(error));
+      if (!callCancelledRef.current) {
+        void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "media_error" }).catch(() => {});
+        cleanup();
+        setNotice(mediaErrorMessage(error));
+      }
+    } finally {
+      acceptingRef.current = false;
     }
   };
 
@@ -635,6 +963,10 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const hangUp = () => {
     const active = callRef.current;
+    if (active && active.role === "callee" && phase === "incoming") {
+      rejectCall();
+      return;
+    }
     if (active) {
       const endReason = active.role === "caller" && !active.startedAt ? "cancelled" : "hangup";
       void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: endReason }).catch(() => {});
@@ -644,39 +976,68 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setNotice("कल समाप्त भयो।");
   };
 
-
   const toggleSpeaker = async () => {
+    if (window.GChautariAndroid?.setCallAudioMode) {
+      const next = !speakerOn;
+      setSpeakerOn(next);
+      window.GChautariAndroid.setCallAudioMode(true, next);
+      return;
+    }
     const element = mode === "video" ? remoteVideoRef.current : remoteAudioRef.current;
-    if (!element) return;
+    if (!element) {
+      setSpeakerOn((s) => !s);
+      return;
+    }
     const media = element as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
-    if (!media.setSinkId) { setNotice("यो Browser ले Speaker routing नियन्त्रण समर्थन गर्दैन। फोनको Media volume प्रयोग गर्नुहोस्।"); return; }
+    if (!media.setSinkId) {
+      setNotice("Speaker routing फोनको Volume/Audio मेनुबाट छान्नुहोस्।");
+      return;
+    }
     try {
       const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "audiooutput");
-      const target = speakerOn ? outputs.find((device) => device.deviceId === "default") : outputs.find((device) => /speaker|loudspeaker/i.test(device.label)) || outputs.find((device) => device.deviceId !== "default");
-      if (!target && !speakerOn) { setNotice("यो Browser ले छुट्टै Speaker उपकरण देखाएको छैन। फोनको Speaker बटन प्रयोग गर्नुहोस्।"); return; }
+      const target = speakerOn
+        ? outputs.find((device) => device.deviceId === "default")
+        : outputs.find((device) => /speaker|loudspeaker/i.test(device.label)) ||
+          outputs.find((device) => device.deviceId !== "default");
+      if (!target && !speakerOn) {
+        setNotice("अर्को छुट्टै Speaker उपकरण फेला परेन।");
+        return;
+      }
       await media.setSinkId(target?.deviceId || "default");
       setSpeakerOn(!speakerOn);
-    } catch { setNotice("Speaker output बदल्न सकिएन।"); }
+    } catch {
+      setNotice("Speaker output बदल्न सकिएन।");
+    }
   };
 
   const toggleMute = () => {
     const next = !muted;
-    localRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+    localRef.current?.getAudioTracks().forEach((track) => {
+      track.enabled = !next;
+    });
     setMuted(next);
   };
+
   const toggleCamera = () => {
     const next = !cameraOff;
-    localRef.current?.getVideoTracks().forEach((track) => { track.enabled = !next; });
+    localRef.current?.getVideoTracks().forEach((track) => {
+      track.enabled = !next;
+    });
     setCameraOff(next);
   };
+
   const switchCamera = async () => {
     const currentStream = localRef.current;
     const currentTrack = currentStream?.getVideoTracks()[0];
     const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
     if (!currentTrack || !sender || !navigator.mediaDevices?.getUserMedia) return;
     try {
-      const nextFacing = currentTrack.getSettings().facingMode === "user" ? "environment" : "user";
-      const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacing } }, audio: false });
+      const nextFront = !isFrontCamera;
+      const nextFacing = nextFront ? "user" : "environment";
+      const replacementStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
       const replacementTrack = replacementStream.getVideoTracks()[0];
       if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
       replacementTrack.enabled = !cameraOff;
@@ -684,63 +1045,350 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       currentStream.removeTrack(currentTrack);
       currentTrack.stop();
       currentStream.addTrack(replacementTrack);
+      setIsFrontCamera(nextFront);
       setLocalStream(new MediaStream(currentStream.getTracks()));
-    } catch (error) { setNotice(error instanceof Error ? error.message : "क्यामेरा बदल्न सकिएन।"); }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "क्यामेरा बदल्न सकिएन।");
+    }
   };
-  const formatTime = (seconds: number) => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
-  // Read the active call mode from the call record so JSX narrowing in the video branch does not hide it.
+
+  const formatTime = (seconds: number) =>
+    String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   const displayMode: Mode = callRef.current?.mode ?? mode;
+  const peerLabel = phase === "incoming" ? callerName || friend.displayName : friend.displayName;
+  const phaseLabel =
+    phase === "incoming"
+      ? displayMode === "video"
+        ? "भिडियो कल आउँदैछ…"
+        : "आवाज कल आउँदैछ…"
+      : phase === "outgoing"
+        ? "रिंगिङ…"
+        : phase === "connected"
+          ? formatTime(elapsed)
+          : "जडान हुँदैछ…";
 
   return (
     <div className={backgroundOnly ? "contents" : "flex shrink-0 items-center gap-1"}>
-      {!backgroundOnly && <>
-      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("audio")} className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700/80 text-white disabled:opacity-40" aria-label="आवाज कल गर्नुहोस्" title="आवाज कल">
-        <Phone className="h-4 w-4" />
-      </button>
-      <button type="button" disabled={phase !== "idle"} onClick={() => void startCall("video")} className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-700/80 text-white disabled:opacity-40" aria-label="भिडियो कल गर्नुहोस्" title="भिडियो कल">
-        <Video className="h-4 w-4" />
-      </button>
-      </>}
-      {notice && (!backgroundOnly || phase !== "idle") && <><span role="status" className="sr-only">{notice}</span><div role="alert" className="fixed bottom-4 left-1/2 z-[120] w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/30 bg-[#211A14] px-4 py-3 text-center text-sm text-amber-100 shadow-2xl">{notice}</div></>}
-      {phase !== "idle" && createPortal(<div className={isMinimized ? "fixed bottom-3 left-3 right-3 z-[15000] flex justify-center pointer-events-none" : "fixed inset-0 z-[15000] flex items-center justify-center bg-black/90 p-3"}>
-          <div className={"pointer-events-auto relative flex w-full max-w-md flex-col overflow-hidden border border-white/15 bg-[#17130F] shadow-2xl " + (isMinimized ? "h-auto rounded-2xl" : "h-[min(88dvh,720px)] rounded-3xl") }>
-            {phase === "connected" && <button type="button" onClick={() => setIsMinimized(value => !value)} className="absolute right-3 top-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white border border-white/20" aria-label={isMinimized ? "कल फेरि खोल्नुहोस्" : "कल सानो बनाउनुहोस्"} title={isMinimized ? "फेरि खोल्नुहोस्" : "सानो बनाउनुहोस्"}>{isMinimized ? <Maximize2 className="h-5 w-5" /> : <Minimize2 className="h-5 w-5" />}</button>}
-            {isMinimized && <div className="flex items-center justify-between gap-2 px-3 py-3 text-white"><div className="min-w-0"><div className="truncate text-sm font-semibold">{friend.displayName}</div><div className="text-xs text-emerald-300">कलमा · {formatTime(elapsed)}</div></div><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={toggleMute} className="h-10 w-10 rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button><button type="button" onClick={hangUp} className="h-10 w-10 rounded-full bg-rose-600 text-white" aria-label="कल काट्नुहोस्"><PhoneOff /></button></div></div>}
-            <div className={isMinimized ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-            {mode === "video" ? (
-              <div className="relative flex-1 min-h-0 bg-black">
-                <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-contain" />
-                <video ref={localVideoRef} autoPlay muted playsInline className="absolute bottom-4 right-4 h-28 w-20 rounded-xl border border-white/50 bg-black object-cover shadow-xl" />
-                {!remoteStream && <div className="absolute inset-0 flex items-center justify-center text-sm text-white/80">{phase === "incoming" ? callerName + " बाट भिडियो कल" : phase === "outgoing" ? friend.displayName + " लाई कल गर्दै…" : "कल जडान हुँदैछ…"}</div>}
-              </div>
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#30251C] to-[#100D0A] text-white">
-                <div className="flex h-28 w-28 items-center justify-center rounded-full border border-emerald-300/30 bg-emerald-700/30 text-4xl">{(phase === "incoming" ? callerName : friend.displayName).slice(0, 1).toUpperCase()}</div>
-                <div className="text-center"><div className="text-xl font-semibold">{phase === "incoming" ? callerName : friend.displayName}</div><div className="mt-1 text-xs text-white/65">{displayMode === "video" ? "भिडियो कल" : "आवाज कल"} {phase === "incoming" ? "आउँदैछ" : phase === "outgoing" ? "गरिँदैछ…" : phase === "connected" ? "जडान भयो" : "जडान हुँदैछ…"}</div></div>
-                <span className="text-sm tabular-nums text-emerald-200">{phase === "connected" ? formatTime(elapsed) : ""}</span>
-              </div>
-            )}
-            </div>
-            <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-            {audioNeedsTap && mode === "audio" && remoteStream && <button type="button" onClick={() => { void remoteAudioRef.current?.play().then(() => setAudioNeedsTap(false)).catch(() => setNotice("आवाज चलाउन Browser मा Audio अनुमति दिनुहोस्।")); }} className="absolute bottom-24 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-black">आवाज सुन्न यहाँ थिच्नुहोस्</button>}
-            <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-[#211A14] px-4 py-5">
-              {phase === "incoming" ? (
-                <>
-                  <button type="button" onClick={rejectCall} className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white" aria-label="Reject"><PhoneOff /></button>
-                  <button type="button" onClick={() => void acceptCall()} className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-600 text-white" aria-label={mode === "video" ? "भिडियो कल स्वीकार गर्नुहोस्" : "आवाज कल स्वीकार गर्नुहोस्"}>{mode === "video" ? <Video /> : <Phone />}</button>
-                </>
-              ) : (
-                <>
-                  <button type="button" onClick={() => void toggleSpeaker()} className={"flex h-12 w-12 items-center justify-center rounded-full text-white " + (speakerOn ? "bg-emerald-700" : "bg-white/10")} aria-label="Speaker" title="Speaker"><Volume2 /></button>
-                  <button type="button" onClick={toggleMute} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Mute">{muted ? <MicOff /> : <Mic />}</button>
-                  {mode === "video" && localRef.current?.getVideoTracks().length ? <button type="button" onClick={() => void switchCamera()} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="क्यामेरा बदल्नुहोस्" title="अगाडि/पछाडिको क्यामेरा"><SwitchCamera /></button> : null}
-                  {mode === "video" && <button type="button" onClick={toggleCamera} className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white" aria-label="Camera">{cameraOff ? <CameraOff /> : <Camera />}</button>}
-                  <button type="button" onClick={hangUp} className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white" aria-label="End call"><PhoneOff /></button>
-                </>
-              )}
-            </div>
+      {!backgroundOnly && (
+        <>
+          <button
+            type="button"
+            disabled={phase !== "idle"}
+            onClick={() => void startCall("audio")}
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600/90 text-white shadow-sm disabled:opacity-40"
+            aria-label="आवाज कल गर्नुहोस्"
+            title="आवाज कल"
+          >
+            <Phone className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={phase !== "idle"}
+            onClick={() => void startCall("video")}
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-600/90 text-white shadow-sm disabled:opacity-40"
+            aria-label="भिडियो कल गर्नुहोस्"
+            title="भिडियो कल"
+          >
+            <Video className="h-4 w-4" />
+          </button>
+        </>
+      )}
+
+      {notice && (!backgroundOnly || phase !== "idle") && (
+        <>
+          <span role="status" className="sr-only">
+            {notice}
+          </span>
+          <div
+            role="alert"
+            className="fixed bottom-20 left-1/2 z-[15100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-amber-300/30 bg-[#1B2230]/95 px-4 py-3 text-center text-sm text-amber-100 shadow-2xl backdrop-blur-md"
+          >
+            {notice}
           </div>
-        </div>, document.body)}
+        </>
+      )}
+
+      {phase !== "idle" &&
+        createPortal(
+          <div
+            className={
+              isMinimized
+                ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[15000] flex justify-center"
+                : "fixed inset-0 z-[15000] flex items-center justify-center bg-[#090E16]/95 sm:p-4"
+            }
+          >
+            <div
+              className={
+                "pointer-events-auto relative flex w-full flex-col overflow-hidden bg-[#0E1621] shadow-2xl " +
+                (isMinimized
+                  ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
+                  : "h-[100dvh] pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(90dvh,760px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
+              }
+            >
+              {/* Minimized floating bar (WhatsApp-style ongoing call banner) */}
+              {isMinimized && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setIsMinimized(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setIsMinimized(false);
+                  }}
+                  className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-white"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ring-2 ring-emerald-400/50"
+                      style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                    >
+                      {peerLabel.slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold">{peerLabel}</div>
+                      <div className="text-xs font-medium text-emerald-300 tabular-nums">{phaseLabel}</div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className={
+                        "flex h-10 w-10 items-center justify-center rounded-full text-white " +
+                        (muted ? "bg-amber-500 text-black" : "bg-white/10")
+                      }
+                      aria-label={muted ? "Unmute" : "Mute"}
+                    >
+                      {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsMinimized(false)}
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white"
+                      aria-label="कल खोल्नुहोस्"
+                    >
+                      <Maximize2 className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={hangUp}
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-600 text-white"
+                      aria-label="कल काट्नुहोस्"
+                    >
+                      <PhoneOff className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Full Call Screen */}
+              <div className={isMinimized ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}>
+                {/* Top bar overlay */}
+                <div className="absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/35 to-transparent px-4 pb-6 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsMinimized(true)}
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md active:scale-95"
+                    aria-label="कल सानो बनाउनुहोस्"
+                    title="सानो बनाउनुहोस्"
+                  >
+                    <Minimize2 className="h-5 w-5" />
+                  </button>
+                  <div className="flex items-center gap-1.5 rounded-full bg-black/35 px-3 py-1 text-[11px] font-medium text-white/80 backdrop-blur-md">
+                    <Lock className="h-3 w-3 text-emerald-400" />
+                    <span>G Chautari सुरक्षित कल</span>
+                  </div>
+                  <div className="h-11 w-11" aria-hidden="true" />
+                </div>
+
+                {mode === "video" ? (
+                  <div className="relative min-h-0 flex-1 bg-black">
+                    <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-cover" />
+                    {!remoteStream && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
+                        <div className="relative flex items-center justify-center">
+                          {(phase === "incoming" || phase === "outgoing") && (
+                            <span className="absolute h-36 w-36 animate-ping rounded-full bg-emerald-400/20" />
+                          )}
+                          <div
+                            className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-white/25 text-4xl font-bold shadow-2xl"
+                            style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                          >
+                            {peerLabel.slice(0, 1).toUpperCase()}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-2xl font-bold">{peerLabel}</div>
+                          <div className="mt-1 text-sm text-emerald-200/90">{phaseLabel}</div>
+                        </div>
+                      </div>
+                    )}
+                    {/* Floating PiP Self Camera */}
+                    {localStream && (
+                      <video
+                        ref={localVideoRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className={
+                          "absolute bottom-4 right-4 z-10 h-36 w-24 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl " +
+                          (isFrontCamera ? "-scale-x-100" : "")
+                        }
+                      />
+                    )}
+                    {remoteStream && (
+                      <div className="absolute left-4 top-16 z-10 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur-md tabular-nums">
+                        {peerLabel} · {phaseLabel}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-6 bg-gradient-to-b from-[#133230] via-[#0E1A24] to-[#0B1018] px-6 text-white">
+                    <div className="relative flex items-center justify-center">
+                      {(phase === "incoming" || phase === "outgoing" || phase === "connecting") && (
+                        <>
+                          <span className="absolute h-40 w-40 animate-ping rounded-full bg-emerald-400/15" />
+                          <span className="absolute h-32 w-32 animate-pulse rounded-full bg-emerald-400/20" />
+                        </>
+                      )}
+                      <div
+                        className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-emerald-300/35 text-4xl font-bold text-white shadow-2xl"
+                        style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                      >
+                        {peerLabel.slice(0, 1).toUpperCase()}
+                      </div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-2xl font-bold tracking-tight">{peerLabel}</div>
+                      <div className="mt-1.5 text-sm font-medium text-emerald-200 tabular-nums">{phaseLabel}</div>
+                    </div>
+                  </div>
+                )}
+
+                <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+                {audioNeedsTap && mode === "audio" && remoteStream && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void remoteAudioRef.current
+                        ?.play()
+                        .then(() => setAudioNeedsTap(false))
+                        .catch(() => setNotice("आवाज सुन्न फोनको Media Volume खोल्नुहोस्।"));
+                    }}
+                    className="absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full bg-amber-500 px-5 py-2.5 text-xs font-bold text-black shadow-xl"
+                  >
+                    आवाज सुन्न यहाँ थिच्नुहोस्
+                  </button>
+                )}
+
+                {/* WhatsApp-style Bottom Controls */}
+                <div className="shrink-0 border-t border-white/10 bg-[#121B26]/95 px-4 pb-6 pt-5 backdrop-blur-xl">
+                  {phase === "incoming" ? (
+                    <div className="flex items-center justify-evenly gap-6">
+                      <div className="flex flex-col items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={rejectCall}
+                          className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 active:scale-95"
+                          aria-label="कल अस्वीकार गर्नुहोस्"
+                        >
+                          <PhoneOff className="h-6 w-6" />
+                        </button>
+                        <span className="text-xs font-medium text-rose-200">काट्नुहोस्</span>
+                      </div>
+                      <div className="flex flex-col items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void acceptCall()}
+                          className="flex h-16 w-16 animate-bounce items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-950/50 active:scale-95"
+                          aria-label={mode === "video" ? "भिडियो कल उठाउनुहोस्" : "आवाज कल उठाउनुहोस्"}
+                        >
+                          {mode === "video" ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
+                        </button>
+                        <span className="text-xs font-medium text-emerald-200">उठाउनुहोस्</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-evenly gap-2">
+                      <div className="flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void toggleSpeaker()}
+                          className={
+                            "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                            (speakerOn ? "bg-white text-[#0E1621]" : "bg-white/10")
+                          }
+                          aria-label="Speaker"
+                        >
+                          {speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+                        </button>
+                        <span className="text-[10px] text-white/70">Speaker</span>
+                      </div>
+
+                      <div className="flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={toggleMute}
+                          className={
+                            "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                            (muted ? "bg-white text-[#0E1621]" : "bg-white/10")
+                          }
+                          aria-label={muted ? "Unmute" : "Mute"}
+                        >
+                          {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                        </button>
+                        <span className="text-[10px] text-white/70">{muted ? "Muted" : "Mute"}</span>
+                      </div>
+
+                      {mode === "video" && localRef.current?.getVideoTracks().length ? (
+                        <div className="flex flex-col items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void switchCamera()}
+                            className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white transition active:scale-95"
+                            aria-label="क्यामेरा बदल्नुहोस्"
+                          >
+                            <SwitchCamera className="h-5 w-5" />
+                          </button>
+                          <span className="text-[10px] text-white/70">Flip</span>
+                        </div>
+                      ) : null}
+
+                      {mode === "video" && (
+                        <div className="flex flex-col items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={toggleCamera}
+                            className={
+                              "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                              (cameraOff ? "bg-white text-[#0E1621]" : "bg-white/10")
+                            }
+                            aria-label={cameraOff ? "Camera On" : "Camera Off"}
+                          >
+                            {cameraOff ? <CameraOff className="h-5 w-5" /> : <Camera className="h-5 w-5" />}
+                          </button>
+                          <span className="text-[10px] text-white/70">{cameraOff ? "Cam Off" : "Video"}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={hangUp}
+                          className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 transition active:scale-95"
+                          aria-label="कल काट्नुहोस्"
+                        >
+                          <PhoneOff className="h-6 w-6" />
+                        </button>
+                        <span className="text-[10px] text-rose-200">End</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

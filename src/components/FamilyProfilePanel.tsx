@@ -1,10 +1,10 @@
 import React,{useEffect,useMemo,useState} from 'react';
-import {Users,UserPlus,ShieldCheck,Check,Clock,Lock} from 'lucide-react';
-import type {FriendRequest} from '../types/game';
+import { Users, UserPlus, Lock } from 'lucide-react';
+import type { FriendRequest } from '../types/game';
+import { cloudflareRequest as api } from '../lib/cloudflareAuth';
 
 type Member={id:string;uid:string|null;role:'parent'|'child';relation:string;displayName:string;status:'pending'|'accepted';invitedBy:string|null;invitedToUid:string|null;grade:string;dailyMinutes:number;gameMinutesUsed?:number;gameMinutesRemaining?:number};
 type Family={id:string;pinConfigured:boolean;sharedKnowledge?:string;familyRules?:string;members:Member[]};
-const api=async(path:string,method='GET',body?:unknown)=>{const r=await fetch('/api'+path,{method,credentials:'include',headers:{'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'अनुरोध पूरा भएन।');return d;};
 export default function FamilyProfilePanel({uid}:{uid:string}){
  const [families,setFamilies]=useState<Family[]>([]),[friends,setFriends]=useState<FriendRequest[]>([]);
  const [name,setName]=useState(''),[grade,setGrade]=useState(''),[ownRelation,setOwnRelation]=useState('father'),[targetRelation,setTargetRelation]=useState('mother'),[targetUid,setTargetUid]=useState('');

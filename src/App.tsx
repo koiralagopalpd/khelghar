@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import { CloudflareUser, onCloudflareAuthStateChanged } from './lib/cloudflareAuth';
 import {
   Bot,
@@ -199,7 +201,7 @@ function GameShell() {
     } catch {}
   }, [showSocialDrawer]);
 
-  // Android/browser Back closes the open drawer first instead of leaving the site.
+  // Android/browser Back closes open chat/modals first instead of leaving abruptly.
   useEffect(() => {
     if (!showSocialDrawer) return;
     window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
@@ -221,6 +223,77 @@ function GameShell() {
       if (window.history.state?.khelgharSocialDrawer) window.history.back();
     };
   }, [showSocialDrawer]);
+
+  const nativeBackStateRef = useRef({
+    showAuthModal: false,
+    showLobbyModal: false,
+    showExitChoiceModal: false,
+    activeGame: null as GameType | null,
+    showSocialDrawer: false,
+    hasProfile: false,
+    exitGame: () => {},
+  });
+  nativeBackStateRef.current = {
+    showAuthModal,
+    showLobbyModal,
+    showExitChoiceModal,
+    activeGame,
+    showSocialDrawer,
+    hasProfile: Boolean(profile),
+    exitGame: () => {
+      if (playMode === 'online' && activeRoom && activeRoom.status === 'playing') {
+        if (activeControl?.phase !== 'exit_pending') setShowExitChoiceModal(true);
+        return;
+      }
+      setShowExitChoiceModal(false);
+      setActiveGame(null);
+      setShowSocialDrawer(true);
+      if (activeRoom?.status === 'finished' || activeRoom?.status === 'waiting') setActiveRoom(null);
+      clearActiveSession();
+    },
+  };
+  const lastBackTapRef = useRef(0);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = CapApp.addListener('backButton', () => {
+      const state = nativeBackStateRef.current;
+      if (state.showAuthModal && state.hasProfile) {
+        setShowAuthModal(false);
+        return;
+      }
+      if (state.showLobbyModal) {
+        setShowLobbyModal(false);
+        return;
+      }
+      if (state.showExitChoiceModal) {
+        setShowExitChoiceModal(false);
+        return;
+      }
+      if (state.activeGame) {
+        state.exitGame();
+        return;
+      }
+      if (state.showSocialDrawer) {
+        let currentTab = 'friends';
+        try { currentTab = localStorage.getItem('khelghar.social.tab') || 'friends'; } catch {}
+        if (currentTab === 'chat') {
+          window.dispatchEvent(new Event('khelghar-social-back'));
+          return;
+        }
+      }
+      const now = Date.now();
+      if (now - lastBackTapRef.current < 2000) {
+        void CapApp.exitApp();
+      } else {
+        lastBackTapRef.current = now;
+        showToast('बाहिर निस्कन फेरि Back थिच्नुहोस्', 'info');
+      }
+    });
+    return () => {
+      void listenerPromise.then((handle) => handle.remove()).catch(() => {});
+    };
+  }, [showToast]);
 
   useEffect(() => {
     try {

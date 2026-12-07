@@ -34,15 +34,25 @@ export class GameRoomHub {
       // Do not report a connected browser as Offline just because its page-level
       // presence timer was throttled while the phone was locked/backgrounded.
       if(peers.length) recipientOnline=true;
+      const key="callInbox:"+event.toUid;
+      let queue=await this.state.storage.get<any[]>(key)||[];
+      queue=queue.filter(item=>now-Number(item.createdAt||0)<45000);
+      if(["answer","end","reject"].includes(event.signalType)){
+        queue=queue.filter(item=>!(item.callId===event.callId&&item.signalType==="offer"));
+      }
       if(peers.length){
         const packet=JSON.stringify(event);
         for(const peer of peers){try{peer.send(packet);}catch{}}
+      }
+      // Always retain offers (and fallback signals when no active sockets) so a reconnecting
+      // mobile WebView drains any missed call signal (client deduplicates by signalId).
+      if(!peers.length||event.signalType==="offer"||event.signalType==="end"||event.signalType==="reject"){
+        queue.push(event);
+        await this.state.storage.put(key,queue.slice(-40));
+      }else if(queue.length){
+        await this.state.storage.put(key,queue.slice(-40));
       }else{
-        const key="callInbox:"+event.toUid;
-        const queue=await this.state.storage.get<any[]>(key)||[];
-        const fresh=queue.filter(item=>now-Number(item.createdAt||0)<45000);
-        fresh.push(event);
-        await this.state.storage.put(key,fresh.slice(-40));
+        await this.state.storage.delete(key);
       }
       return Response.json({ok:true,recipientOnline});
     }

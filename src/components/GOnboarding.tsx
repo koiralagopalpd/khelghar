@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
-import { getCloudflareAccessToken } from '../lib/cloudflareAuth';
+import { apiUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 const childApi = async (action: string, data: Record<string, unknown> = {}) => {
-  const response = await fetch('/api/family', {
+  const response = await fetch(apiUrl('/api/family'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },

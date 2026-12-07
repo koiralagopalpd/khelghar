@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react';
-import { getCloudflareAccessToken } from '../lib/cloudflareAuth';
+import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 export function cleanTextForSpeech(text: string): string {
   return String(text || '')
@@ -117,7 +117,7 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
 
   void (async () => {
     try {
-      const res = await fetch('/api/g/tts', {
+      const res = await fetch(apiUrl('/api/g/tts'), {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },
@@ -338,9 +338,48 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     setGSpeaking(false);
 
     let wsOpenedReady = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/g/live?mode=${encodeURIComponent(mode)}`);
-    wsRef.current = ws;
+    void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
+      if (closedRef.current) return;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        if (closedRef.current) return;
+        try {
+          const msg = JSON.parse(String(event.data || '{}'));
+          if (msg.type === 'ready') {
+            wsOpenedReady = true;
+            setPhase('live');
+          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
+            schedulePcmPlayback(msg.data);
+          } else if (msg.type === 'interrupted') {
+            stopQueuedOutput();
+          } else if (msg.type === 'fallback') {
+            if (!wsOpenedReady) {
+              try { ws.close(); } catch {}
+              cleanupAll();
+              closedRef.current = false;
+              setPhase('fallback');
+              setVoiceError('');
+            } else if (msg.error) {
+              setVoiceError(String(msg.error));
+            }
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {
+        if (!wsOpenedReady && !closedRef.current) {
+          setPhase('fallback');
+        }
+      };
+
+      ws.onclose = () => {
+        if (!wsOpenedReady && !closedRef.current) {
+          setPhase('fallback');
+        }
+      };
+    });
 
     const startAudioPipelines = async () => {
       try {
@@ -397,11 +436,11 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
           setMicActiveLevel(Math.min(1, rms * 6));
 
-          if (ws.readyState === WebSocket.OPEN && wsOpenedReady) {
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsOpenedReady) {
             const pcm16 = downsampleTo16k(channel, inputCtx.sampleRate);
             const b64 = int16ToBase64(pcm16);
             try {
-              ws.send(JSON.stringify({ type: 'audio', data: b64 }));
+              wsRef.current.send(JSON.stringify({ type: 'audio', data: b64 }));
             } catch {}
           }
         };
@@ -441,43 +480,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       src.start(startAt);
     };
 
-    ws.onmessage = (event) => {
-      if (closedRef.current) return;
-      try {
-        const msg = JSON.parse(String(event.data || '{}'));
-        if (msg.type === 'ready') {
-          wsOpenedReady = true;
-          setPhase('live');
-        } else if (msg.type === 'audio' && typeof msg.data === 'string') {
-          schedulePcmPlayback(msg.data);
-        } else if (msg.type === 'interrupted') {
-          stopQueuedOutput();
-        } else if (msg.type === 'fallback') {
-          if (!wsOpenedReady) {
-            try { ws.close(); } catch {}
-            cleanupAll();
-            closedRef.current = false;
-            setPhase('fallback');
-            setVoiceError('');
-          } else if (msg.error) {
-            setVoiceError(String(msg.error));
-          }
-        }
-      } catch {}
-    };
-
-    ws.onerror = () => {
-      if (!wsOpenedReady && !closedRef.current) {
-        setPhase('fallback');
-      }
-    };
-
-    ws.onclose = () => {
-      if (!wsOpenedReady && !closedRef.current) {
-        setPhase('fallback');
-      }
-    };
-
     return () => {
       cleanupAll();
     };
@@ -504,7 +506,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           reader.readAsDataURL(blob);
         });
         const childToken = sessionStorage.getItem('gchautari.childSession') || '';
-        const response = await fetch('/api/g/voice', {
+        const response = await fetch(apiUrl('/api/g/voice'), {
           method: 'POST',
           credentials: 'include',
           headers: {
