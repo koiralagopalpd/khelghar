@@ -64,6 +64,7 @@ import { NotificationsCenter } from './NotificationsCenter';
 import type { AppNotification } from '../lib/cloudflareService';
 import { GOnboarding } from './GOnboarding';
 import { GVoiceChatBar, speakGText, stopGSpeech } from './GVoiceChatBar';
+import { getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 
 const KHELGHAR_CONTACT: UserProfile = { uid: 'khelghar-ai', username: 'g', usernameLower: 'g', displayName: 'G', avatarColor: '#7C3AED', totalScore: 0, wins: 0, losses: 0, gamesPlayed: 0, ludoWins: 0, kaudiWins: 0, baghChalWins: 0, carromWins: 0, isPublicProfile: false };
@@ -275,7 +276,7 @@ export const SocialDrawer: React.FC<Props> = ({
       if (!childToken) return;
       try {
         const gameActive = Boolean(selectedGame || activeRoom?.status === 'playing');
-        const response = await fetch('/api/family', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'child_tick', childToken, gameActive }) });
+        const response = await fetch('/api/family', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) }, body: JSON.stringify({ action: 'child_tick', childToken, gameActive }) });
         if (!response.ok) throw new Error('CHILD_SESSION_ENDED');
         const result = await response.json();
         const locked = result.gameLocked === true;
@@ -446,7 +447,7 @@ export const SocialDrawer: React.FC<Props> = ({
       const activeMode = childMode ? 'child' : gMode;
       fetch('/api/g/chat?mode=' + encodeURIComponent(activeMode), {
         credentials: 'include',
-        headers: childToken ? { 'x-child-session': childToken } : {},
+        headers: { ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}), ...(childToken ? { 'x-child-session': childToken } : {}) },
       })
         .then(async (response) => {
           const data = await response.json();
@@ -565,7 +566,7 @@ export const SocialDrawer: React.FC<Props> = ({
       const response = await fetch('/api/g/chat', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'content-type': 'application/json', ...(childToken ? { 'x-child-session': childToken } : {}) },
+        headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}), ...(childToken ? { 'x-child-session': childToken } : {}) },
         body: JSON.stringify({ text, mode: activeMode }),
       });
       const data = await response.json().catch(() => ({}));
