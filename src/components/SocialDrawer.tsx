@@ -900,7 +900,7 @@ export const SocialDrawer: React.FC<Props> = ({
   return (
     <>
       {currentUser && !childMode && friends.map((friend) => <PrivateCall key={"global-call-" + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />)}
-      {isOpen && <div className="fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
+      {isOpen && <div className="gchautari-social-overlay fixed inset-0 z-50 w-screen max-w-full overflow-hidden bg-[#10141D] flex justify-end">
       {!currentUser && (
         <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#10141D] text-white">
           <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] px-4 py-4 shadow-lg">
@@ -946,7 +946,7 @@ export const SocialDrawer: React.FC<Props> = ({
           </div>
         </div>, document.body
       )}
-      <div className="w-full min-w-0 max-w-none h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#10141D] flex flex-col">
+      <div className="gchautari-social-panel w-full min-w-0 max-w-none h-[100dvh] min-h-0 overflow-x-hidden overflow-y-hidden bg-[#10141D] flex flex-col">
         {/* Drawer Header */}
         <div className="relative w-full min-w-0 shrink-0 px-4 py-3.5 border-b border-white/[0.08] bg-gradient-to-r from-[#172B3B] via-[#18212D] to-[#24233B] backdrop-blur-xl shadow-lg shadow-black/20 flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
