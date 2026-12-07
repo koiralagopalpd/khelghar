@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
 import type { UserProfile } from '../types/game';
 import { getNotifications, markAllNotificationsRead, markNotificationRead, savePushSubscription, type AppNotification } from '../lib/cloudflareService';
+import { getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
 function decodeKey(value: string) {
@@ -11,7 +12,7 @@ function decodeKey(value: string) {
 async function syncPushSubscription() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('यो Browser मा Push उपलब्ध छैन।');
   if (Notification.permission !== 'granted') throw new Error('Notification permission दिइएको छैन।');
-  const keyResponse = await fetch('/api/push/public-key', { credentials: 'include', cache: 'no-store' });
+  const keyResponse = await fetch('/api/push/public-key', { credentials: 'include', cache: 'no-store', headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
   if (!keyResponse.ok) throw new Error('VAPID Push Key Cloudflare Worker मा सेट भएको छैन।');
   const { publicKey } = await keyResponse.json() as { publicKey: string };
   if (!publicKey) throw new Error('VAPID Public Key उपलब्ध छैन।');
