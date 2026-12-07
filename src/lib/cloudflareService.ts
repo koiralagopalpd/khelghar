@@ -146,7 +146,7 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
  if(!force&&Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
-  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store',headers:accessToken?{Authorization:'Bearer '+accessToken}:{}});
+  const res=await fetch('/api/private-chat',{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
   if(!res.ok)throw new Error('Private Chat queue sync failed');
   const data=await res.json() as {items:any[]};
   const updatedChats=new Set<string>();
