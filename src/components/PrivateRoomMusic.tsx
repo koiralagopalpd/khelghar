@@ -180,15 +180,15 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   };
 
   return (
-    <section className="relative z-0 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-orange-400/20 bg-[#211811] px-1.5">
-      <Music2 className="h-3.5 w-3.5 shrink-0 text-orange-300" />
-      <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-orange-100">Khelghar Music</span>
-      <span className="max-w-[40px] shrink-0 truncate text-[8px] text-[#A89682]">{ready ? 'जोडियो' : 'लोड…'}</span>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40"><SkipBack className="h-3.5 w-3.5" /></button>
-      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-orange-600/30 text-orange-100 disabled:opacity-40">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-[#F5EFE6] disabled:opacity-40"><SkipForward className="h-3.5 w-3.5" /></button>
-      <Volume2 className="h-3 w-3 shrink-0 text-[#C9B9A6]" />
-      <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-12 shrink-0 accent-orange-500 disabled:opacity-40" />
+    <section className="relative z-0 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-emerald-400/20 bg-[#141E2B] px-1.5">
+      <Music2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+      <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-emerald-100">G Chautari Music</span>
+      <span className="max-w-[40px] shrink-0 truncate text-[8px] text-slate-400">{ready ? 'जोडियो' : 'लोड…'}</span>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipBack className="h-3.5 w-3.5" /></button>
+      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-emerald-600/30 text-emerald-100 disabled:opacity-40 cursor-pointer">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
+      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipForward className="h-3.5 w-3.5" /></button>
+      <Volume2 className="h-3 w-3 shrink-0 text-slate-300" />
+      <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-12 shrink-0 accent-emerald-500 disabled:opacity-40" />
       <iframe ref={iframeRef} title="Khelghar shared SoundCloud playlist audio" src={PLAYER_URL} width="1" height="1" scrolling="no" frameBorder="0" allow="autoplay" tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute -left-[2px] top-0 h-px w-px opacity-0" />
       <span className="sr-only">{PLAYLIST_URL}</span>
     </section>

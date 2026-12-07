@@ -1,26 +1,33 @@
-# G CHAUTARI: shared Web + Android architecture
+# G CHAUTARI: Shared Web + Android Architecture
 
 ## Goal
-Keep one React/Vite application and one Cloudflare backend. The website and Android APK use the same screens, routes, account system, chats, games, D1 data, Workers, Durable Objects, R2 and existing WebRTC signaling. Android-specific capabilities are added through small native Capacitor plugins; do not fork or duplicate the app UI.
+Keep one React/Vite application and one Cloudflare backend. Both the web PWA and the Android APK (`com.gchautari.app`) share the same screens, accounts, private chats, D1/R2 data, Durable Objects, TURN/WebRTC signaling, and G Live voice.
 
-## Current baseline
-- The production website remains a Vite/React PWA.
-- Capacitor is configured with app ID `com.gchautari.app` and web output `dist`.
-- The Android APK workflow builds the exact same Vite output into a Capacitor Android shell.
-- This first packaging step does not yet claim native WhatsApp-style background calling.
+## Native Android Capabilities Included
+- **Capacitor Bridge (`GChautariAndroid`)** in `MainActivity.java`:
+  - `setCallAudioMode(active, speakerOn)` for earpiece / speakerphone routing (`AudioManager.MODE_IN_COMMUNICATION`).
+  - `keepScreenOn(keepOn)` during active audio/video calls.
+  - `showIncomingCall(callId, callerName, mode)` and `clearIncomingCall(callId)` for Android `calls_channel` high-priority full-screen call notifications and lock-screen wake.
+  - Deep link & notification tap routing (`gchautari://auth`, `gchautari://chat`, `gchautari://call`) dispatching `khelghar:open-chat` to the shared React drawer.
+- **Notification Channels**:
+  - `calls_channel`: `IMPORTANCE_HIGH` with ringtone sound, vibration, and public lock-screen visibility.
+  - `messages_channel`: `IMPORTANCE_DEFAULT` for private chat messages and friend requests.
+- **Capacitor Push Notifications (`@capacitor/push-notifications`)**:
+  - Registers FCM device tokens on Android and saves them to Cloudflare D1 (`/api/push/fcm/subscribe`).
+  - Backend dispatches FCM HTTP v1 pushes when `FCM_SERVICE_ACCOUNT_JSON` is configured.
+- **Conditional Firebase Gradle Configuration**:
+  - `scripts/configure-android.mjs` applies `com.google.gms.google-services` only when `android/app/google-services.json` exists, so unsigned/local CI debug builds succeed even before Firebase secrets are added.
 
-## Native work still required
-1. Add Android Firebase Cloud Messaging client configuration for push delivery only. Chat, user data and call signaling remain on Cloudflare.
-2. Implement a native incoming-call notification using Android CallStyle, full-screen intent where permitted, notification actions, and notification-channel setup.
-3. Add a native foreground call service and audio focus/routing controls (earpiece, speaker, Bluetooth, wired headset).
-4. Bridge incoming call actions to the shared React call state and existing Cloudflare call-inbox APIs.
-5. Verify whether the existing WebRTC media session survives WebView backgrounding on supported Android versions. If not, move media transport to a native WebRTC implementation behind a bridge while keeping the same React UI and Cloudflare signaling.
-6. Add Android Telecom/ConnectionService integration where appropriate and compliant with Android permissions/policies.
-7. Test on real devices: foreground, background, screen locked, app swiped away, battery saver, Wi-Fi/mobile-data switch, Bluetooth, denied permissions and network loss.
+## GitHub Actions Android Secrets
+Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
+- `ANDROID_GOOGLE_SERVICES_JSON_B64`: Base64-encoded `google-services.json` downloaded from Firebase Console for package `com.gchautari.app`.
+- `ANDROID_KEYSTORE_B64`: Base64-encoded release `.jks` keystore generated with `keytool`.
+- `ANDROID_KEY_ALIAS`: Key alias inside the `.jks`.
+- `ANDROID_KEYSTORE_PASS`: Keystore password.
+- `ANDROID_KEY_PASS`: Key password.
 
-## Important boundaries
-- Do not replace or recreate the current Cloudflare TURN, Worker signaling, Durable Objects or D1.
-- Do not move private chat/media data to Firebase. FCM is only a push transport.
-- Do not change the web UI/business logic just to package Android.
-- Keep web and Android builds from the same commit and shared `src/` tree.
-- The APK produced by the current workflow is a packaging baseline, not a finished native-call release.
+When `ANDROID_KEYSTORE_B64` and its passwords/alias are set, `.github/workflows/android-apk.yml` builds and uploads both `g-chautari-android-debug` and signed `g-chautari-android-release`.
+
+## Important Boundaries
+- All accounts, chat storage, call signaling, blocks/reports, and friend relationships remain on Cloudflare D1/R2/Durable Objects. Firebase is used strictly as an Android push delivery transport.
+- Keep web and Android builds synced from the same commit and shared `src/` tree.

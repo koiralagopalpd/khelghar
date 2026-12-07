@@ -1,50 +1,47 @@
-# Khelghar Cloudflare setup
+# G CHAUTARI Cloudflare Setup
 
-The application uses Cloudflare Pages Functions, D1, and a separate Durable Objects Worker. Static files bypass the API function.
+The application uses Cloudflare Pages Functions / Workers, D1, R2, and Durable Objects (`GAME_ROOMS`). Static assets are served directly.
 
 ## Pages build
 - Build command: `npm run build`
 - Output directory: `dist`
 - Branch: `main`
 
-## D1
-Database: `khelghar-db`; Pages production binding: `DB`.
-Run migrations in order:
+## D1 Migrations
+Database: `khelghar-db`; Production binding: `DB`.
+Run migrations in order (`npx wrangler d1 execute khelghar-db --remote --file=<path>`):
 1. `migrations/0001_cloudflare_core.sql`
 2. `migrations/0002_query_indexes.sql`
 3. `migrations/0003_private_chat_objects.sql`
+4. `migrations/0004_g_chat_history.sql`
+5. `migrations/0005_g_family_profiles.sql`
+6. `migrations/0006_auth_verification_and_calls.sql`
+7. `migrations/0007_push_subscriptions.sql`
+8. `migrations/0008_g_family_child_settings.sql`
+9. `migrations/0009_group_room_chat.sql`
+10. `migrations/0010_messenger_safety_auth.sql`
 
 ## Durable Objects
 Deploy `wrangler-room.jsonc` using `npx wrangler deploy --config wrangler-room.jsonc`.
-Pages production binding:
+Production binding:
 - `GAME_ROOMS` → class `GameRoomHub` in script `khelghar-room-hub`
 
-Durable Objects remain dedicated to game rooms and realtime signaling. Private Chat media/payloads must not be stored in Durable Objects.
+Durable Objects remain dedicated to game rooms, presence/typing/read realtime sockets, and WebRTC signaling. Private Chat media/payloads are stored in R2 + local IndexedDB.
 
-## R2 for Private Chat
-Create an R2 bucket named `khelghar-private-chat`. In Pages → Settings → Bindings → Add → R2 bucket (production), bind:
+## R2 for Private Chat & Avatars
+Create an R2 bucket named `khelghar-private-chat`. Bind:
 - Variable name: `CHAT_MEDIA`
 - R2 bucket: `khelghar-private-chat`
 
-Private Chat payloads (text, photos, videos, voice and other files) are stored as R2 objects while awaiting local delivery. D1 stores only routing/acknowledgement metadata. Browser IndexedDB stores each participant's local copy. An R2 object is eligible for deletion only after both sender and recipient have acknowledged local storage. Offline recipients are not expired merely because 24 hours elapsed.
-
-## Variables and secrets
-- `APP_ORIGIN`: canonical site origin
-- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: optional Google sign-in
+## Variables and Secrets
+Configure in Cloudflare Dashboard (or via `wrangler secret put`):
+- `APP_ORIGIN`: canonical site origin (`https://khelghar-b8z.pages.dev`)
+- `GEMINI_API_KEY`: Gemini API key for G Live voice WebSocket proxy (`/ws/g/live`) and fallback
+- `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`: Google OAuth login (web + Android `gchautari://auth`)
+- `TURN_KEY_ID` & `TURN_KEY_API_TOKEN`: Cloudflare TURN server credentials for WebRTC calls across mobile networks
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: Web Push notification keys
+- `RESEND_API_KEY` & `EMAIL_FROM`: Email OTP delivery for forgot-password resets (`/api/auth/forgot-password`)
+- `FCM_SERVICE_ACCOUNT_JSON`: Single-line Firebase Service Account JSON for Android FCM v1 push notifications (`calls_channel` / `messages_channel`)
 
 ## Health check
-Open `/api/health`; expect `ok: true`, `d1: true`, and `durableObjects: true`. R2 availability will be reported separately once the Private Chat delivery API is deployed.
-
-No KV namespace, Firebase, or R2 binding is needed for game-room state. R2 is specifically for Private Chat payload delivery.
-
-## G AI (free Cloudflare Workers AI)
-In Cloudflare Dashboard → Workers & Pages → `khelghar` Pages project → Settings → Production → Bindings → Add → Workers AI, add:
-- Variable name: `AI`
-- Variable name: `AI` (exactly)
-- Select your Workers AI resource
-
-Then save and redeploy the Pages project. The binding is not active until a deployment after saving it.
-
-G uses `@cf/google/gemma-4-26b-a4b-it` through this binding. No third-party API key is required. Cloudflare's Free plan includes 10,000 Neurons per day; usage stops when the free daily allocation is exhausted. The application also caps G at 40 requests per account profile per day and 200 requests across the app per UTC day to help protect the free allocation. These are app-level request caps, not a guarantee of exact neuron consumption.
-
-G chat text and approved profile/family context are sent to Cloudflare Workers AI for inference. Cloudflare states that Workers AI customer content is not used to train models and is not retained after standard stateless inference, except where the app stores conversation history in its own D1 database. G chat history is stored in D1 per adult profile or child family-member record.
+Open `/api/health`; expect `ok: true`, `d1: true`, `durableObjects: true`, and `r2: true`.

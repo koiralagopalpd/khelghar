@@ -6,12 +6,17 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Copy,
+  CornerUpLeft,
+  Download,
+  Flag,
   Gamepad2,
   MessageSquare,
   MoreVertical,
   Music2,
   Phone,
   RotateCcw,
+  ShieldBan,
   Volume2,
   VolumeX,
   Video,
@@ -21,6 +26,7 @@ import {
   Square,
   Search,
   Send,
+  UserMinus,
   UserPlus,
   Users,
   User,
@@ -28,6 +34,7 @@ import {
 } from 'lucide-react';
 import {
   ChatMessage,
+  ChatReplyPreview,
   ChatThread,
   FriendRequest,
   GAMES_CATALOG,
@@ -36,19 +43,24 @@ import {
   UserProfile,
 } from '../types/game';
 import {
+  blockUser,
   clearGChatHistory,
   createGameRoom,
   addKhelgharToGroupRoom,
+  deleteSentMessage,
   findUserByUsername,
   getFriendsProfiles,
   getServerNowMs,
   getUserProfile,
   isUserOnline,
   joinGameRoomByCode,
+  markChatRead,
   removeFriendRequest,
+  reportUser,
   respondFriendRequest,
   retryPrivateChatMessage,
   sendChatMessage,
+  sendChatTypingSignal,
   sendPrivateChatFile,
   deleteChatHistory,
   sendFriendRequest,
@@ -149,6 +161,54 @@ function formatDurationClock(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function formatLastSeen(user: UserProfile, nowTick: number): string {
+  if (isUserOnline(user, nowTick)) return 'Online';
+  const lastMs = toMillis(user.lastSeenAt || user.updatedAt);
+  if (!lastMs) return 'Offline';
+  const diffMin = Math.max(1, Math.floor((nowTick - lastMs) / 60_000));
+  if (diffMin < 60) return `अन्तिम पटक ${diffMin} मिनेट अघि`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `अन्तिम पटक ${diffHr} घण्टा अघि`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay === 1) return 'अन्तिम पटक हिजो';
+  return `अन्तिम पटक ${diffDay} दिन अघि`;
+}
+
+const AvatarBadge: React.FC<{
+  user: Pick<UserProfile, 'uid' | 'displayName' | 'avatarColor' | 'avatarUrl'>;
+  sizeClass: string;
+  textClass?: string;
+  ringClass?: string;
+  isAi?: boolean;
+}> = ({ user, sizeClass, textClass = 'text-sm', ringClass = 'ring-1 ring-white/15', isAi = false }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [user.avatarUrl]);
+  const showImage = Boolean(user.avatarUrl && !imgFailed && !isAi);
+  return (
+    <div
+      className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold text-white ${sizeClass} ${textClass} ${ringClass} ${
+        isAi ? 'bg-gradient-to-br from-violet-500 to-cyan-500 shadow-md' : ''
+      }`}
+      style={isAi ? undefined : { backgroundColor: user.avatarColor || '#059669' }}
+    >
+      {showImage ? (
+        <img
+          src={apiUrl(user.avatarUrl!)}
+          alt=""
+          className="h-full w-full object-cover"
+          onError={() => setImgFailed(true)}
+        />
+      ) : isAi ? (
+        'G'
+      ) : (
+        user.displayName.slice(0, 1).toUpperCase()
+      )}
+    </div>
+  );
+};
+
 const renderInlineGText = (line: string): React.ReactNode[] => {
   const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return tokens.map((part, idx) => {
@@ -194,7 +254,10 @@ const VoicePreviewPlayer: React.FC<{ file: File }> = ({ file }) => {
   return url ? <audio controls src={url} className="h-10 min-w-0 flex-1" /> : null;
 };
 
-const PrivateAttachment: React.FC<{ item: any }> = ({ item }) => {
+const PrivateAttachment: React.FC<{
+  item: any;
+  onPreviewImage?: (preview: { url: string; name: string }) => void;
+}> = ({ item, onPreviewImage }) => {
   const [url, setUrl] = useState('');
   useEffect(() => {
     if (!(item.blob instanceof Blob)) return;
@@ -206,9 +269,14 @@ const PrivateAttachment: React.FC<{ item: any }> = ({ item }) => {
   const type = String(item.contentType || '');
   if (type.startsWith('image/')) {
     return (
-      <a href={url} target="_blank" rel="noreferrer">
+      <button
+        type="button"
+        onClick={() => onPreviewImage?.({ url, name: item.fileName || 'g-chautari-photo.jpg' })}
+        className="block cursor-zoom-in overflow-hidden rounded-xl"
+        aria-label="फोटो ठूलो बनाएर हेर्नुहोस्"
+      >
         <img src={url} alt={item.fileName || 'फोटो'} className="max-h-60 max-w-full rounded-xl object-contain" />
-      </a>
+      </button>
     );
   }
   if (type.startsWith('video/')) return <video src={url} controls playsInline className="max-h-60 max-w-full rounded-xl" />;
@@ -313,6 +381,20 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<ChatReplyPreview | null>(null);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+  const [showBlockConfirm, setShowBlockConfirm] = useState(false);
+  const [blockingUser, setBlockingUser] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'inappropriate' | 'other'>('harassment');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportingUser, setReportingUser] = useState(false);
+  const [unfriendingUser, setUnfriendingUser] = useState(false);
+  const typingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingSentStateRef = useRef(false);
+  const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [gMode, setGMode] = useState<'child' | 'adult'>(() => {
     try {
       const saved = localStorage.getItem(`gchautari.gMode.${currentUser?.uid || 'default'}`);
@@ -475,6 +557,28 @@ export const SocialDrawer: React.FC<Props> = ({
   }, [isOpen, currentUser?.uid]);
 
   useEffect(() => {
+    if (!currentUser) return;
+    const onOpenChat = (event: Event) => {
+      const detail = (event as CustomEvent<{ actorUid?: string; chatId?: string }>).detail;
+      let targetUid = detail?.actorUid || '';
+      if (!targetUid && detail?.chatId) {
+        targetUid = detail.chatId.split('_').find((uid) => uid && uid !== currentUser.uid) || '';
+      }
+      if (!targetUid) return;
+      void getUserProfile(targetUid)
+        .then((profile) => {
+          if (profile) {
+            setActiveFriend(profile);
+            setTab('chat');
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('khelghar:open-chat', onOpenChat);
+    return () => window.removeEventListener('khelghar:open-chat', onOpenChat);
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
     try {
       if (activeFriend) localStorage.setItem('khelghar.social.friend', JSON.stringify(activeFriend));
       else localStorage.removeItem('khelghar.social.friend');
@@ -589,6 +693,13 @@ export const SocialDrawer: React.FC<Props> = ({
   }, [tab, childMode]);
 
   useEffect(() => {
+    setPeerTyping(false);
+    setReplyingTo(null);
+    setActiveMessageId(null);
+    if (typingSendTimerRef.current) clearTimeout(typingSendTimerRef.current);
+    if (peerTypingClearRef.current) clearTimeout(peerTypingClearRef.current);
+    typingSentStateRef.current = false;
+
     if (!currentUser || !activeFriend || tab !== 'chat') return;
     if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
       let live = true;
@@ -624,14 +735,45 @@ export const SocialDrawer: React.FC<Props> = ({
         ? [currentUser.uid, activeFriend.uid]
         : [activeFriend.uid, currentUser.uid];
     const chatId = `${a}_${b}`;
-    const unsub = subscribeChatMessages(chatId, currentUser.uid, (msgs) => {
-      setMessages(msgs);
-      setTimeout(() => {
-        const feed = feedRef.current;
-        if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
-      }, 60);
-    });
-    return () => unsub();
+    let lastReadSyncAt = 0;
+    const syncRead = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastReadSyncAt < 800) return;
+      lastReadSyncAt = now;
+      void markChatRead(chatId).catch(() => {});
+    };
+    syncRead();
+    const unsub = subscribeChatMessages(
+      chatId,
+      currentUser.uid,
+      (msgs) => {
+        setMessages(msgs);
+        syncRead();
+        setTimeout(() => {
+          const feed = feedRef.current;
+          if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+        }, 60);
+      },
+      {
+        onTyping: (typing) => {
+          setPeerTyping(typing);
+          if (peerTypingClearRef.current) clearTimeout(peerTypingClearRef.current);
+          if (typing) {
+            peerTypingClearRef.current = setTimeout(() => setPeerTyping(false), 3500);
+          }
+        },
+      }
+    );
+    return () => {
+      if (typingSendTimerRef.current) clearTimeout(typingSendTimerRef.current);
+      if (peerTypingClearRef.current) clearTimeout(peerTypingClearRef.current);
+      if (typingSentStateRef.current) {
+        sendChatTypingSignal(chatId, false);
+        typingSentStateRef.current = false;
+      }
+      unsub();
+    };
   }, [currentUser, activeFriend, tab, chatHistoryEpoch, childMode, gMode]);
 
   const handleDeleteChatHistory = async () => {
@@ -649,6 +791,82 @@ export const SocialDrawer: React.FC<Props> = ({
       setInviteError(error instanceof Error ? error.message : 'च्याट इतिहास हटाउन सकिएन।');
     } finally {
       setDeletingChat(false);
+    }
+  };
+
+  const handleUnfriendActiveFriend = async () => {
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || unfriendingUser) return;
+    const req = friendRequests.find(
+      (r) =>
+        r.status === 'accepted' &&
+        ((r.fromUid === currentUser.uid && r.toUid === activeFriend.uid) ||
+          (r.toUid === currentUser.uid && r.fromUid === activeFriend.uid))
+    );
+    if (!req) {
+      setInviteError('साथी सम्बन्ध भेटिएन।');
+      return;
+    }
+    setUnfriendingUser(true);
+    setInviteError('');
+    try {
+      await removeFriendRequest(req.id);
+      setFriends((prev) => prev.filter((f) => f.uid !== activeFriend.uid));
+      setActiveFriend(null);
+      setTab('friends');
+      setStatusMsg(`${activeFriend.displayName} लाई साथी सूचीबाट हटाइयो।`);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'साथी हटाउन सकिएन।');
+    } finally {
+      setUnfriendingUser(false);
+    }
+  };
+
+  const handleBlockActiveFriend = async () => {
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || blockingUser) return;
+    setBlockingUser(true);
+    setInviteError('');
+    try {
+      await blockUser(activeFriend.uid);
+      setFriends((prev) => prev.filter((f) => f.uid !== activeFriend.uid));
+      setShowBlockConfirm(false);
+      setActiveFriend(null);
+      setTab('friends');
+      setStatusMsg(`${activeFriend.displayName} लाई ब्लक गरियो।`);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'ब्लक गर्न सकिएन।');
+    } finally {
+      setBlockingUser(false);
+    }
+  };
+
+  const handleReportActiveFriend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || reportingUser) return;
+    setReportingUser(true);
+    setInviteError('');
+    try {
+      await reportUser(activeFriend.uid, reportReason, reportDetails.trim());
+      setShowReportModal(false);
+      setReportDetails('');
+      setStatusMsg('तपाईंको रिपोर्ट सुरक्षित रूपमा पठाइयो। धन्यवाद!');
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'रिपोर्ट पठाउन सकिएन।');
+    } finally {
+      setReportingUser(false);
+    }
+  };
+
+  const handleDeleteMessageForEveryone = async (m: ChatMessage) => {
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid) return;
+    const chatId = [currentUser.uid, activeFriend.uid].sort().join('_');
+    setActiveMessageId(null);
+    setInviteError('');
+    try {
+      const isPrivateObject = !m.inviteRoomId && !m.inviteGameType;
+      await deleteSentMessage(chatId, m.id, isPrivateObject);
+      setMessages((prev) => prev.filter((item) => item.id !== m.id));
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'सन्देश मेटाउन सकिएन।');
     }
   };
 
@@ -797,12 +1015,21 @@ export const SocialDrawer: React.FC<Props> = ({
       await sendMessageToG(text);
       return;
     }
+    const chatId = [currentUser.uid, activeFriend.uid].sort().join('_');
+    if (typingSendTimerRef.current) clearTimeout(typingSendTimerRef.current);
+    if (typingSentStateRef.current) {
+      sendChatTypingSignal(chatId, false);
+      typingSentStateRef.current = false;
+    }
+    const replyPayload = replyingTo || undefined;
     setChatText('');
+    setReplyingTo(null);
     try {
       await sendChatMessage({
         sender: currentUser,
         recipientUid: activeFriend.uid,
         text,
+        replyTo: replyPayload,
       });
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'सन्देश पठाउन सकिएन।');
@@ -819,8 +1046,10 @@ export const SocialDrawer: React.FC<Props> = ({
     }
     setSendingFile(true);
     setInviteError('');
+    const replyPayload = replyingTo || undefined;
+    setReplyingTo(null);
     try {
-      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file });
+      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file, replyTo: replyPayload });
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'फाइल पठाउन सकिएन।');
     } finally {
@@ -894,8 +1123,10 @@ export const SocialDrawer: React.FC<Props> = ({
     if (!voicePreview || !currentUser || !activeFriend || sendingFile) return;
     setSendingFile(true);
     setInviteError('');
+    const replyPayload = replyingTo || undefined;
+    setReplyingTo(null);
     try {
-      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file: voicePreview });
+      await sendPrivateChatFile({ sender: currentUser, recipientUid: activeFriend.uid, file: voicePreview, replyTo: replyPayload });
       setVoicePreview(null);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'Voice Message पठाउन सकिएन।');
@@ -1214,6 +1445,141 @@ export const SocialDrawer: React.FC<Props> = ({
               document.body
             )}
 
+          {lightboxImage &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-[12500] flex flex-col bg-black/95 p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]"
+                role="dialog"
+                aria-modal="true"
+                aria-label="फोटो पूर्वावलोकन"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setLightboxImage(null);
+                }}
+              >
+                <div className="flex items-center justify-between px-1 pb-3">
+                  <span className="truncate text-xs font-medium text-slate-300">{lightboxImage.name}</span>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={lightboxImage.url}
+                      download={lightboxImage.name}
+                      className="flex h-10 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/20"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>Save</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxImage(null)}
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+                      aria-label="बन्द गर्नुहोस्"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex min-h-0 flex-1 items-center justify-center">
+                  <img
+                    src={lightboxImage.url}
+                    alt={lightboxImage.name}
+                    className="max-h-full max-w-full rounded-xl object-contain"
+                  />
+                </div>
+              </div>,
+              document.body
+            )}
+
+          {showBlockConfirm &&
+            activeFriend &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label="प्रयोगकर्ता ब्लक पुष्टि"
+              >
+                <div className="w-full max-w-sm rounded-2xl border border-rose-400/30 bg-[#141E2B] p-4 shadow-2xl">
+                  <h3 className="text-sm font-bold text-white">{activeFriend.displayName} लाई ब्लक गर्ने?</h3>
+                  <p className="mt-2 text-xs leading-5 text-slate-300">
+                    ब्लक गरिएपछि यो व्यक्तिले तपाईंलाई सन्देश, कल वा खेल निमन्त्रणा पठाउन सक्नेछैन। पछि Profile Settings
+                    बाट Unblock गर्न मिल्छ।
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={blockingUser}
+                      onClick={() => setShowBlockConfirm(false)}
+                      className="h-11 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white"
+                    >
+                      रद्द गर्नुहोस्
+                    </button>
+                    <button
+                      type="button"
+                      disabled={blockingUser}
+                      onClick={() => void handleBlockActiveFriend()}
+                      className="h-11 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {blockingUser ? 'ब्लक हुँदैछ…' : 'ब्लक गर्नुहोस्'}
+                    </button>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+          {showReportModal &&
+            activeFriend &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label="प्रयोगकर्ता रिपोर्ट गर्नुहोस्"
+              >
+                <form
+                  onSubmit={handleReportActiveFriend}
+                  className="w-full max-w-sm space-y-3 rounded-2xl border border-amber-400/30 bg-[#141E2B] p-4 shadow-2xl"
+                >
+                  <h3 className="text-sm font-bold text-white">{activeFriend.displayName} लाई रिपोर्ट गर्नुहोस्</h3>
+                  <select
+                    value={reportReason}
+                    onChange={(e) => setReportReason(e.target.value as any)}
+                    className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3 py-2.5 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                  >
+                    <option value="harassment">दुर्व्यवहार / धम्की (Harassment)</option>
+                    <option value="spam">स्प्याम / अनावश्यक सन्देश (Spam)</option>
+                    <option value="inappropriate">अनुचित सामग्री (Inappropriate Content)</option>
+                    <option value="other">अन्य कारण</option>
+                  </select>
+                  <textarea
+                    rows={3}
+                    maxLength={500}
+                    value={reportDetails}
+                    onChange={(e) => setReportDetails(e.target.value)}
+                    placeholder="थप विवरण लेख्नुहोस् (ऐच्छिक)…"
+                    className="w-full rounded-xl border border-white/15 bg-[#0E141B] p-3 text-xs text-white placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={reportingUser}
+                      onClick={() => setShowReportModal(false)}
+                      className="h-11 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white"
+                    >
+                      रद्द गर्नुहोस्
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={reportingUser}
+                      className="h-11 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {reportingUser ? 'पठाउँदै…' : 'रिपोर्ट पठाउनुहोस्'}
+                    </button>
+                  </div>
+                </form>
+              </div>,
+              document.body
+            )}
+
           <div className="gchautari-social-panel flex h-[100dvh] min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0E141B]">
             {/* Messenger / WhatsApp Header */}
             <header className="relative flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#141E2B]/95 px-3 py-2.5 backdrop-blur-xl">
@@ -1234,17 +1600,11 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
                 ) : activeFriend ? (
                   <div className="relative shrink-0">
-                    <div
-                      className="flex h-10 w-10 items-center justify-center rounded-full text-sm font-bold text-white ring-1 ring-white/15"
-                      style={{
-                        backgroundColor:
-                          activeFriend.uid === KHELGHAR_CONTACT.uid ? '#7C3AED' : activeFriend.avatarColor || '#059669',
-                      }}
-                    >
-                      {activeFriend.uid === KHELGHAR_CONTACT.uid
-                        ? 'G'
-                        : activeFriend.displayName.slice(0, 1).toUpperCase()}
-                    </div>
+                    <AvatarBadge
+                      user={activeFriend}
+                      sizeClass="h-10 w-10"
+                      isAi={activeFriend.uid === KHELGHAR_CONTACT.uid}
+                    />
                     <span
                       className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#141E2B] ${
                         activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick)
@@ -1266,7 +1626,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       className={`truncate text-[11px] font-medium ${
                         activeFriend.uid === KHELGHAR_CONTACT.uid
                           ? 'text-violet-300'
-                          : isUserOnline(activeFriend, nowTick)
+                          : peerTyping || isUserOnline(activeFriend, nowTick)
                             ? 'text-emerald-300'
                             : 'text-slate-400'
                       }`}
@@ -1275,9 +1635,9 @@ export const SocialDrawer: React.FC<Props> = ({
                         ? childMode || gMode === 'child'
                           ? 'बच्चा मोड · सधैँ उपलब्ध'
                           : 'AI साथी · सधैँ उपलब्ध'
-                        : isUserOnline(activeFriend, nowTick)
-                          ? 'Online'
-                          : 'Offline'}
+                        : peerTyping
+                          ? 'लेख्दै हुनुहुन्छ…'
+                          : formatLastSeen(activeFriend, nowTick)}
                     </p>
                   ) : null}
                 </div>
@@ -1308,12 +1668,12 @@ export const SocialDrawer: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={onOpenProfile}
-                    className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-slate-100 active:bg-white/15"
+                    className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06] text-slate-100 active:bg-white/15"
                     aria-label="Profile and settings"
                     title="Profile & Settings"
                   >
                     {currentUser ? (
-                      <span className="text-sm font-bold">{currentUser.displayName.slice(0, 1).toUpperCase()}</span>
+                      <AvatarBadge user={currentUser} sizeClass="h-11 w-11" ringClass="" />
                     ) : (
                       <User className="h-5 w-5" />
                     )}
@@ -1408,7 +1768,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         createPortal(
                           <div
                             ref={chatMenuPortalRef}
-                            className="fixed right-3 top-[4.25rem] z-[10000] w-52 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
+                            className="fixed right-3 top-[4.25rem] z-[10000] w-56 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
                           >
                             <button
                               type="button"
@@ -1435,10 +1795,44 @@ export const SocialDrawer: React.FC<Props> = ({
                                 setShowChatMenu(false);
                                 setShowDeleteConfirm(true);
                               }}
-                              className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15 disabled:opacity-50"
+                              className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
                             >
                               <Trash2 className="h-4 w-4" />
                               {deletingChat ? 'हटाउँदै…' : 'च्याट हिस्ट्री मेटाउनुहोस्'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={unfriendingUser}
+                              onClick={() => {
+                                setShowChatMenu(false);
+                                void handleUnfriendActiveFriend();
+                              }}
+                              className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/15 disabled:opacity-50"
+                            >
+                              <UserMinus className="h-4 w-4" />
+                              साथी हटाउनुहोस् (Unfriend)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowChatMenu(false);
+                                setShowBlockConfirm(true);
+                              }}
+                              className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15"
+                            >
+                              <ShieldBan className="h-4 w-4" />
+                              ब्लक गर्नुहोस् (Block)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowChatMenu(false);
+                                setShowReportModal(true);
+                              }}
+                              className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15"
+                            >
+                              <Flag className="h-4 w-4" />
+                              रिपोर्ट गर्नुहोस् (Report)
                             </button>
                           </div>,
                           document.body
@@ -1548,12 +1942,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   {searchResult && (
                     <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/30 bg-[#172330] p-3">
                       <div className="flex min-w-0 items-center gap-3">
-                        <div
-                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-                          style={{ backgroundColor: searchResult.avatarColor }}
-                        >
-                          {searchResult.displayName.slice(0, 1).toUpperCase()}
-                        </div>
+                        <AvatarBadge user={searchResult} sizeClass="h-11 w-11" ringClass="" />
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold text-white">{searchResult.displayName}</div>
                           <div className="text-xs font-mono text-emerald-300">@{searchResult.username}</div>
@@ -1717,12 +2106,12 @@ export const SocialDrawer: React.FC<Props> = ({
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-3">
                               <div className="relative shrink-0">
-                                <div
-                                  className="flex h-12 w-12 items-center justify-center rounded-full text-base font-bold text-white ring-1 ring-white/10"
-                                  style={{ backgroundColor: fr.avatarColor }}
-                                >
-                                  {fr.displayName.slice(0, 1).toUpperCase()}
-                                </div>
+                                <AvatarBadge
+                                  user={fr}
+                                  sizeClass="h-12 w-12"
+                                  textClass="text-base"
+                                  ringClass="ring-1 ring-white/10"
+                                />
                                 <span
                                   className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0E141B] ${
                                     online ? 'bg-emerald-400' : 'bg-zinc-500'
@@ -1735,12 +2124,25 @@ export const SocialDrawer: React.FC<Props> = ({
                                     {fr.displayName}
                                   </span>
                                   {timeLabel && (
-                                    <span className="shrink-0 text-[11px] tabular-nums text-slate-400">
+                                    <span
+                                      className={`shrink-0 text-[11px] tabular-nums ${
+                                        Number(latestThread?.unreadCount || 0) > 0
+                                          ? 'font-semibold text-emerald-300'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
                                       {timeLabel}
                                     </span>
                                   )}
                                 </div>
-                                <p className="truncate text-[13px] text-slate-400">{preview}</p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="truncate text-[13px] text-slate-400">{preview}</p>
+                                  {Number(latestThread?.unreadCount || 0) > 0 && (
+                                    <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-white">
+                                      {Number(latestThread?.unreadCount) > 99 ? '99+' : latestThread?.unreadCount}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </div>
                             {activeRoom?.status === 'waiting' && online && !activeRoom.playerUids.includes(fr.uid) && (
@@ -1986,6 +2388,15 @@ export const SocialDrawer: React.FC<Props> = ({
                             })();
                             const timeStr = formatBubbleTime(m.createdAt);
 
+                            const canActOnMessage = !isSystemLog;
+                            const isMenuActive = activeMessageId === m.id;
+                            const replyPreviewText =
+                              m.payloadKind === 'voice'
+                                ? '🎤 भ्वाइस सन्देश'
+                                : m.payloadKind === 'file'
+                                  ? `📎 ${m.fileName || 'फाइल'}`
+                                  : m.text;
+
                             return (
                               <React.Fragment key={m.id}>
                                 {showDayDivider && (
@@ -1997,6 +2408,10 @@ export const SocialDrawer: React.FC<Props> = ({
                                 )}
                                 <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                                   <div
+                                    onClick={() => {
+                                      if (!canActOnMessage) return;
+                                      setActiveMessageId((cur) => (cur === m.id ? null : m.id));
+                                    }}
                                     className={`max-w-[82%] space-y-1.5 rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm ${
                                       isMe
                                         ? 'rounded-br-sm bg-[#0B5D4E] text-[#F1FBF7]'
@@ -2005,6 +2420,13 @@ export const SocialDrawer: React.FC<Props> = ({
                                           : 'rounded-bl-sm border border-white/[0.06] bg-[#1B2532] text-[#EDF2F7]'
                                     }`}
                                   >
+                                    {m.replyTo && (
+                                      <div className="rounded-lg border-l-2 border-emerald-300 bg-black/25 px-2.5 py-1.5 text-[11px]">
+                                        <div className="font-semibold text-emerald-200">{m.replyTo.senderName}</div>
+                                        <div className="truncate text-white/75">{m.replyTo.text}</div>
+                                      </div>
+                                    )}
+
                                     {isGameSignal ? (
                                       <div className="flex items-center gap-2">
                                         <span className="text-base">🎮</span>
@@ -2012,14 +2434,15 @@ export const SocialDrawer: React.FC<Props> = ({
                                         <span className="text-xs opacity-90">· {shortSignal.label}</span>
                                       </div>
                                     ) : m.payloadKind === 'file' || m.payloadKind === 'voice' ? (
-                                      <PrivateAttachment item={m} />
+                                      <PrivateAttachment item={m} onPreviewImage={setLightboxImage} />
                                     ) : isGMessage ? (
                                       <div className="space-y-1.5">
                                         <FormattedGText text={m.text} />
                                         <div className="flex justify-end">
                                           <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={(e) => {
+                                              e.stopPropagation();
                                               if (gSpeakingId === m.id) {
                                                 stopGSpeech();
                                                 setGSpeakingId(null);
@@ -2050,7 +2473,8 @@ export const SocialDrawer: React.FC<Props> = ({
                                       <button
                                         type="button"
                                         disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
-                                        onClick={() => {
+                                        onClick={(e) => {
+                                          e.stopPropagation();
                                           onStartAiGame(suggestedGame.id);
                                           onClose();
                                         }}
@@ -2062,21 +2486,25 @@ export const SocialDrawer: React.FC<Props> = ({
                                     {showJoinBtn && (
                                       <button
                                         type="button"
-                                        onClick={() => handleJoinInviteFromChat(m.inviteRoomId)}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleJoinInviteFromChat(m.inviteRoomId);
+                                        }}
                                         className="w-full cursor-pointer rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
                                       >
                                         रुम {m.inviteRoomId} मा जोडिनुहोस् →
                                       </button>
                                     )}
 
-                                    {/* WhatsApp-style inline timestamp & delivery ticks */}
+                                    {/* WhatsApp-style inline timestamp & delivery/seen ticks */}
                                     <div className="flex items-center justify-end gap-1.5 pt-0.5 text-[10px] leading-none opacity-80">
                                       {timeStr && <span className="tabular-nums">{timeStr}</span>}
                                       {isMe && !isGameSignal && activeFriend.uid !== KHELGHAR_CONTACT.uid && m.deliveryStatus && (
                                         m.deliveryStatus === 'failed' ? (
                                           <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={(e) => {
+                                              e.stopPropagation();
                                               if (!currentUser || !activeFriend) return;
                                               setInviteError('');
                                               void retryPrivateChatMessage(m.id, currentUser, activeFriend.uid).catch((err) => {
@@ -2087,8 +2515,10 @@ export const SocialDrawer: React.FC<Props> = ({
                                           >
                                             पुनः पठाउनुहोस्
                                           </button>
+                                        ) : m.deliveryStatus === 'seen' ? (
+                                          <CheckCheck className="h-3.5 w-3.5 text-sky-300" aria-label="हेरियो" />
                                         ) : m.deliveryStatus === 'delivered' ? (
-                                          <CheckCheck className="h-3.5 w-3.5 text-sky-300" aria-label="प्राप्त भयो" />
+                                          <CheckCheck className="h-3.5 w-3.5 text-slate-300" aria-label="प्राप्त भयो" />
                                         ) : m.deliveryStatus === 'stored' ? (
                                           <Check className="h-3.5 w-3.5 text-emerald-200" aria-label="पठाइयो" />
                                         ) : (
@@ -2097,10 +2527,66 @@ export const SocialDrawer: React.FC<Props> = ({
                                       )}
                                     </div>
                                   </div>
+
+                                  {isMenuActive && (
+                                    <div className="mt-1 flex items-center gap-1 rounded-xl border border-white/10 bg-[#141E2B] px-1.5 py-1 text-[11px] shadow-lg">
+                                      {activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setReplyingTo({
+                                              id: m.id,
+                                              senderName: isMe ? 'तपाईं' : activeFriend.displayName,
+                                              text: replyPreviewText.slice(0, 120),
+                                            });
+                                            setActiveMessageId(null);
+                                          }}
+                                          className="flex items-center gap-1 rounded-lg px-2 py-1 text-emerald-200 hover:bg-white/10"
+                                        >
+                                          <CornerUpLeft className="h-3 w-3" />
+                                          <span>जवाफ</span>
+                                        </button>
+                                      )}
+                                      {m.text && m.payloadKind !== 'file' && m.payloadKind !== 'voice' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            navigator.clipboard?.writeText(m.text).catch(() => {});
+                                            setActiveMessageId(null);
+                                            setStatusMsg('सन्देश कपी भयो।');
+                                          }}
+                                          className="flex items-center gap-1 rounded-lg px-2 py-1 text-slate-200 hover:bg-white/10"
+                                        >
+                                          <Copy className="h-3 w-3" />
+                                          <span>कपी</span>
+                                        </button>
+                                      )}
+                                      {isMe && activeFriend.uid !== KHELGHAR_CONTACT.uid && m.deliveryStatus !== 'failed' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteMessageForEveryone(m)}
+                                          className="flex items-center gap-1 rounded-lg px-2 py-1 text-rose-300 hover:bg-rose-500/15"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                          <span>मेटाउनुहोस्</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </React.Fragment>
                             );
                           })
+                        )}
+
+                        {activeFriend.uid !== KHELGHAR_CONTACT.uid && peerTyping && (
+                          <div className="flex flex-col items-start">
+                            <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-white/[0.06] bg-[#1B2532] px-3.5 py-2.5 text-xs text-slate-300">
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-300" />
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-300 [animation-delay:150ms]" />
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-300 [animation-delay:300ms]" />
+                            </div>
+                          </div>
                         )}
 
                         {activeFriend.uid === KHELGHAR_CONTACT.uid && gSending && (
@@ -2128,6 +2614,23 @@ export const SocialDrawer: React.FC<Props> = ({
                             setGVoiceOpen(false);
                           }}
                         />
+                      )}
+
+                      {replyingTo && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border-l-2 border-emerald-400 bg-[#141E2B] px-3 py-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-emerald-300">{replyingTo.senderName} लाई जवाफ</div>
+                            <div className="truncate text-slate-300">{replyingTo.text}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyingTo(null)}
+                            className="shrink-0 rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                            aria-label="जवाफ रद्द गर्नुहोस्"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
                       )}
 
                       {/* WhatsApp / Messenger Composer */}
@@ -2229,7 +2732,30 @@ export const SocialDrawer: React.FC<Props> = ({
                               value={chatText}
                               disabled={gSending}
                               maxLength={activeFriend.uid === KHELGHAR_CONTACT.uid ? 3500 : 500}
-                              onChange={(e) => setChatText(e.target.value)}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setChatText(next);
+                                if (currentUser && activeFriend.uid !== KHELGHAR_CONTACT.uid) {
+                                  const cid = [currentUser.uid, activeFriend.uid].sort().join('_');
+                                  const hasText = Boolean(next.trim());
+                                  if (hasText && !typingSentStateRef.current) {
+                                    typingSentStateRef.current = true;
+                                    sendChatTypingSignal(cid, true);
+                                  }
+                                  if (typingSendTimerRef.current) clearTimeout(typingSendTimerRef.current);
+                                  if (hasText) {
+                                    typingSendTimerRef.current = setTimeout(() => {
+                                      if (typingSentStateRef.current) {
+                                        typingSentStateRef.current = false;
+                                        sendChatTypingSignal(cid, false);
+                                      }
+                                    }, 2200);
+                                  } else if (typingSentStateRef.current) {
+                                    typingSentStateRef.current = false;
+                                    sendChatTypingSignal(cid, false);
+                                  }
+                                }
+                              }}
                               placeholder={
                                 activeFriend.uid === KHELGHAR_CONTACT.uid ? 'G सँग कुरा गर्नुहोस्…' : 'सन्देश लेख्नुहोस्…'
                               }

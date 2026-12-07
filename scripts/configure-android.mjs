@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+const androidRoot = process.env.ANDROID_PROJECT_DIR || 'android';
+const manifestPath = path.join(androidRoot, 'app/src/main/AndroidManifest.xml');
 if (!fs.existsSync(manifestPath)) {
   throw new Error('AndroidManifest.xml not found. Run `npx cap add android` first.');
 }
@@ -17,6 +18,7 @@ const requiredPermissions = [
   '<uses-permission android:name="android.permission.WAKE_LOCK" />',
   '<uses-permission android:name="android.permission.VIBRATE" />',
   '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+  '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
   '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
   '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
 ];
@@ -35,7 +37,7 @@ for (const tag of [...requiredPermissions, ...optionalFeatures]) {
   }
 }
 
-// Configure <activity> with adjustResize for chat keyboard and gchautari://auth deep-link
+// Configure <activity> with adjustResize, lockscreen wake attrs, and gchautari:// deep links
 const activityMatch = xml.match(/<activity\b[\s\S]*?<\/activity>/);
 if (!activityMatch) {
   throw new Error('Main Android activity not found in manifest');
@@ -48,29 +50,78 @@ if (!activityBlock.includes('android:windowSoftInputMode=')) {
   activityBlock = activityBlock.replace(/android:windowSoftInputMode="[^"]*"/, 'android:windowSoftInputMode="adjustResize"');
 }
 
-if (!activityBlock.includes('android:scheme="gchautari"')) {
-  const intentFilter = [
-    '<intent-filter android:label="G CHAUTARI authentication">',
-    '    <action android:name="android.intent.action.VIEW" />',
-    '    <category android:name="android.intent.category.DEFAULT" />',
-    '    <category android:name="android.intent.category.BROWSABLE" />',
-    '    <data android:scheme="gchautari" android:host="auth" />',
-    '</intent-filter>',
-  ].join('\n            ');
-  activityBlock = activityBlock.replace('</activity>', `            ${intentFilter}\n        </activity>`);
+if (!activityBlock.includes('android:showWhenLocked=')) {
+  activityBlock = activityBlock.replace('<activity', '<activity\n            android:showWhenLocked="true"');
+}
+if (!activityBlock.includes('android:turnScreenOn=')) {
+  activityBlock = activityBlock.replace('<activity', '<activity\n            android:turnScreenOn="true"');
+}
+
+const deepLinkHosts = [
+  { host: 'auth', label: 'G CHAUTARI authentication' },
+  { host: 'call', label: 'G CHAUTARI incoming call' },
+  { host: 'chat', label: 'G CHAUTARI chat link' },
+];
+
+for (const item of deepLinkHosts) {
+  const hasHost =
+    activityBlock.includes(`android:scheme="gchautari"`) &&
+    activityBlock.includes(`android:host="${item.host}"`);
+  if (!hasHost) {
+    const intentFilter = [
+      `<intent-filter android:label="${item.label}">`,
+      '    <action android:name="android.intent.action.VIEW" />',
+      '    <category android:name="android.intent.category.DEFAULT" />',
+      '    <category android:name="android.intent.category.BROWSABLE" />',
+      `    <data android:scheme="gchautari" android:host="${item.host}" />`,
+      '</intent-filter>',
+    ].join('\n            ');
+    activityBlock = activityBlock.replace('</activity>', `            ${intentFilter}\n        </activity>`);
+  }
 }
 
 xml = xml.replace(activityMatch[0], activityBlock);
 fs.writeFileSync(manifestPath, xml);
 
 const verifiedXml = fs.readFileSync(manifestPath, 'utf8');
-for (const perm of ['RECORD_AUDIO', 'CAMERA', 'MODIFY_AUDIO_SETTINGS', 'gchautari']) {
-  if (!verifiedXml.includes(perm)) {
-    throw new Error(`AndroidManifest.xml verification failed for ${perm}`);
+for (const token of [
+  'RECORD_AUDIO',
+  'CAMERA',
+  'MODIFY_AUDIO_SETTINGS',
+  'POST_NOTIFICATIONS',
+  'USE_FULL_SCREEN_INTENT',
+  'android:host="auth"',
+  'android:host="call"',
+  'android:host="chat"',
+]) {
+  if (!verifiedXml.includes(token)) {
+    throw new Error(`AndroidManifest.xml verification failed for ${token}`);
   }
 }
 
-// Find MainActivity.java and inject WebView media playback, system bar polish, and native audio routing bridge
+// Configure Gradle for optional Firebase Messaging (safe when google-services.json is absent)
+const rootGradlePath = path.join(androidRoot, 'build.gradle');
+if (fs.existsSync(rootGradlePath)) {
+  let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
+  if (!rootGradle.includes('com.google.gms:google-services') && rootGradle.includes('dependencies {')) {
+    rootGradle = rootGradle.replace(
+      'dependencies {',
+      "dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'"
+    );
+    fs.writeFileSync(rootGradlePath, rootGradle);
+  }
+}
+
+const appGradlePath = path.join(androidRoot, 'app/build.gradle');
+if (fs.existsSync(appGradlePath)) {
+  let appGradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!appGradle.includes("file('google-services.json').exists()")) {
+    appGradle = `${appGradle.trimEnd()}\n\nif (file('google-services.json').exists()) {\n    apply plugin: 'com.google.gms.google-services'\n}\n`;
+    fs.writeFileSync(appGradlePath, appGradle);
+  }
+}
+
+// Find MainActivity.java and inject WebView media playback, channels, deep-link routing, and call bridge
 function findMainActivity(dir) {
   if (!fs.existsSync(dir)) return null;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -85,9 +136,9 @@ function findMainActivity(dir) {
   return null;
 }
 
-const mainActivityPath = findMainActivity('android/app/src/main/java');
+const mainActivityPath = findMainActivity(path.join(androidRoot, 'app/src/main/java'));
 if (!mainActivityPath) {
-  throw new Error('MainActivity.java not found under android/app/src/main/java');
+  throw new Error(`MainActivity.java not found under ${path.join(androidRoot, 'app/src/main/java')}`);
 }
 
 const existingMainActivity = fs.readFileSync(mainActivityPath, 'utf8');
@@ -97,25 +148,39 @@ const pkgName = pkgMatch ? pkgMatch[1].trim() : 'com.gchautari.app';
 const patchedMainActivity = `package ${pkgName};
 
 import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int NOTIFICATION_PERMISSION_CODE = 4201;
+    private static final String CALLS_CHANNEL_ID = "calls_channel";
+    private static final String MESSAGES_CHANNEL_ID = "messages_channel";
+    private static final int DEFAULT_CALL_NOTIFICATION_ID = 7001;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -123,14 +188,16 @@ public class MainActivity extends BridgeActivity {
 
         Window window = getWindow();
         if (window != null) {
-            window.setStatusBarColor(Color.parseColor("#10141D"));
-            window.setNavigationBarColor(Color.parseColor("#10141D"));
+            window.setStatusBarColor(Color.parseColor("#0E141B"));
+            window.setNavigationBarColor(Color.parseColor("#0E141B"));
             WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, window.getDecorView());
             if (insetsController != null) {
                 insetsController.setAppearanceLightStatusBars(false);
                 insetsController.setAppearanceLightNavigationBars(false);
             }
         }
+
+        createNotificationChannels();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
@@ -145,6 +212,79 @@ public class MainActivity extends BridgeActivity {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_CODE);
             }
+        }
+
+        dispatchRouteIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        dispatchRouteIntent(intent);
+    }
+
+    private void createNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+
+        NotificationChannel callsChannel = new NotificationChannel(
+            CALLS_CHANNEL_ID,
+            "Incoming Voice & Video Calls",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        callsChannel.setDescription("High-priority incoming audio and video calls from friends.");
+        callsChannel.enableVibration(true);
+        callsChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        AudioAttributes ringAttr = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+        callsChannel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), ringAttr);
+        manager.createNotificationChannel(callsChannel);
+
+        NotificationChannel messagesChannel = new NotificationChannel(
+            MESSAGES_CHANNEL_ID,
+            "Chat Messages & Friend Requests",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        messagesChannel.setDescription("Private messages and social notifications.");
+        messagesChannel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        manager.createNotificationChannel(messagesChannel);
+    }
+
+    private void dispatchRouteIntent(Intent intent) {
+        if (intent == null) return;
+        String chatId = intent.getStringExtra("chatId");
+        String peerUid = intent.getStringExtra("peerUid");
+        Uri data = intent.getData();
+        if (data != null && "gchautari".equals(data.getScheme())) {
+            String host = data.getHost();
+            if ("chat".equals(host) || "call".equals(host)) {
+                String pathSeg = data.getLastPathSegment();
+                if ((peerUid == null || peerUid.isEmpty()) && pathSeg != null) {
+                    peerUid = pathSeg;
+                }
+                String queryChat = data.getQueryParameter("chatId");
+                if ((chatId == null || chatId.isEmpty()) && queryChat != null) {
+                    chatId = queryChat;
+                }
+            }
+        }
+        if ((chatId == null || chatId.isEmpty()) && (peerUid == null || peerUid.isEmpty())) return;
+        if (this.bridge == null || this.bridge.getWebView() == null) return;
+        try {
+            JSONObject detail = new JSONObject();
+            if (chatId != null && !chatId.isEmpty()) detail.put("chatId", chatId);
+            if (peerUid != null && !peerUid.isEmpty()) detail.put("peerUid", peerUid);
+            final String js = "window.dispatchEvent(new CustomEvent('khelghar:open-chat', { detail: " + detail.toString() + " }));";
+            this.bridge.getWebView().postDelayed(() -> {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    this.bridge.getWebView().evaluateJavascript(js, null);
+                }
+            }, 450);
+        } catch (Exception ignored) {
         }
     }
 
@@ -179,6 +319,73 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void showIncomingCall(final String callId, final String callerName, final String mode) {
+            runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        return;
+                    }
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        @SuppressWarnings("deprecation")
+                        PowerManager.WakeLock wl = pm.newWakeLock(
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "gchautari:incoming_call"
+                        );
+                        wl.acquire(10000L);
+                    }
+                    Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
+                    launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    if (callId != null && !callId.isEmpty()) {
+                        launchIntent.putExtra("callId", callId);
+                    }
+                    PendingIntent pendingIntent = PendingIntent.getActivity(
+                        MainActivity.this,
+                        DEFAULT_CALL_NOTIFICATION_ID,
+                        launchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    );
+                    String safeName = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "साथी";
+                    String callKind = "video".equalsIgnoreCase(mode) ? "भिडियो कल आउँदैछ..." : "अडियो कल आउँदैछ...";
+                    NotificationCompat.Builder builder = new NotificationCompat.Builder(MainActivity.this, CALLS_CHANNEL_ID)
+                        .setSmallIcon(getApplicationInfo().icon)
+                        .setContentTitle(safeName)
+                        .setContentText(callKind)
+                        .setPriority(NotificationCompat.PRIORITY_MAX)
+                        .setCategory(NotificationCompat.CATEGORY_CALL)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setOngoing(true)
+                        .setAutoCancel(true)
+                        .setContentIntent(pendingIntent)
+                        .setFullScreenIntent(pendingIntent, true);
+
+                    NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (manager != null) {
+                        int nid = (callId != null && !callId.isEmpty()) ? Math.abs(callId.hashCode()) : DEFAULT_CALL_NOTIFICATION_ID;
+                        manager.notify(nid, builder.build());
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearIncomingCall(final String callId) {
+            runOnUiThread(() -> {
+                try {
+                    NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (manager == null) return;
+                    if (callId != null && !callId.isEmpty()) {
+                        manager.cancel(Math.abs(callId.hashCode()));
+                    }
+                    manager.cancel(DEFAULT_CALL_NOTIFICATION_ID);
+                } catch (Exception ignored) {
+                }
+            });
+        }
     }
 }
 `;
@@ -186,7 +393,7 @@ public class MainActivity extends BridgeActivity {
 fs.writeFileSync(mainActivityPath, patchedMainActivity);
 
 // Configure adaptive G CHAUTARI launcher icon vectors so the APK does not show the default Capacitor icon
-const resDir = 'android/app/src/main/res';
+const resDir = path.join(androidRoot, 'app/src/main/res');
 if (fs.existsSync(resDir)) {
   const drawableDir = path.join(resDir, 'drawable');
   const mipmapV26Dir = path.join(resDir, 'mipmap-anydpi-v26');
@@ -200,9 +407,9 @@ if (fs.existsSync(resDir)) {
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#10141D" android:pathData="M0,0h108v108h-108z" />
-    <path android:fillColor="#0E7490" android:fillAlpha="0.35" android:pathData="M0,0L108,0L108,58Q54,82 0,48Z" />
-    <path android:fillColor="#4F46E5" android:fillAlpha="0.28" android:pathData="M0,108L108,108L108,54Q54,76 0,92Z" />
+    <path android:fillColor="#0E141B" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#10B981" android:fillAlpha="0.32" android:pathData="M0,0L108,0L108,58Q54,82 0,48Z" />
+    <path android:fillColor="#0E7490" android:fillAlpha="0.28" android:pathData="M0,108L108,108L108,54Q54,76 0,92Z" />
 </vector>
 `
   );
@@ -215,8 +422,8 @@ if (fs.existsSync(resDir)) {
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#162231"
-        android:strokeColor="#22D3EE"
+        android:fillColor="#141E2B"
+        android:strokeColor="#10B981"
         android:strokeWidth="2.5"
         android:pathData="M54,22C71.67,22 86,36.33 86,54C86,71.67 71.67,86 54,86C36.33,86 22,71.67 22,54C22,36.33 36.33,22 54,22Z" />
     <path
@@ -236,4 +443,4 @@ if (fs.existsSync(resDir)) {
   fs.writeFileSync(path.join(mipmapV26Dir, 'ic_launcher_round.xml'), adaptiveXml);
 }
 
-console.log('Android manifest permissions, adjustResize, WebView audio bridge, deep link, and launcher icon configured.');
+console.log('Android manifest permissions, adjustResize, notification channels, incoming call bridge, conditional Google Services, and launcher icon configured.');

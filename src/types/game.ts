@@ -8,6 +8,8 @@ export interface UserProfile {
   usernameLower: string;
   displayName: string;
   avatarColor: string;
+  avatarUrl?: string;
+  lastSeenAt?: unknown;
   totalScore: number;
   wins: number;
   losses: number;
@@ -41,8 +43,15 @@ export interface ChatThread {
   lastMessage: string;
   lastSenderUid: string;
   lastMessageAt?: unknown;
+  unreadCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface ChatReplyPreview {
+  id: string;
+  text: string;
+  senderName: string;
 }
 
 export interface ChatMessage {
@@ -57,9 +66,11 @@ export interface ChatMessage {
   payloadKind?: 'text' | 'file' | 'voice';
   fileName?: string;
   contentType?: string;
-  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered';
+  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered' | 'seen';
   deliveryError?: string;
   blob?: Blob;
+  replyTo?: ChatReplyPreview;
+  deleted?: boolean;
   suggestedGameType?: GameType;
 }
 

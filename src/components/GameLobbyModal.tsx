@@ -243,20 +243,20 @@ export const GameLobbyModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-[#120E0B]/95 flex items-center justify-center p-3">
-      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-amber-500/30 bg-[#1E1712] p-3 shadow-2xl">
+    <div className="fixed inset-0 z-[70] bg-[#0E141B]/95 backdrop-blur-sm flex items-center justify-center p-3">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-emerald-500/25 bg-[#141E2B] p-3.5 shadow-2xl">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-bold text-amber-100">Group Chat Room</h2>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-[#A89682] hover:bg-white/10" aria-label="बन्द गर्नुहोस्">
+          <h2 className="text-sm font-bold text-emerald-100">Group Chat Room</h2>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-white/10 hover:text-white" aria-label="बन्द गर्नुहोस्">
             <X className="w-4 h-4" />
           </button>
         </div>
         {error && <div className="mb-2 rounded-lg bg-rose-500/15 border border-rose-400/40 p-2 text-xs text-rose-200">{error}</div>}
         {pausedRooms.length > 0 && (
-          <section className="mb-3 space-y-2 rounded-xl border border-amber-300/20 bg-[#111B29] p-3">
+          <section className="mb-3 space-y-2 rounded-xl border border-emerald-400/20 bg-[#0E141B] p-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-amber-100">तपाईंका चालु / रोकिएका खेल</h3>
-              <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] text-amber-200">{pausedRooms.length}</span>
+              <h3 className="text-xs font-bold text-emerald-100">तपाईंका चालु / रोकिएका खेल</h3>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-200">{pausedRooms.length}</span>
             </div>
             {pausedRooms.map((room) => {
               const control = (room.gameState?._roomControl || {}) as RoomControlMeta;
@@ -270,18 +270,18 @@ export const GameLobbyModal: React.FC<Props> = ({
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-white">{game?.titleNe || 'Group Game'}</div>
                       <div className="mt-0.5 text-[10px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
-                      <div className={`mt-1 text-[10px] font-medium ${pending ? 'text-amber-300' : active ? 'text-emerald-300' : 'text-slate-300'}`}>
+                      <div className={`mt-1 text-[10px] font-medium ${pending ? 'text-cyan-300' : active ? 'text-emerald-300' : 'text-slate-300'}`}>
                         {waiting ? 'खेलाडीहरू जोडिन पर्खँदै' : pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-col gap-1.5">
                       <button type="button" disabled={loading || pending} onClick={() => waiting ? onRoomJoined(room) : onReopenRoom?.(room)}
-                        className="rounded-lg bg-emerald-600 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40">
+                        className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer">
                         {pending ? 'पर्खनुहोस्…' : waiting ? 'रुममा फर्कनुहोस्' : active ? 'खोल्नुहोस्' : '▶ फेरि खेल्नुहोस्'}
                       </button>
                       <button type="button" disabled={loading} onClick={() => {
                         if (window.confirm('यो Group Room स्थायी रूपमा खारेज गर्ने?')) onDismissRoom?.(room);
-                      }} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40">
+                      }} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40 cursor-pointer">
                         खारेज गर्नुहोस्
                       </button>
                     </div>
@@ -292,7 +292,7 @@ export const GameLobbyModal: React.FC<Props> = ({
           </section>
         )}
         {hasUnresolvedRoom ? (
-          <p className="py-3 text-center text-xs text-amber-200">माथिको खेल खोल्नुहोस् वा खारेज गरेपछि मात्र नयाँ Group Room बनाउन सकिन्छ।</p>
+          <p className="py-3 text-center text-xs text-emerald-200">माथिको खेल खोल्नुहोस् वा खारेज गरेपछि मात्र नयाँ Group Room बनाउन सकिन्छ।</p>
         ) : (
           <>
             <div className="grid grid-cols-4 gap-2">
@@ -302,21 +302,21 @@ export const GameLobbyModal: React.FC<Props> = ({
                   const first = game.playerCounts.find((count) => count > 2);
                   setMaxPlayers(first ?? 3);
                   setError('');
-                }} className={`min-w-0 overflow-hidden rounded-lg border transition-colors ${selectedGame === game.id ? 'border-amber-400 bg-amber-500/15' : 'border-white/10 bg-black/25'}`}>
+                }} className={`min-w-0 overflow-hidden rounded-lg border transition-colors cursor-pointer ${selectedGame === game.id ? 'border-emerald-400 bg-emerald-500/15' : 'border-white/10 bg-[#0E141B]/70'}`}>
                   <img src={game.image} alt="" className="w-full h-14 object-cover" />
-                  <span className="block truncate px-1 py-1 text-[10px] font-semibold text-[#F5EFE6]">{game.titleNe}</span>
+                  <span className="block truncate px-1 py-1 text-[10px] font-semibold text-slate-100">{game.titleNe}</span>
                 </button>
               ))}
             </div>
             {selectedGameMeta && (
               <div className="mt-3 border-t border-white/10 pt-3">
-                <div className="mb-2 text-center text-xs text-[#CBBBA6]">{selectedGameMeta.titleNe} — खेलाडी संख्या छान्नुहोस्</div>
+                <div className="mb-2 text-center text-xs text-slate-300">{selectedGameMeta.titleNe} — खेलाडी संख्या छान्नुहोस्</div>
                 <div className="flex justify-center gap-2">
                   {supportedPlayerCounts.map((count) => (
                     <button key={count} type="button" disabled={loading} onClick={() => {
                       setMaxPlayers(count);
                       void handleCreate(count);
-                    }} className="min-w-16 rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+                    }} className="min-w-16 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">
                       {count}P
                     </button>
                   ))}
@@ -325,7 +325,7 @@ export const GameLobbyModal: React.FC<Props> = ({
             )}
           </>
         )}
-        {loading && <p className="mt-3 text-center text-xs text-amber-200">गेम तयार हुँदैछ…</p>}
+        {loading && <p className="mt-3 text-center text-xs text-emerald-200">गेम तयार हुँदैछ…</p>}
       </div>
     </div>
   );

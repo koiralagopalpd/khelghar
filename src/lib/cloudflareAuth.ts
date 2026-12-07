@@ -169,6 +169,24 @@ export async function signOutCloudflare() {
   }
 }
 
+export async function requestPasswordReset(email: string): Promise<{ message?: string }> {
+  return cloudflareRequest<{ ok: boolean; message?: string }>('/auth/forgot-password', 'POST', { email });
+}
+
+export async function confirmPasswordReset(email: string, code: string, newPassword: string): Promise<void> {
+  await cloudflareRequest('/auth/reset-password', 'POST', { email, code, newPassword });
+  await refresh();
+}
+
+export async function deleteCloudflareAccount(input: { password?: string; confirmText?: string }): Promise<void> {
+  await cloudflareRequest('/auth/account', 'DELETE', input);
+  nativeToken = null;
+  if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' });
+  current = null;
+  ready = true;
+  listeners.forEach((fn) => fn(null));
+}
+
 let deepLinkListenerReady = false;
 async function completeNativeDeepLink(url: string) {
   try {

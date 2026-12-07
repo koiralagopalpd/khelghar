@@ -1804,23 +1804,23 @@ function GameShell() {
 
   return (
     <div
-      className="gchautari-app-shell h-[100dvh] w-full overflow-hidden bg-[#100E13] text-[#F5EFE6] flex flex-col"
+      className="gchautari-app-shell h-[100dvh] w-full overflow-hidden bg-[#0E141B] text-slate-100 flex flex-col"
     >
       {activeGame && (
         <>
       {/* Compact Game HUD Header */}
-      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#18151D]/95 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
+      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#141E2B]/95 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
         <button
           type="button"
           onClick={handleExitGame}
           className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap shrink-0"
         >
           <svg viewBox="0 0 36 36" className="w-8 h-8 shrink-0" aria-hidden="true">
-            <rect x="2" y="2" width="32" height="32" rx="8" fill="#2A1E15" stroke="#D97706" strokeWidth="2" />
-            <path d="M18 7 L28 18 L18 29 L8 18 Z" fill="none" stroke="#F59E0B" strokeWidth="1.8" />
-            <circle cx="18" cy="18" r="4" fill="#E11D48" />
+            <rect x="2" y="2" width="32" height="32" rx="8" fill="#0E141B" stroke="#10B981" strokeWidth="2" />
+            <path d="M18 7 L28 18 L18 29 L8 18 Z" fill="none" stroke="#22D3EE" strokeWidth="1.8" />
+            <circle cx="18" cy="18" r="4" fill="#10B981" />
           </svg>
-          <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-amber-100">
+          <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-emerald-100">
             G CHAUTARI
           </span>
         </button>
@@ -1829,7 +1829,7 @@ function GameShell() {
           <button
             type="button"
             onClick={handleToggleMute}
-            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#D6C7B2] cursor-pointer"
+            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
             title={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
           >
             {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1838,9 +1838,9 @@ function GameShell() {
           <button
             type="button"
             onClick={() => { setSelectedGameForSocial(null); setShowSocialDrawer(true); }}
-            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-[#F5EFE6] flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <MessageSquare className="w-4 h-4 text-amber-400" />
+            <MessageSquare className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">साथी र च्याट</span>
             {pendingFriendCount > 0 && (
               <span className="px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px] font-bold">
@@ -1852,7 +1852,7 @@ function GameShell() {
           <button
             type="button"
             onClick={() => setShowAuthModal(true)}
-            className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <User className="w-4 h-4" />
             <span>
@@ -1867,12 +1867,12 @@ function GameShell() {
 
       {/* Non-blocking Status Banner */}
       {toastBanner && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-xl border shadow-2xl flex items-center gap-3 max-w-[92vw] bg-[#1E1712] border-amber-400/50 text-xs sm:text-sm text-[#FAF5EB]">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-xl border shadow-2xl flex items-center gap-3 max-w-[92vw] bg-[#141E2B] border-emerald-400/40 text-xs sm:text-sm text-slate-100">
           <span>{toastBanner.text}</span>
           <button
             type="button"
             onClick={() => setToastBanner(null)}
-            className="p-0.5 rounded hover:bg-white/10 text-[#A89682] cursor-pointer"
+            className="p-0.5 rounded hover:bg-white/10 text-slate-400 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1881,7 +1881,7 @@ function GameShell() {
 
       {/* Main Viewport: Either Active Game Board OR Chautari Hub */}
       {activeGame ? (
-        <main className="flex-1 min-h-0 flex items-center justify-center bg-[#120E0B] overflow-hidden relative">
+        <main className="flex-1 min-h-0 flex items-center justify-center bg-[#0E141B] overflow-hidden relative">
           {activeGame === 'pasa_ludo' && (
             <PasaLudoGame
               mode={playMode}
@@ -1934,8 +1934,8 @@ function GameShell() {
             />
           )}
           {playMode === 'online' && activeRoom?.status === 'waiting' && (
-            <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-amber-400/40 bg-[#1E1712]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
-              <span className="text-[11px] font-semibold text-amber-100 whitespace-nowrap">
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
+              <span className="text-[11px] font-semibold text-emerald-100 whitespace-nowrap">
                 ⏳ Waiting {activeRoom.players.length}/{activeRoom.maxPlayers}
               </span>
               {activeRoom.hostUid === profile?.uid && activeRoom.players.length === activeRoom.maxPlayers && (
@@ -1952,13 +1952,13 @@ function GameShell() {
       {/* Player A: Choose Exit Type (Pause vs Dismiss) Modal */}
       {showExitChoiceModal && playMode === 'online' && activeRoom && (
         <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border border-amber-400/50 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
-            <PauseCircle className="w-8 h-8 text-amber-300 mx-auto" />
+          <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+            <PauseCircle className="w-8 h-8 text-emerald-300 mx-auto" />
             <div className="space-y-1">
-              <h3 className="font-display text-lg font-bold text-amber-100">
+              <h3 className="font-display text-lg font-bold text-emerald-100">
                 खेलबाट कसरी बाहिरिने?
               </h3>
-              <p className="text-xs text-[#CBBBA6]">
+              <p className="text-xs text-slate-300">
                 तपाईंको अनुरोध अर्को खेलाडीको स्क्रिनमा जानेछ (४५ सेकेन्ड समय)।
               </p>
             </div>
@@ -1966,7 +1966,7 @@ function GameShell() {
               <button
                 type="button"
                 onClick={() => handleRequestOnlineExit('pause')}
-                className="w-full py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <PauseCircle className="w-4 h-4" />
                 <span>खेल रोक्नुहोस् (Pause अनुरोध — पछि Replay गर्न मिल्ने)</span>
@@ -1982,7 +1982,7 @@ function GameShell() {
               <button
                 type="button"
                 onClick={() => setShowExitChoiceModal(false)}
-                className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[#E6D9C7] text-xs font-medium cursor-pointer"
+                className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer"
               >
                 खेलमै फर्कनुहोस् (रद्द)
               </button>
@@ -1997,18 +1997,18 @@ function GameShell() {
         activeControl?.phase === 'exit_pending' &&
         activeControl.exitRequestedByUid === profile?.uid && (
           <div className="fixed inset-0 z-[85] bg-black/75 flex items-center justify-center p-4">
-            <div className="w-full max-w-sm bg-[#1E1712] border border-amber-400/50 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
-              <Clock className="w-8 h-8 text-amber-300 mx-auto" />
-              <h3 className="font-display text-lg font-bold text-amber-100">
+            <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+              <Clock className="w-8 h-8 text-emerald-300 mx-auto" />
+              <h3 className="font-display text-lg font-bold text-emerald-100">
                 {activeControl.exitAction === 'dismiss'
                   ? 'खेल खारेज (Dismiss) अनुरोध पठाइयो'
                   : 'खेल रोक्ने (Pause) अनुरोध पठाइयो'}
               </h3>
-              <p className="text-xs text-[#CBBBA6]">
+              <p className="text-xs text-slate-300">
                 अर्को खेलाडीले स्वीकार गरे{' '}
                 {activeControl.exitAction === 'dismiss' ? 'खेल सधैँका लागि Dismiss हुन्छ' : 'खेल Pause हुन्छ'},
                 अस्वीकार गरे खेल जारी रहन्छ। जवाफ नआए{' '}
-                <span className="font-mono-tabular font-bold text-amber-300">{exitSecondsLeft}s</span>{' '}
+                <span className="font-mono-tabular font-bold text-cyan-300">{exitSecondsLeft}s</span>{' '}
                 पछि स्वतः{' '}
                 {activeControl.exitAction === 'dismiss' ? 'Dismiss' : 'Pause'} भएर बाहिरिन्छ।
               </p>
@@ -2019,8 +2019,8 @@ function GameShell() {
       {/* Player B: Incoming Call-Style Exit Request Popup Anywhere in App */}
       {incomingExitRoom && (
         <div className="fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border-2 border-amber-400/80 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
-            <Clock className="w-9 h-9 text-amber-300 mx-auto animate-pulse" />
+          <div className="w-full max-w-sm bg-[#141E2B] border-2 border-cyan-400/70 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+            <Clock className="w-9 h-9 text-cyan-300 mx-auto animate-pulse" />
             {(() => {
               const ctrl = getRoomControl(incomingExitRoom);
               const meta = GAMES_CATALOG.find((g) => g.id === incomingExitRoom.gameType);
@@ -2028,16 +2028,16 @@ function GameShell() {
               return (
                 <>
                   <div className="space-y-1">
-                    <h3 className="font-display text-lg font-bold text-[#FAF5EB]">
+                    <h3 className="font-display text-lg font-bold text-slate-100">
                       {ctrl?.exitRequestedByName || 'खेलाडी'} ले{' '}
                       {isDismissReq ? 'खेल खारेज (Dismiss)' : 'खेल रोक्न (Pause)'} अनुरोध पठाउनुभयो!
                     </h3>
-                    <p className="text-xs text-amber-200">
+                    <p className="text-xs text-cyan-200">
                       {meta?.titleNe} · Room {incomingExitRoom.roomCode} ·{' '}
                       <span className="font-mono-tabular font-bold">{exitSecondsLeft}s</span>
                     </p>
                   </div>
-                  <p className="text-xs text-[#CBBBA6]">
+                  <p className="text-xs text-slate-300">
                     {isDismissReq
                       ? 'स्वीकार गरे खेल सधैँका लागि खारेज हुन्छ। अस्वीकार गरे खेल जारी रहन्छ।'
                       : 'स्वीकार गरे खेल Pause हुन्छ (पछि Replay गर्न मिल्छ)। अस्वीकार गरे खेल जारी रहन्छ।'}
@@ -2058,7 +2058,7 @@ function GameShell() {
                       type="button"
                       disabled={exitDecisionBusy}
                       onClick={() => handleRespondOnlineExit(incomingExitRoom, false)}
-                      className="py-2.5 px-3 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-[#FAF5EB] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="py-2.5 px-3 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                       <span>अस्वीकार (खेल जारी)</span>
@@ -2074,17 +2074,17 @@ function GameShell() {
       {/* Outgoing 45s Challenge Waiting Modal */}
       {outgoingChallenge && (
         <div className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border border-amber-400/50 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
-            <Gamepad2 className="w-8 h-8 text-amber-300 mx-auto" />
+          <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+            <Gamepad2 className="w-8 h-8 text-emerald-300 mx-auto" />
             <div className="space-y-1">
-              <h3 className="font-display text-lg font-bold text-amber-100">
+              <h3 className="font-display text-lg font-bold text-emerald-100">
                 {outgoingChallenge.targetUser.displayName} लाई खेल अनुरोध पठाइयो
               </h3>
-              <p className="text-xs text-[#CBBBA6]">
+              <p className="text-xs text-slate-300">
                 {GAMES_CATALOG.find((g) => g.id === outgoingChallenge.gameType)?.titleNe} · जवाफको प्रतीक्षा
               </p>
             </div>
-            <div className="font-mono-tabular text-2xl font-bold text-amber-300">
+            <div className="font-mono-tabular text-2xl font-bold text-emerald-300">
               {outgoingSecondsLeft}s
             </div>
             <button
@@ -2094,7 +2094,7 @@ function GameShell() {
                 deleteWaitingRoom(outgoingChallenge.roomId);
                 setOutgoingChallenge(null);
               }}
-              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-[#E6D9C7] cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200 cursor-pointer"
             >
               अनुरोध रद्द गर्नुहोस्
             </button>
@@ -2105,13 +2105,13 @@ function GameShell() {
       {/* Incoming Direct-Screen 45s Challenge Modal */}
       {incomingChallenge && (
         <div className="fixed inset-0 z-[75] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border-2 border-emerald-400/70 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+          <div className="w-full max-w-sm bg-[#141E2B] border-2 border-emerald-400/70 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Gamepad2 className="w-9 h-9 text-emerald-300 mx-auto" />
             <div className="space-y-1">
-              <h3 className="font-display text-lg font-bold text-[#FAF5EB]">
+              <h3 className="font-display text-lg font-bold text-slate-100">
                 {incomingChallenge.fromName} ले खेल चुनौती पठाउनुभयो!
               </h3>
-              <p className="text-xs text-amber-200">
+              <p className="text-xs text-emerald-200">
                 {GAMES_CATALOG.find((g) => g.id === incomingChallenge.room.gameType)?.titleNe} ·{' '}
                 <span className="font-mono-tabular font-bold">{incomingSecondsLeft}s</span>
               </p>
@@ -2141,13 +2141,13 @@ function GameShell() {
       {/* Player A: Waiting 45s on Sent Replay Request */}
       {reopenWaitingRoom && (
         <div className="fixed inset-0 z-[85] bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border border-emerald-400/55 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+          <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/55 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Play className="w-8 h-8 text-emerald-300 mx-auto" />
             <div className="space-y-1">
-              <h3 className="font-display text-lg font-bold text-amber-100">
+              <h3 className="font-display text-lg font-bold text-emerald-100">
                 {reopenWaitingRoom.targetName} लाई Replay अनुरोध पठाइयो
               </h3>
-              <p className="text-xs text-[#CBBBA6]">
+              <p className="text-xs text-slate-300">
                 {GAMES_CATALOG.find((g) => g.id === reopenWaitingRoom.room.gameType)?.titleNe} · जवाफको प्रतीक्षा
               </p>
             </div>
@@ -2157,7 +2157,7 @@ function GameShell() {
             <button
               type="button"
               onClick={handleCancelReopenWaiting}
-              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-[#E6D9C7] cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200 cursor-pointer"
             >
               अनुरोध रद्द गर्नुहोस्
             </button>
@@ -2168,7 +2168,7 @@ function GameShell() {
       {/* Player B: Incoming Call-Style 45s Replay Request Popup Anywhere */}
       {incomingReopenRoom && (
         <div className="fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#1E1712] border-2 border-emerald-400/80 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+          <div className="w-full max-w-sm bg-[#141E2B] border-2 border-emerald-400/80 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Play className="w-9 h-9 text-emerald-300 mx-auto animate-pulse" />
             {(() => {
               const ctrl = getRoomControl(incomingReopenRoom);
@@ -2176,10 +2176,10 @@ function GameShell() {
               return (
                 <>
                   <div className="space-y-1">
-                    <h3 className="font-display text-lg font-bold text-[#FAF5EB]">
+                    <h3 className="font-display text-lg font-bold text-slate-100">
                       {ctrl?.reopenRequestedByName || 'खेलाडी'} ले रोकिएको खेल फेरि खेल्न अनुरोध पठाउनुभयो!
                     </h3>
-                    <p className="text-xs text-amber-200">
+                    <p className="text-xs text-emerald-200">
                       {meta?.titleNe} · Room {incomingReopenRoom.roomCode} ·{' '}
                       <span className="font-mono-tabular font-bold">{incomingReopenSecondsLeft}s</span>
                     </p>
@@ -2256,20 +2256,20 @@ function GameShell() {
 
       {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
         <button type="button" onClick={() => setShowSocialDrawer(true)}
-          className="fixed right-3 top-20 z-[75] flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#1E1712]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
+          className="fixed right-3 top-20 z-[75] flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
           👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
         </button>
       )}
       {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
         <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
           {showGroupRoomChat && (
-            <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-amber-400/30 bg-[#1E1712]/95 shadow-2xl backdrop-blur-md">
+            <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 shadow-2xl backdrop-blur-md">
               <header className="flex items-center justify-between border-b border-white/10 px-3 py-2">
-                <strong className="text-xs text-amber-100">👥 Group Room Chat · {activeRoom.players.length}/{activeRoom.maxPlayers}</strong>
-                <button type="button" onClick={() => setShowGroupRoomChat(false)} className="rounded-md p-1 text-[#CBBBA6] hover:bg-white/10" aria-label="च्याट बन्द"><X className="h-4 w-4" /></button>
+                <strong className="text-xs text-emerald-100">👥 Group Room Chat · {activeRoom.players.length}/{activeRoom.maxPlayers}</strong>
+                <button type="button" onClick={() => setShowGroupRoomChat(false)} className="rounded-md p-1 text-slate-400 hover:bg-white/10" aria-label="च्याट बन्द"><X className="h-4 w-4" /></button>
               </header>
               <div className="max-h-52 min-h-24 space-y-2 overflow-y-auto p-3">
-                {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-[#A89682]">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
+                {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-slate-400">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
                   <div key={message.id} className={`flex ${message.senderUid === profile?.uid ? 'justify-end' : 'justify-start'}`}>
                     <div
                       onContextMenu={(event) => {
@@ -2293,7 +2293,7 @@ function GameShell() {
                       }}
                       onTouchEnd={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
                       onTouchMove={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
-                      className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-amber-600/30 text-amber-50' : 'bg-white/10 text-[#F5EFE6]'}`}
+                      className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-emerald-600/30 text-emerald-50' : 'bg-white/10 text-slate-100'}`}
                     >
                       <div className="mb-0.5 text-[9px] opacity-70">{message.senderUid === profile?.uid ? 'तपाईं' : message.senderName}</div>
                       <p className="break-words text-xs">{message.text}</p>
@@ -2314,13 +2314,13 @@ function GameShell() {
                 void sendGroupRoomChat(activeRoom.id, value).catch(() => showToast('सन्देश पठाउन सकिएन।', 'warn'));
                 setGroupRoomChatDraft('');
               }} className="flex gap-1.5 border-t border-white/10 p-2">
-                <input value={groupRoomChatDraft} onChange={(event) => setGroupRoomChatDraft(event.target.value)} maxLength={240} placeholder="सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400" />
-                <button type="submit" disabled={!groupRoomChatDraft.trim()} className="rounded-lg bg-amber-600 px-3 text-xs font-bold text-white disabled:opacity-40">पठाऊ</button>
+                <input value={groupRoomChatDraft} onChange={(event) => setGroupRoomChatDraft(event.target.value)} maxLength={240} placeholder="सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0E141B] px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400" />
+                <button type="submit" disabled={!groupRoomChatDraft.trim()} className="rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white disabled:opacity-40">पठाऊ</button>
               </form>
             </section>
           )}
-          <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#1E1712]/95 px-3 py-2 text-xs font-bold text-amber-100 shadow-xl">
-            💬 Group Chat {groupRoomMessages.length > 0 && <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] text-black">{groupRoomMessages.length}</span>}
+          <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl">
+            💬 Group Chat {groupRoomMessages.length > 0 && <span className="rounded-full bg-emerald-500 px-1.5 py-0.5 text-[9px] text-slate-950">{groupRoomMessages.length}</span>}
           </button>
         </div>
       )}

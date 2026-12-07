@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; RESEND_API_KEY?:string; EMAIL_FROM?:string; FCM_SERVICE_ACCOUNT_JSON?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 let chatHidesReady:Promise<void>|null=null;
 let pushTableReady:Promise<void>|null=null;
@@ -67,8 +67,108 @@ function joinBytes(...parts:Uint8Array[]){const out=new Uint8Array(parts.reduce(
 async function hkdfBytes(salt:Uint8Array,ikm:Uint8Array,info:Uint8Array,length:number){const key=await crypto.subtle.importKey("raw",ikm as BufferSource,"HKDF",false,["deriveBits"]);return new Uint8Array(await crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:salt as BufferSource,info:info as BufferSource},key,length*8));}
 async function createVapidToken(endpoint:string,env:Env){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)throw new Error("VAPID_PUSH_NOT_CONFIGURED");const audience=new URL(endpoint).origin,now=Math.floor(Date.now()/1000);const header=b64urlEncode(new TextEncoder().encode(JSON.stringify({typ:"JWT",alg:"ES256"})));const payload=b64urlEncode(new TextEncoder().encode(JSON.stringify({aud:audience,exp:now+43200,sub:env.VAPID_SUBJECT||"mailto:admin@khelghar.app"})));const unsigned=header+"."+payload;const key=await crypto.subtle.importKey("pkcs8",b64urlDecode(env.VAPID_PRIVATE_KEY),{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,new TextEncoder().encode(unsigned)));return{token:unsigned+"."+b64urlEncode(sig),publicKey:env.VAPID_PUBLIC_KEY};}
 async function sendWebPush(sub:{endpoint:string;p256dh:string;auth:string},message:unknown,env:Env){const {token,publicKey}=await createVapidToken(sub.endpoint,env);const uaPublic=b64urlDecode(sub.p256dh),auth=b64urlDecode(sub.auth);const recipient=await crypto.subtle.importKey("raw",uaPublic,{name:"ECDH",namedCurve:"P-256"},false,[]);const ephemeral=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);const serverPublic=new Uint8Array(await crypto.subtle.exportKey("raw",ephemeral.publicKey));const shared=new Uint8Array(await crypto.subtle.deriveBits({name:"ECDH",public:recipient},ephemeral.privateKey,256));const ikm=await hkdfBytes(auth,shared,joinBytes(new TextEncoder().encode("WebPush: info\0"),uaPublic,serverPublic),32);const salt=crypto.getRandomValues(new Uint8Array(16));const cek=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: aes128gcm\0"),16);const nonce=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: nonce\0"),12);const plain=joinBytes(new TextEncoder().encode(JSON.stringify(message)),new Uint8Array([2]));const aes=await crypto.subtle.importKey("raw",cek,{name:"AES-GCM"},false,["encrypt"]);const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce,tagLength:128},aes,plain));const record=joinBytes(salt,new Uint8Array([0,0,16,0]),new Uint8Array([serverPublic.length]),serverPublic,encrypted);const response=await fetch(sub.endpoint,{method:"POST",headers:{Authorization:"vapid t="+token+", k="+publicKey,"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream","TTL":"45","Urgency":"high"},body:record});if(response.status===404||response.status===410)return false;if(!response.ok)throw new Error("WEB_PUSH_HTTP_"+response.status);return true;}
-async function sendPushToUser(env:Env,uid:string,payload:unknown):Promise<boolean>{if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return false;await ensurePushTable(env.DB);const rows=await env.DB.prepare("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE uid=?").bind(uid).all<any>();let delivered=false;for(const sub of rows.results||[]){try{const ok=await sendWebPush(sub,payload,env);if(!ok)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(sub.endpoint,uid).run();else delivered=true;}catch{continue;}}return delivered;}
-async function notifyIncomingCall(env:Env,uid:string,event:any,chatId:string):Promise<boolean>{return sendPushToUser(env,uid,{title:"G CHAUTARI · "+(event.mode==="video"?"भिडियो कल":"आवाज कल"),body:(event.fromName||"साथी")+" बाट कल आउँदैछ।",tag:"call-"+event.callId,url:"/?incomingCall="+encodeURIComponent(chatId)+"&callId="+encodeURIComponent(event.callId)});}
+let messengerSafetyReady:Promise<void>|null=null;
+async function ensureMessengerSafetySchema(db:D1Database){
+ if(!messengerSafetyReady)messengerSafetyReady=(async()=>{
+  for(const sql of [
+   "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
+   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''",
+   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_text TEXT NOT NULL DEFAULT ''",
+   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_sender TEXT NOT NULL DEFAULT ''"
+  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+  await db.prepare("CREATE TABLE IF NOT EXISTS password_resets (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS password_resets_email_idx ON password_resets(email,created_at DESC)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS user_blocks (blocker_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, blocked_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY(blocker_uid,blocked_uid))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS user_reports (id TEXT PRIMARY KEY, reporter_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, reason TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS chat_reads (chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, last_read_at INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS fcm_tokens (token TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, platform TEXT NOT NULL DEFAULT 'android', updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS fcm_tokens_uid_idx ON fcm_tokens(uid)").run();
+ })().catch(e=>{messengerSafetyReady=null;throw e;});
+ await messengerSafetyReady;
+}
+async function isBlockedBetween(db:D1Database,uidA:string,uidB:string):Promise<boolean>{
+ await ensureMessengerSafetySchema(db);
+ const row=await db.prepare("SELECT 1 AS blocked FROM user_blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(uidA,uidB,uidB,uidA).first<any>();
+ return Boolean(row?.blocked);
+}
+let cachedFcmAccess:{token:string;expiresAt:number;projectId:string}|null=null;
+function pemToDerBytes(pem:string){
+ const clean=pem.replace(/-----BEGIN[^-]+-----/g,"").replace(/-----END[^-]+-----/g,"").replace(/\s+/g,"");
+ const bin=atob(clean);const bytes=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+ return bytes;
+}
+async function getFcmAccessToken(env:Env){
+ if(!env.FCM_SERVICE_ACCOUNT_JSON)return null;
+ let sa:any;try{sa=JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON);}catch{return null;}
+ if(!sa?.client_email||!sa?.private_key||!sa?.project_id)return null;
+ const now=Math.floor(Date.now()/1000);
+ if(cachedFcmAccess&&cachedFcmAccess.projectId===sa.project_id&&cachedFcmAccess.expiresAt>now+120)return cachedFcmAccess;
+ const header=b64urlEncode(new TextEncoder().encode(JSON.stringify({alg:"RS256",typ:"JWT"})));
+ const claim=b64urlEncode(new TextEncoder().encode(JSON.stringify({iss:sa.client_email,scope:"https://www.googleapis.com/auth/firebase.messaging",aud:"https://oauth2.googleapis.com/token",iat:now,exp:now+3600})));
+ const unsigned=header+"."+claim;
+ const key=await crypto.subtle.importKey("pkcs8",pemToDerBytes(String(sa.private_key)),{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);
+ const sig=new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",key,new TextEncoder().encode(unsigned)));
+ const res=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion:unsigned+"."+b64urlEncode(sig)})});
+ const data=await res.json().catch(()=>({})) as any;
+ if(!res.ok||!data?.access_token)return null;
+ cachedFcmAccess={token:String(data.access_token),expiresAt:now+Number(data.expires_in||3600),projectId:String(sa.project_id)};
+ return cachedFcmAccess;
+}
+async function sendFcmToUser(env:Env,uid:string,payload:{title?:string;body?:string;tag?:string;url?:string;data?:Record<string,string>}):Promise<boolean>{
+ if(!env.FCM_SERVICE_ACCOUNT_JSON)return false;
+ await ensureMessengerSafetySchema(env.DB);
+ const rows=await env.DB.prepare("SELECT token FROM fcm_tokens WHERE uid=?").bind(uid).all<any>();
+ const tokens=(rows.results||[]).map((r:any)=>String(r.token||"")).filter(Boolean);
+ if(!tokens.length)return false;
+ const auth=await getFcmAccessToken(env);
+ if(!auth)return false;
+ const isCall=payload.data?.type==="incoming_call"||String(payload.tag||"").startsWith("call-");
+ let delivered=false;
+ for(const token of tokens){
+  try{
+   const res=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(auth.projectId)+"/messages:send",{
+    method:"POST",
+    headers:{authorization:"Bearer "+auth.token,"content-type":"application/json"},
+    body:JSON.stringify({
+     message:{
+      token,
+      notification:{title:String(payload.title||"G CHAUTARI").slice(0,100),body:String(payload.body||"").slice(0,240)},
+      data:{...(payload.data||{}),...(payload.url?{url:payload.url}:{})},
+      android:{priority:"HIGH",...(isCall?{ttl:"45s"}:{}),notification:{channel_id:isCall?"calls_channel":"messages_channel",tag:String(payload.tag||(isCall?"incoming_call":"message")).slice(0,80),...(isCall?{sound:"default"}:{})}}
+     }
+    })
+   });
+   if(res.ok){delivered=true;continue;}
+   const errTxt=await res.text().catch(()=>"");
+   if(res.status===404||/UNREGISTERED|NOT_FOUND/i.test(errTxt)){
+    await env.DB.prepare("DELETE FROM fcm_tokens WHERE token=? AND uid=?").bind(token,uid).run();
+   }
+  }catch{continue;}
+ }
+ return delivered;
+}
+async function sendPushToUser(env:Env,uid:string,payload:any):Promise<boolean>{
+ let delivered=false;
+ if(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
+  await ensurePushTable(env.DB);
+  const rows=await env.DB.prepare("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE uid=?").bind(uid).all<any>();
+  for(const sub of rows.results||[]){try{const ok=await sendWebPush(sub,payload,env);if(!ok)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(sub.endpoint,uid).run();else delivered=true;}catch{continue;}}
+ }
+ try{const fcmOk=await sendFcmToUser(env,uid,payload);if(fcmOk)delivered=true;}catch{}
+ return delivered;
+}
+async function notifyIncomingCall(env:Env,uid:string,event:any,chatId:string):Promise<boolean>{return sendPushToUser(env,uid,{title:"G CHAUTARI · "+(event.mode==="video"?"भिडियो कल":"आवाज कल"),body:(event.fromName||"साथी")+" बाट कल आउँदैछ।",tag:"call-"+event.callId,url:"/?incomingCall="+encodeURIComponent(chatId)+"&callId="+encodeURIComponent(event.callId),data:{type:"incoming_call",chatId:String(chatId),callId:String(event.callId||""),mode:String(event.mode||"audio"),fromName:String(event.fromName||"साथी")}});}
+async function sendResendOtpEmail(env:Env,toEmail:string,code:string){
+ if(!env.RESEND_API_KEY)return false;
+ const from=env.EMAIL_FROM||"G CHAUTARI <no-reply@khelghar.app>";
+ const res=await fetch("https://api.resend.com/emails",{
+  method:"POST",
+  headers:{authorization:"Bearer "+env.RESEND_API_KEY,"content-type":"application/json"},
+  body:JSON.stringify({from,to:[toEmail],subject:"G CHAUTARI · Password Reset Code",html:`<div style="font-family:sans-serif;padding:16px"><h2>G CHAUTARI पासवर्ड रिसेट कोड</h2><p>तपाईंको पासवर्ड रिसेट गर्न तलको ६ अंकको कोड प्रयोग गर्नुहोस् (१५ मिनेटभित्र मान्य):</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>यदि तपाईंले यो अनुरोध नगर्नुभएको भए यो इमेल बेवास्ता गर्नुहोस्।</p></div>`})
+ });
+ return res.ok;
+}
 
 
 let notificationsReady:Promise<void>|null=null;
@@ -88,7 +188,8 @@ async function ensureCompliance(env:Env){if(!complianceReady)complianceReady=(as
 function validAdultDob(s:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+"T00:00:00Z");if(Number.isNaN(d.getTime())||d.toISOString().slice(0,10)!==s)return false;const n=new Date();let a=n.getUTCFullYear()-d.getUTCFullYear();if(n.getUTCMonth()<d.getUTCMonth()||(n.getUTCMonth()===d.getUTCMonth()&&n.getUTCDate()<d.getUTCDate()))a--;return a>=18&&d.getTime()<=Date.now();}
 async function ensureWsTicketsTable(db:D1Database){await db.prepare("CREATE TABLE IF NOT EXISTS ws_tickets (ticket_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();}
 async function currentUser(req:Request,env:Env){
- const userSelect="SELECT u.uid,u.email,u.username,u.username_lower AS usernameLower,u.display_name AS displayName,u.avatar_color AS avatarColor,u.total_score AS totalScore,u.wins,u.losses,u.games_played AS gamesPlayed,u.ludo_wins AS ludoWins,u.kaudi_wins AS kaudiWins,u.bagh_chal_wins AS baghChalWins,u.carrom_wins AS carromWins,u.is_public_profile AS isPublicProfile,u.email_verified AS emailVerified,u.date_of_birth AS dateOfBirth,u.terms_version AS termsVersion,u.terms_accepted_at AS termsAcceptedAt FROM ";
+ await ensureMessengerSafetySchema(env.DB);
+ const userSelect="SELECT u.uid,u.email,u.username,u.username_lower AS usernameLower,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt,u.total_score AS totalScore,u.wins,u.losses,u.games_played AS gamesPlayed,u.ludo_wins AS ludoWins,u.kaudi_wins AS kaudiWins,u.bagh_chal_wins AS baghChalWins,u.carrom_wins AS carromWins,u.is_public_profile AS isPublicProfile,u.email_verified AS emailVerified,u.date_of_birth AS dateOfBirth,u.terms_version AS termsVersion,u.terms_accepted_at AS termsAcceptedAt FROM ";
  const cookieToken=req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);
  const bearer=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
  const token=bearer||cookieToken;
@@ -122,6 +223,16 @@ export default {
   if(path.startsWith("/api/")){
    try{
     await ensureCompliance(env);
+    await ensureMessengerSafetySchema(env.DB);
+    if(path.startsWith("/api/avatar/")&&req.method==="GET"){
+      if(!env.CHAT_MEDIA)return new Response("Unavailable",{status:404});
+      const avatarUid=decodeURIComponent(path.slice("/api/avatar/".length)).split("?")[0];
+      if(!avatarUid)return new Response("Not found",{status:404});
+      const obj=await env.CHAT_MEDIA.get("avatars/"+avatarUid);
+      if(!obj)return new Response("Not found",{status:404});
+      const headers=new Headers();obj.writeHttpMetadata(headers);headers.set("cache-control","public, max-age=3600");
+      return new Response(obj.body,{headers});
+    }
     if(path==="/api/auth/google/start"&&req.method==="GET"){
       if(!env.GOOGLE_CLIENT_ID)return json({error:"Google OAuth Client ID Cloudflare मा सेट गरिएको छैन।"},503);
       await env.DB.prepare("CREATE TABLE IF NOT EXISTS oauth_states (state_hash TEXT PRIMARY KEY, is_native INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL)").run();
@@ -158,9 +269,98 @@ export default {
     if(path==="/api/auth/session"){const u=await currentUser(req,env);return json({user:u||null,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/complete-legal"&&req.method==="POST"){const u=await currentUser(req,env);if(!u)return json({error:"लगइन आवश्यक छ।"},401);const b=await req.json() as any,dob=String(b.dateOfBirth||"");if(!validAdultDob(dob))return json({error:"१८ वर्ष वा माथिको सही जन्ममिति आवश्यक छ।"},403);if(b.acceptTerms!==true||b.acceptPrivacy!==true)return json({error:"Terms & Conditions र Privacy Policy दुवै स्वीकार गर्नुहोस्।"},400);await env.DB.prepare("UPDATE users SET date_of_birth=COALESCE(date_of_birth,?),terms_version=?,terms_accepted_at=?,updated_at=? WHERE uid=?").bind(dob,LEGAL_VERSION,Date.now(),Date.now(),u.uid).run();return json({ok:true,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]||req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
+    if(path==="/api/auth/forgot-password"&&req.method==="POST"){
+      const b=await req.json().catch(()=>({})) as any,email=String(b.email||"").trim().toLowerCase();
+      if(!/^\S+@\S+\.\S+$/.test(email))return json({error:"सही Email ठेगाना राख्नुहोस्।"},400);
+      if(!env.RESEND_API_KEY)return json({error:"Email पासवर्ड रिसेट सेवा (Resend) अझै सेटअप भएको छैन।"},503);
+      const rateKey="forgot:"+email;
+      if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक कोड मागियो। १० मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
+      await recordRateFailure(env.DB,rateKey,5,600000);
+      const account=await env.DB.prepare("SELECT uid FROM users WHERE email=?").bind(email).first<any>();
+      if(account?.uid){
+        const rnd=new Uint32Array(1);crypto.getRandomValues(rnd);
+        const code=String(rnd[0]%1000000).padStart(6,"0");
+        const now=Date.now();
+        await env.DB.prepare("INSERT INTO password_resets(id,uid,email,code_hash,expires_at,used_at,created_at) VALUES(?,?,?,?,?,NULL,?)").bind(crypto.randomUUID(),account.uid,email,await digest(email+":"+code),now+900000,now).run();
+        const sent=await sendResendOtpEmail(env,email,code);
+        if(!sent)return json({error:"कोड पठाउन सकिएन। कृपया केही बेरपछि प्रयास गर्नुहोस्।"},502);
+      }
+      return json({ok:true,message:"यदि यो Email दर्ता छ भने ६ अंकको कोड पठाइएको छ।"});
+    }
+    if(path==="/api/auth/reset-password"&&req.method==="POST"){
+      const b=await req.json().catch(()=>({})) as any,email=String(b.email||"").trim().toLowerCase(),code=String(b.code||"").trim(),newPassword=String(b.newPassword||"");
+      if(!/^\S+@\S+\.\S+$/.test(email)||!/^\d{6}$/.test(code)||newPassword.length<8||newPassword.length>128)return json({error:"Email, ६ अंकको कोड र ८+ अक्षरको नयाँ Password राख्नुहोस्।"},400);
+      const rateKey="reset:"+email;
+      if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक गलत कोड राखियो। १० मिनेटपछि प्रयास गर्नुहोस्।"},429);
+      const now=Date.now();
+      const row=await env.DB.prepare("SELECT id,uid,code_hash AS codeHash FROM password_resets WHERE email=? AND used_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1").bind(email,now).first<any>();
+      const expected=await digest(email+":"+code);
+      if(!row||row.codeHash!==expected){await recordRateFailure(env.DB,rateKey,6,600000);return json({error:"कोड गलत छ वा समय सकिएको छ।"},400);}
+      await clearRateLimit(env.DB,rateKey);
+      const salt=crypto.getRandomValues(new Uint8Array(16)),hash=await derive(newPassword,salt);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE users SET password_hash=?,password_salt=?,updated_at=? WHERE uid=?").bind(hash,b64(salt),now,row.uid),
+        env.DB.prepare("UPDATE password_resets SET used_at=? WHERE id=?").bind(now,row.id),
+        env.DB.prepare("DELETE FROM sessions WHERE uid=?").bind(row.uid)
+      ]);
+      const token=await session(row.uid,env);
+      return new Response(JSON.stringify({ok:true}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});
+    }
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
+    if(path==="/api/auth/account"&&req.method==="DELETE"){
+      const b=await req.json().catch(()=>({})) as any;
+      const uRow=await env.DB.prepare("SELECT password_hash,password_salt FROM users WHERE uid=?").bind(user.uid).first<any>();
+      if(uRow?.password_hash){
+        const pwd=String(b.password||"");
+        const salt=Uint8Array.from(atob(String(uRow.password_salt||"")),c=>c.charCodeAt(0));
+        if(!pwd||(await derive(pwd,salt))!==uRow.password_hash)return json({error:"खाता हटाउन सही Password लेख्नुहोस्।"},403);
+      }else if(String(b.confirmText||"").trim().toUpperCase()!=="DELETE"){
+        return json({error:"पुष्टिका लागि DELETE टाइप गर्नुहोस्।"},400);
+      }
+      if(env.CHAT_MEDIA){
+        await env.CHAT_MEDIA.delete("avatars/"+user.uid).catch(()=>{});
+        const objs=await env.DB.prepare("SELECT object_key FROM private_chat_objects WHERE sender_uid=? OR recipient_uid=?").bind(user.uid,user.uid).all<any>();
+        for(const o of objs.results||[])await env.CHAT_MEDIA.delete(o.object_key).catch(()=>{});
+      }
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM sessions WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM push_subscriptions WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM fcm_tokens WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM notifications WHERE uid=? OR actor_uid=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM user_blocks WHERE blocker_uid=? OR blocked_uid=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM chat_reads WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM chat_hides WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM g_ai_memories WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
+        env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
+        env.DB.prepare("DELETE FROM g_ai_profiles WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM friend_requests WHERE from_uid=? OR to_uid=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM private_chat_objects WHERE sender_uid=? OR recipient_uid=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM chat_messages WHERE sender_uid=? OR chat_id IN (SELECT id FROM chats WHERE uid_a=? OR uid_b=?)").bind(user.uid,user.uid,user.uid),
+        env.DB.prepare("DELETE FROM chats WHERE uid_a=? OR uid_b=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM users WHERE uid=?").bind(user.uid)
+      ]);
+      return new Response(JSON.stringify({ok:true}),{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});
+    }
     if(path==="/api/auth/ws-ticket"&&req.method==="POST"){await ensureWsTicketsTable(env.DB);const now=Date.now();await env.DB.prepare("DELETE FROM ws_tickets WHERE expires_at<=?").bind(now).run().catch(()=>{});const ticket=b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));await env.DB.prepare("INSERT INTO ws_tickets(ticket_hash,uid,expires_at) VALUES(?,?,?)").bind(await digest(ticket),user.uid,now+60000).run();return json({ticket,expiresIn:60});}
     if(!user.dateOfBirth||user.termsVersion!==LEGAL_VERSION||!user.termsAcceptedAt)return json({error:"एप प्रयोग गर्नुअघि जन्ममिति, Terms & Conditions र Privacy Policy पूरा गर्नुहोस्।",code:"LEGAL_PROFILE_REQUIRED"},403);
+    if(path==="/api/profile/avatar"){
+      if(req.method==="DELETE"){
+        if(env.CHAT_MEDIA)await env.CHAT_MEDIA.delete("avatars/"+user.uid).catch(()=>{});
+        await env.DB.prepare("UPDATE users SET avatar_url='',updated_at=? WHERE uid=?").bind(Date.now(),user.uid).run();
+        return json({ok:true,avatarUrl:""});
+      }
+      if(req.method==="POST"){
+        if(!env.CHAT_MEDIA)return json({error:"फोटो भण्डारण (R2) उपलब्ध छैन।"},503);
+        const contentType=String(req.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+        if(!["image/png","image/jpeg","image/webp"].includes(contentType))return json({error:"PNG, JPG वा WebP फोटो मात्र राख्नुहोस्।"},400);
+        const buf=await req.arrayBuffer();
+        if(!buf.byteLength||buf.byteLength>1.5*1024*1024)return json({error:"फोटो १.५ MB भन्दा सानो हुनुपर्छ।"},413);
+        await env.CHAT_MEDIA.put("avatars/"+user.uid,buf,{httpMetadata:{contentType}});
+        const avatarUrl="/api/avatar/"+encodeURIComponent(user.uid)+"?v="+Date.now();
+        await env.DB.prepare("UPDATE users SET avatar_url=?,updated_at=? WHERE uid=?").bind(avatarUrl,Date.now(),user.uid).run();
+        return json({ok:true,avatarUrl});
+      }
+    }
 
 
     if(path==="/api/family"&&(req.method==="GET"||req.method==="POST")){
@@ -535,6 +735,8 @@ export default {
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/subscribe"&&req.method==="DELETE"){await ensurePushTable(env.DB);const body=await req.json().catch(()=>({})) as any;const endpoint=String(body.endpoint||"");if(endpoint)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(endpoint,user.uid).run();return json({ok:true});}
+    if(path==="/api/push/fcm/subscribe"&&req.method==="POST"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim().slice(0,1024),platform=String(body.platform||"android").slice(0,24);if(!token)return json({error:"Invalid FCM token"},400);await env.DB.prepare("INSERT INTO fcm_tokens(token,uid,platform,updated_at) VALUES(?,?,?,?) ON CONFLICT(token) DO UPDATE SET uid=excluded.uid,platform=excluded.platform,updated_at=excluded.updated_at").bind(token,user.uid,platform,Date.now()).run();return json({ok:true});}
+    if(path==="/api/push/fcm/subscribe"&&req.method==="DELETE"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim();if(token)await env.DB.prepare("DELETE FROM fcm_tokens WHERE token=? AND uid=?").bind(token,user.uid).run();return json({ok:true});}
     if(path==="/api/notifications"&&req.method==="GET"){await ensureNotificationsTable(env.DB);const rows=await env.DB.prepare("SELECT id,type,title,body,actor_uid AS actorUid,actor_name AS actorName,target_id AS targetId,action_data AS actionData,created_at AS createdAt,read_at AS readAt,acted_at AS actedAt FROM notifications WHERE uid=? ORDER BY created_at DESC LIMIT 100").bind(user.uid).all<any>();return json({items:(rows.results||[]).map((r:any)=>({...r,actionData:JSON.parse(r.actionData||"{}")}))});}
     if(path==="/api/notifications/read-all"&&req.method==="POST"){await ensureNotificationsTable(env.DB);await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE uid=?").bind(Date.now(),user.uid).run();return json({ok:true});}
     if(path.startsWith("/api/notifications/")&&req.method==="PATCH"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const body=await req.json().catch(()=>({})) as any;const result=await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=CASE WHEN ?=1 THEN COALESCE(acted_at,?) ELSE acted_at END WHERE id=? AND uid=?").bind(Date.now(),body.acted?1:0,Date.now(),notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
@@ -556,8 +758,13 @@ export default {
         const recipientUid=String(req.headers.get("x-recipient-uid")||"");
         const contentType=(req.headers.get("content-type")||"application/octet-stream").slice(0,160);
         const fileName=decodeURIComponent(req.headers.get("x-file-name")||"").slice(0,180);
+        const replyToId=String(req.headers.get("x-reply-to-id")||"").slice(0,64);
+        let replyToText="";let replyToSender="";
+        try{replyToText=decodeURIComponent(String(req.headers.get("x-reply-to-text")||"")).slice(0,140);}catch{replyToText="";}
+        try{replyToSender=decodeURIComponent(String(req.headers.get("x-reply-to-sender")||"")).slice(0,60);}catch{replyToSender="";}
         const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
         if(!chat||![chat.uid_a,chat.uid_b].includes(recipientUid)||recipientUid===user.uid)return json({error:"Invalid private chat participants"},403);
+        if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।"},403);
         const size=Number(req.headers.get("x-file-size")||req.headers.get("content-length")||0);
         if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
         const id=String(req.headers.get("x-message-id")||crypto.randomUUID());if(!/^[a-f0-9-]{36}$/i.test(id))return json({error:"Invalid message id"},400);const key="private-chat/"+chatId+"/"+id;
@@ -565,7 +772,7 @@ export default {
         await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
         const createdAt=Date.now();
         try{
-          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack) VALUES(?,?,?,?,?,?,?,?,?,1,0)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,createdAt).run();
+          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack,reply_to_id,reply_to_text,reply_to_sender) VALUES(?,?,?,?,?,?,?,?,?,1,0,?,?,?)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,createdAt,replyToId,replyToText,replyToSender).run();
         }catch(error){await env.CHAT_MEDIA.delete(key);throw error;}
         const sender=await env.DB.prepare("SELECT display_name AS displayName,username FROM users WHERE uid=?").bind(user.uid).first<any>();
         const senderName=String(sender?.displayName||sender?.username||"साथी").slice(0,40);
@@ -574,15 +781,16 @@ export default {
         const textPreview=isText?await textContentPromise:"";
         const preview=isText?(textPreview.trim().slice(0,120)||"सन्देश"):isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
         await env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(preview,user.uid,createdAt,createdAt,chatId).run();
-        const notificationAdded=await addNotification(env.DB,{uid:recipientUid,type:"message",title:isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो",body:senderName+" · "+preview,actorUid:user.uid,actorName:senderName,targetId:chatId,actionData:{chatId,messageId:id,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||""},dedupeKey:"message:"+id});if(notificationAdded)await sendPushToUser(env,recipientUid,{title:"G CHAUTARI · "+(isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो"),body:senderName+" ले तपाईंलाई नयाँ सन्देश पठाउनुभयो।",tag:"message-"+id,url:"/?openChat="+encodeURIComponent(chatId)});
+        const notificationAdded=await addNotification(env.DB,{uid:recipientUid,type:"message",title:isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो",body:senderName+" · "+preview,actorUid:user.uid,actorName:senderName,targetId:chatId,actionData:{chatId,messageId:id,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||""},dedupeKey:"message:"+id});if(notificationAdded)await sendPushToUser(env,recipientUid,{title:"G CHAUTARI · "+(isVoice?"Voice message":isText?"नयाँ सन्देश":"फाइल प्राप्त भयो"),body:senderName+" ले तपाईंलाई नयाँ सन्देश पठाउनुभयो।",tag:"message-"+id,url:"/?openChat="+encodeURIComponent(chatId),data:{type:"open_chat",chatId:String(chatId)}});
         const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
-        const message={id,chatId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:preview,inviteRoomId:"",inviteGameType:"",createdAt,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||undefined,contentType};
+        const replyTo=replyToId?{id:replyToId,text:replyToText,senderName:replyToSender}:undefined;
+        const message={id,chatId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:preview,inviteRoomId:"",inviteGameType:"",createdAt,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||undefined,contentType,...(replyTo?{replyTo}:{})};
         await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message})});
         return json({ok:true,id,createdAt});
       }
       if(req.method==="GET"&&parts.length===2){
-        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all();
-        return json({items:rows.results||[]});
+        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt,reply_to_id AS replyToId,reply_to_text AS replyToText,reply_to_sender AS replyToSender FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all<any>();
+        return json({items:(rows.results||[]).map((r:any)=>({...r,...(r.replyToId?{replyTo:{id:r.replyToId,text:r.replyToText||"",senderName:r.replyToSender||""}}:{})}))});
       }
       if(req.method==="GET"&&parts[2]==="status"){
         const chatId=String(url.searchParams.get("chatId")||"");
@@ -597,6 +805,14 @@ export default {
       if(objectId){
         const item=await env.DB.prepare("SELECT * FROM private_chat_objects WHERE id=? AND (sender_uid=? OR recipient_uid=?)").bind(objectId,user.uid,user.uid).first<any>();
         if(!item)return json({error:"Private Chat item not found"},404);
+        if(parts.length===3&&req.method==="DELETE"){
+          if(item.sender_uid!==user.uid)return json({error:"आफ्नो सन्देश मात्र हटाउन मिल्छ।"},403);
+          await env.CHAT_MEDIA.delete(item.object_key).catch(()=>{});
+          await env.DB.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(objectId).run();
+          const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+item.chat_id));
+          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:delete",chatId:item.chat_id,messageId:objectId})}).catch(()=>{});
+          return json({ok:true});
+        }
         if(parts[3]==="content"&&req.method==="GET"){
           const object=await env.CHAT_MEDIA.get(item.object_key);if(!object)return json({error:"Stored content is unavailable"},410);
           const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","no-store");headers.set("content-disposition","attachment");
@@ -638,6 +854,7 @@ export default {
       const type=String(body.type||"");
       const callId=String(body.callId||"");
       if(!toUid||toUid===user.uid||[user.uid,toUid].sort().join("_")!==chatId)return json({error:"Invalid call recipient"},403);
+      if(await isBlockedBetween(env.DB,user.uid,toUid))return json({error:"यो प्रयोगकर्तालाई कल गर्न मिल्दैन।"},403);
       const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
       if(!relationship)return json({error:"You can only call an accepted friend"},403);
       if(!["offer","answer","ice","restart","end","reject"].includes(type)||! /^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
@@ -654,12 +871,12 @@ export default {
       }
       if(type==="end"&&["no_answer","cancelled","offline"].includes(event.reason)){
         const added=await addNotification(env.DB,{uid:toUid,type:"missed_call",title:"मिस्ड कल",body:event.fromName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});
-        if(added)await sendPushToUser(env,toUid,{title:"G CHAUTARI · मिस्ड कल",body:event.fromName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId)});
+        if(added)await sendPushToUser(env,toUid,{title:"G CHAUTARI · मिस्ड कल",body:event.fromName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId),data:{type:"open_chat",chatId:String(chatId)}});
       }else if(type==="reject"&&event.reason==="no_answer"){
         const callerRow=await env.DB.prepare("SELECT display_name,username FROM users WHERE uid=?").bind(toUid).first<any>();
         const callerName=String(callerRow?.display_name||callerRow?.username||"साथी").slice(0,40);
         const added=await addNotification(env.DB,{uid:user.uid,type:"missed_call",title:"मिस्ड कल",body:callerName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:toUid,actorName:callerName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId});
-        if(added)await sendPushToUser(env,user.uid,{title:"G CHAUTARI · मिस्ड कल",body:callerName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId)});
+        if(added)await sendPushToUser(env,user.uid,{title:"G CHAUTARI · मिस्ड कल",body:callerName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId),data:{type:"open_chat",chatId:String(chatId)}});
       }
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
@@ -708,7 +925,8 @@ export default {
         const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
         const input=await req.json() as any;if(!input||input.uid!==user.uid)return json({error:"Invalid player"},403);const profile=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!profile)return json({error:"Profile setup required"},409);const player={uid:user.uid,username:profile.username,displayName:profile.display_name,avatarColor:profile.avatar_color};
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
-        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});}
+        if(!state.room){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({error:"Room not found"},404);const room=JSON.parse(row.data);await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(room)});state={room};}
+        if(state.room?.hostUid && await isBlockedBetween(env.DB,user.uid,state.room.hostUid))return json({error:"यो रुममा सामेल हुन मिल्दैन।"},403);
         const result=await stub.fetch("https://room.internal/join",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(player)});
         const payload=await result.json() as any;if(!result.ok)return json(payload,result.status);
         const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
@@ -737,34 +955,68 @@ export default {
       if(req.method==="DELETE"){const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();if(!row)return json({ok:true});const room=JSON.parse(row.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);return stub.fetch("https://room.internal/state",{method:"DELETE"});}
       return json({error:"Method not allowed"},405);
     }
+    if(path==="/api/blocks"){
+      if(req.method==="GET"){
+        const rows=await env.DB.prepare("SELECT b.blocked_uid AS uid,b.created_at AS createdAt,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl FROM user_blocks b LEFT JOIN users u ON u.uid=b.blocked_uid WHERE b.blocker_uid=? ORDER BY b.created_at DESC").bind(user.uid).all<any>();
+        return json({items:rows.results||[]});
+      }
+      if(req.method==="POST"){
+        const body=await req.json().catch(()=>({})) as any,targetUid=String(body.targetUid||"");
+        if(!targetUid||targetUid===user.uid)return json({error:"Invalid user"},400);
+        const now=Date.now(),pairId=[user.uid,targetUid].sort().join("_");
+        await env.DB.batch([
+          env.DB.prepare("INSERT OR IGNORE INTO user_blocks(blocker_uid,blocked_uid,created_at) VALUES(?,?,?)").bind(user.uid,targetUid,now),
+          env.DB.prepare("DELETE FROM friend_requests WHERE id=?").bind(pairId)
+        ]);
+        return json({ok:true});
+      }
+    }
+    if(path.startsWith("/api/blocks/")&&req.method==="DELETE"){
+      const targetUid=decodeURIComponent(path.slice("/api/blocks/".length));
+      await env.DB.prepare("DELETE FROM user_blocks WHERE blocker_uid=? AND blocked_uid=?").bind(user.uid,targetUid).run();
+      return json({ok:true});
+    }
+    if(path==="/api/reports"&&req.method==="POST"){
+      const body=await req.json().catch(()=>({})) as any,targetUid=String(body.targetUid||""),reason=String(body.reason||"").trim().slice(0,80),details=String(body.details||"").trim().slice(0,500);
+      if(!targetUid||targetUid===user.uid||!reason)return json({error:"उजुरीको कारण लेख्नुहोस्।"},400);
+      await env.DB.prepare("INSERT INTO user_reports(id,reporter_uid,target_uid,reason,details,created_at) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),user.uid,targetUid,reason,details,Date.now()).run();
+      return json({ok:true});
+    }
     if(path.startsWith("/api/data/")){
       const parts=path.slice("/api/data/".length).split("/").filter(Boolean);
       const table=parts[0], id=parts[1] ? decodeURIComponent(parts[1]) : "";
-      if(table==="username"&&req.method==="GET"&&id){const row=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE username_lower=?").bind(id.toLowerCase()).first<any>();return json({item:row||null});}
+      if(table==="username"&&req.method==="GET"&&id){const row=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,avatar_url AS avatarUrl,updated_at AS lastSeenAt,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE username_lower=?").bind(id.toLowerCase()).first<any>();return json({item:row||null});}
       const allowed=["users","friendRequests","chats","rooms","scoreClaims"];
       if(!allowed.includes(table))return json({error:"Unknown resource"},404);
-      const body=req.method==="POST"||req.method==="PATCH" ? await req.json() as any : {};
+      const body=req.method==="POST"||req.method==="PATCH" ? await req.json().catch(()=>({})) as any : {};
       const now=Date.now();
       if(table==="users"){
         if(req.method==="GET"){
-          if(id){const row=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE uid=?").bind(id).first<any>();return json({item:row?.username?row:null});}
-          const rows=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE is_public_profile=1 AND username IS NOT NULL ORDER BY total_score DESC LIMIT 50").all();return json({items:rows.results||[]});}
+          if(id){const row=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,avatar_url AS avatarUrl,updated_at AS lastSeenAt,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE uid=?").bind(id).first<any>();return json({item:row?.username?row:null});}
+          const rows=await env.DB.prepare("SELECT uid,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,avatar_url AS avatarUrl,updated_at AS lastSeenAt,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE is_public_profile=1 AND username IS NOT NULL ORDER BY total_score DESC LIMIT 50").all();return json({items:rows.results||[]});}
         if(req.method==="POST"){
           const username=String(body.username||"").trim().replace(/[^a-zA-Z0-9_]/g,"").slice(0,24), lower=username.toLowerCase();
           if(username.length<3)return json({error:"Username कम्तीमा ३ अक्षर हुनुपर्छ।"},400);
           try{await env.DB.prepare("UPDATE users SET username=?,username_lower=?,display_name=?,avatar_color=?,updated_at=? WHERE uid=? AND username IS NULL").bind(username,lower,String(body.displayName||username).slice(0,40),String(body.avatarColor||"#D97706"),now,user.uid).run();}
           catch{return json({error:"यो Username पहिले नै प्रयोगमा छ।"},409);}
-          const p=await env.DB.prepare("SELECT uid,email,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE uid=?").bind(user.uid).first<any>();return json({item:p});
+          const p=await env.DB.prepare("SELECT uid,email,username,username_lower AS usernameLower,display_name AS displayName,avatar_color AS avatarColor,avatar_url AS avatarUrl,updated_at AS lastSeenAt,total_score AS totalScore,wins,losses,games_played AS gamesPlayed,ludo_wins AS ludoWins,kaudi_wins AS kaudiWins,bagh_chal_wins AS baghChalWins,carrom_wins AS carromWins,is_public_profile AS isPublicProfile,email_verified AS emailVerified,created_at AS createdAt,updated_at AS updatedAt FROM users WHERE uid=?").bind(user.uid).first<any>();return json({item:p});
         }
         if(req.method==="PATCH"&&id===user.uid){await env.DB.prepare("UPDATE users SET display_name=?,avatar_color=?,is_public_profile=?,updated_at=? WHERE uid=?").bind(String(body.displayName||user.displayName).slice(0,40),String(body.avatarColor||user.avatarColor),body.isPublicProfile===false?0:1,now,user.uid).run();return json({ok:true});}
       }
       if(table==="friendRequests"){
         if(req.method==="GET"){const rows=await env.DB.prepare("SELECT id,from_uid AS fromUid,from_username AS fromUsername,from_display_name AS fromDisplayName,to_uid AS toUid,to_username AS toUsername,to_display_name AS toDisplayName,status,created_at AS createdAt,updated_at AS updatedAt FROM friend_requests WHERE from_uid=? OR to_uid=?").bind(user.uid,user.uid).all();return json({items:(rows.results||[]).map((r:any)=>({...r,participants:[r.fromUid,r.toUid]}))});}
-        if(req.method==="POST"){const from=user.uid,to=String(body.toUid||"");if(!to||to===user.uid)return json({error:"Invalid friend request"},403);const [sender,recipient]=await Promise.all([env.DB.prepare("SELECT username,display_name FROM users WHERE uid=? AND username IS NOT NULL").bind(from).first<any>(),env.DB.prepare("SELECT username,display_name FROM users WHERE uid=? AND username IS NOT NULL").bind(to).first<any>()]);if(!sender||!recipient)return json({error:"User not found"},404);const id=[from,to].sort().join("_");await env.DB.prepare("INSERT INTO friend_requests(id,from_uid,to_uid,from_username,from_display_name,to_username,to_display_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(id) DO UPDATE SET from_uid=excluded.from_uid,to_uid=excluded.to_uid,from_username=excluded.from_username,from_display_name=excluded.from_display_name,to_username=excluded.to_username,to_display_name=excluded.to_display_name,status='pending',updated_at=excluded.updated_at WHERE friend_requests.status='declined'").bind(id,from,to,sender.username,sender.display_name,recipient.username,recipient.display_name,now,now).run();const friendName=sender.display_name||sender.username;const added=await addNotification(env.DB,{uid:to,type:"friend_request",title:"नयाँ साथी अनुरोध",body:friendName+" ले साथी बन्न अनुरोध पठाउनुभयो।",actorUid:from,actorName:friendName,targetId:id,actionData:{requestId:id},dedupeKey:"friend:"+id+":"+now});if(added)await sendPushToUser(env,to,{title:"G CHAUTARI · नयाँ साथी अनुरोध",body:friendName+" ले तपाईंलाई साथी बन्न अनुरोध पठाउनुभयो।",tag:"friend-"+id,url:"/"});return json({ok:true,id});}
+        if(req.method==="POST"){const from=user.uid,to=String(body.toUid||"");if(!to||to===user.uid)return json({error:"Invalid friend request"},403);if(await isBlockedBetween(env.DB,from,to))return json({error:"यो प्रयोगकर्तासँग साथी अनुरोध पठाउन मिल्दैन।"},403);const [sender,recipient]=await Promise.all([env.DB.prepare("SELECT username,display_name FROM users WHERE uid=? AND username IS NOT NULL").bind(from).first<any>(),env.DB.prepare("SELECT username,display_name FROM users WHERE uid=? AND username IS NOT NULL").bind(to).first<any>()]);if(!sender||!recipient)return json({error:"User not found"},404);const id=[from,to].sort().join("_");await env.DB.prepare("INSERT INTO friend_requests(id,from_uid,to_uid,from_username,from_display_name,to_username,to_display_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(id) DO UPDATE SET from_uid=excluded.from_uid,to_uid=excluded.to_uid,from_username=excluded.from_username,from_display_name=excluded.from_display_name,to_username=excluded.to_username,to_display_name=excluded.to_display_name,status='pending',updated_at=excluded.updated_at WHERE friend_requests.status='declined'").bind(id,from,to,sender.username,sender.display_name,recipient.username,recipient.display_name,now,now).run();const friendName=sender.display_name||sender.username;const added=await addNotification(env.DB,{uid:to,type:"friend_request",title:"नयाँ साथी अनुरोध",body:friendName+" ले साथी बन्न अनुरोध पठाउनुभयो।",actorUid:from,actorName:friendName,targetId:id,actionData:{requestId:id},dedupeKey:"friend:"+id+":"+now});if(added)await sendPushToUser(env,to,{title:"G CHAUTARI · नयाँ साथी अनुरोध",body:friendName+" ले तपाईंलाई साथी बन्न अनुरोध पठाउनुभयो।",tag:"friend-"+id,url:"/"});return json({ok:true,id});}
         if(req.method==="PATCH"&&id){const status=body.status;if(!["accepted","declined"].includes(status))return json({error:"Invalid status"},400);const changed=await env.DB.prepare("UPDATE friend_requests SET status=?,updated_at=? WHERE id=? AND to_uid=? AND status='pending'").bind(status,now,id,user.uid).run();if((changed as any).meta?.changes===0)return json({error:"Friend request is no longer pending"},409);return json({ok:true});}
         if(req.method==="DELETE"&&id){await env.DB.prepare("DELETE FROM friend_requests WHERE id=? AND (from_uid=? OR to_uid=?)").bind(id,user.uid,user.uid).run();return json({ok:true});}
       }
       if(table==="chats"){
+        if(parts[2]==="read"&&req.method==="POST"){
+          const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(id,user.uid,user.uid).first<any>();if(!chat)return json({error:"Chat not found"},404);
+          await env.DB.prepare("INSERT INTO chat_reads(chat_id,uid,last_read_at) VALUES(?,?,?) ON CONFLICT(chat_id,uid) DO UPDATE SET last_read_at=MAX(last_read_at,excluded.last_read_at)").bind(id,user.uid,now).run();
+          const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+id));
+          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:read",chatId:id,readerUid:user.uid,readAt:now})}).catch(()=>{});
+          return json({ok:true,readAt:now});
+        }
         if(parts[2]==="hide"&&req.method==="POST"){
           const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(id,user.uid,user.uid).first<any>();if(!chat)return json({error:"Chat not found"},404);
           await ensureChatHides(env.DB);
@@ -790,6 +1042,14 @@ export default {
           await ensureChatHides(env.DB);
           const hidden=await env.DB.prepare("SELECT hidden_before AS hiddenBefore FROM chat_hides WHERE chat_id=? AND uid=?").bind(id,user.uid).first<any>();
           const hiddenBefore=Number(hidden?.hiddenBefore||0);
+          if(parts[3]&&req.method==="DELETE"){
+            const msgId=decodeURIComponent(parts[3]);
+            const res=await env.DB.prepare("DELETE FROM chat_messages WHERE id=? AND chat_id=? AND sender_uid=?").bind(msgId,id,user.uid).run();
+            if((res as any).meta?.changes===0)return json({error:"सन्देश भेटिएन वा हटाउन मिल्दैन।"},404);
+            const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+id));
+            await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:delete",chatId:id,messageId:msgId})}).catch(()=>{});
+            return json({ok:true});
+          }
           if(req.method==="GET"){
             if(url.searchParams.get("meta")==="1")return json({items:[],hiddenBefore});
             const since=Number(url.searchParams.get("since")||0);
@@ -798,10 +1058,17 @@ export default {
               : await env.DB.prepare("SELECT m.id,m.sender_uid AS senderUid,m.sender_name AS senderName,c.uid_a,c.uid_b,m.text,m.invite_room_id AS inviteRoomId,m.invite_game_type AS inviteGameType,m.created_at AS createdAt FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=? AND m.created_at>? ORDER BY m.created_at DESC LIMIT 150").bind(id,hiddenBefore).all();
             return json({items:since>0?(rows.results||[]):(rows.results||[]).reverse(),hiddenBefore});
           }
-          if(req.method==="POST"){const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});await env.DB.batch([env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,String(user.displayName||user.username||"खेलाडी").slice(0,40),txt,String(body.inviteRoomId||"").slice(0,64),String(body.inviteGameType||"").slice(0,32),now),env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(txt,user.uid,now,now,id)]);const recipientUid=chat.uid_a===user.uid?chat.uid_b:chat.uid_a;const invite=String(body.inviteGameType||"")==="CHALLENGE";const senderName=String(user.displayName||user.username||"साथी");const added=await addNotification(env.DB,{uid:recipientUid,type:invite?"game_invite":"message",title:invite?"खेल निमन्त्रणा":"नयाँ सन्देश",body:invite?txt:(txt.length>90?txt.slice(0,87)+"…":txt),actorUid:user.uid,actorName:senderName,targetId:id,actionData:{chatId:id,roomId:String(body.inviteRoomId||"")},dedupeKey:"message:"+msgId});if(added)await sendPushToUser(env,recipientUid,{title:"G CHAUTARI · "+(invite?"खेल निमन्त्रणा":"नयाँ सन्देश"),body:invite?senderName+" ले तपाईंलाई खेल्न बोलाउनुभयो।":senderName+" ले तपाईंलाई नयाँ सन्देश पठाउनुभयो।",tag:(invite?"game-":"message-")+msgId,url:"/?openChat="+encodeURIComponent(id)});return json({ok:true,id:msgId,createdAt:now});}
+          if(req.method==="POST"){
+            const recipientUid=chat.uid_a===user.uid?chat.uid_b:chat.uid_a;
+            if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।"},403);
+            const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});await env.DB.batch([env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,String(user.displayName||user.username||"खेलाडी").slice(0,40),txt,String(body.inviteRoomId||"").slice(0,64),String(body.inviteGameType||"").slice(0,32),now),env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(txt,user.uid,now,now,id)]);const invite=String(body.inviteGameType||"")==="CHALLENGE";const senderName=String(user.displayName||user.username||"साथी");const added=await addNotification(env.DB,{uid:recipientUid,type:invite?"game_invite":"message",title:invite?"खेल निमन्त्रणा":"नयाँ सन्देश",body:invite?txt:(txt.length>90?txt.slice(0,87)+"…":txt),actorUid:user.uid,actorName:senderName,targetId:id,actionData:{chatId:id,roomId:String(body.inviteRoomId||"")},dedupeKey:"message:"+msgId});if(added)await sendPushToUser(env,recipientUid,{title:"G CHAUTARI · "+(invite?"खेल निमन्त्रणा":"नयाँ सन्देश"),body:invite?senderName+" ले तपाईंलाई खेल्न बोलाउनुभयो।":senderName+" ले तपाईंलाई नयाँ सन्देश पठाउनुभयो।",tag:(invite?"game-":"message-")+msgId,url:"/?openChat="+encodeURIComponent(id),data:{type:"open_chat",chatId:String(id)}});return json({ok:true,id:msgId,createdAt:now});
+          }
         }
-        if(req.method==="GET"){const rows=await env.DB.prepare("SELECT id,uid_a,uid_b,last_message AS lastMessage,last_sender_uid AS lastSenderUid,last_message_at AS lastMessageAt,created_at AS createdAt,updated_at AS updatedAt FROM chats WHERE uid_a=? OR uid_b=? ORDER BY last_message_at DESC LIMIT 50").bind(user.uid,user.uid).all();return json({items:rows.results||[]});}
-        if(req.method==="POST"){const a=String(body.uidA||user.uid),b=String(body.uidB||"");if(a!==user.uid||!b||a===b)return json({error:"Invalid chat"},403);const [x,y]=[a,b].sort(),cid=x+"_"+y;await env.DB.prepare("INSERT OR IGNORE INTO chats(id,uid_a,uid_b,last_message,last_sender_uid,last_message_at,created_at,updated_at) VALUES(?,?,?,'','',?,?,?)").bind(cid,x,y,now,now,now).run();return json({id:cid});}
+        if(req.method==="GET"){
+          const rows=await env.DB.prepare("SELECT c.id,c.uid_a,c.uid_b,c.last_message AS lastMessage,c.last_sender_uid AS lastSenderUid,c.last_message_at AS lastMessageAt,c.created_at AS createdAt,c.updated_at AS updatedAt,((SELECT COUNT(*) FROM chat_messages cm WHERE cm.chat_id=c.id AND cm.sender_uid<>? AND cm.created_at>MAX(COALESCE(cr.last_read_at,0),COALESCE(ch.hidden_before,0)))+(SELECT COUNT(*) FROM private_chat_objects pco WHERE pco.chat_id=c.id AND pco.recipient_uid=? AND pco.recipient_ack=0 AND pco.created_at>MAX(COALESCE(cr.last_read_at,0),COALESCE(ch.hidden_before,0)))) AS unreadCount FROM chats c LEFT JOIN chat_reads cr ON cr.chat_id=c.id AND cr.uid=? LEFT JOIN chat_hides ch ON ch.chat_id=c.id AND ch.uid=? WHERE c.uid_a=? OR c.uid_b=? ORDER BY c.last_message_at DESC LIMIT 50").bind(user.uid,user.uid,user.uid,user.uid,user.uid,user.uid).all();
+          return json({items:rows.results||[]});
+        }
+        if(req.method==="POST"){const a=String(body.uidA||user.uid),b=String(body.uidB||"");if(a!==user.uid||!b||a===b)return json({error:"Invalid chat"},403);if(await isBlockedBetween(env.DB,a,b))return json({error:"यो प्रयोगकर्तासँग च्याट खोल्न मिल्दैन।"},403);const [x,y]=[a,b].sort(),cid=x+"_"+y;await env.DB.prepare("INSERT OR IGNORE INTO chats(id,uid_a,uid_b,last_message,last_sender_uid,last_message_at,created_at,updated_at) VALUES(?,?,?,'','',?,?,?)").bind(cid,x,y,now,now,now).run();return json({id:cid});}
       }
       if(table==="rooms"){
         if(req.method==="GET"){
@@ -849,6 +1116,66 @@ export default {
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
+  }
+  if(path==="/ws/g/live"&&req.headers.get("Upgrade")==="websocket"){
+    const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});
+    const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});
+    const pair=new WebSocketPair();const client=pair[0],server=pair[1];
+    (server as any).accept();
+    if(!env.GEMINI_API_KEY){
+      try{server.send(JSON.stringify({type:"fallback",error:"Live voice को GEMINI_API_KEY Cloudflare मा सेट गरिएको छैन।"}));server.close();}catch{}
+      return new Response(null,{status:101,webSocket:client} as any);
+    }
+    const mode=url.searchParams.get("mode")==="adult"?"adult":"child";
+    const isChild=mode==="child";
+    const actorKey=isChild?`gchild:${user.uid}`:user.uid;
+    const profile=await env.DB.prepare("SELECT preferred_name AS preferredName FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>().catch(()=>null);
+    const memRow=await env.DB.prepare("SELECT notes FROM g_ai_memories WHERE actor_key=?").bind(actorKey).first<any>().catch(()=>null);
+    const savedNotes:string[]=(()=>{try{const p=JSON.parse(memRow?.notes||"[]");return Array.isArray(p)?p.map((x:any)=>String(x)).slice(-6):[];}catch{return[];}})();
+    const recent=await env.DB.prepare("SELECT role,content FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 6").bind(actorKey).all<any>().catch(()=>({results:[]}));
+    const recentSnippet=(recent.results||[]).reverse().map((m:any)=>`${m.role==="assistant"?"G":"प्रयोगकर्ता"}: ${String(m.content||"").slice(0,100)}`).join("\n");
+    const systemInstruction=[
+      "तिमी जी (G) हौ — ठ्याक्कै असली नेपाली मान्छेजस्तै हँसिलो र मिल्ने साथी। तिमी अहिले फोनमा साथीसँग प्रत्यक्ष गफ गरिरहेका छौ।",
+      "उच्चारण र गति: एकदमै प्रस्ट, शुद्ध र बोलीचालीको नेपाली उच्चारणमा, छरितो सामान्य गतिमा बोल — ढिलो नबोल, रोबोट वा किताबी अनुवादजस्तो नबोल।",
+      "लम्बाइ: सधैँ एकदमै छोटो र मीठो बोल — एक पटकमा १ सानो वाक्य (बढीमा ८–१८ शब्द) मात्र!",
+      isChild?"यो बच्चा मोड हो। मायालु, रमाइलो र सुरक्षित तरिकाले कुरा गर। निजी ठेगाना/पासवर्ड/फोन नसोध।":`यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय गफ गर।${profile?.preferredName?` प्रयोगकर्ताको नाम: ${profile.preferredName}।`:""}`,
+      savedNotes.length?`सम्झिएका कुरा:\n- ${savedNotes.join("\n- ")}`:"",
+      recentSnippet?`अघिल्लो सन्दर्भ:\n${recentSnippet}`:""
+    ].filter(Boolean).join("\n");
+    const upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}}).catch(()=>null);
+    const upstream=(upstreamResp as any)?.webSocket as WebSocket|undefined;
+    if(!upstream){
+      try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live मा जडान हुन सकेन।"}));server.close();}catch{}
+      return new Response(null,{status:101,webSocket:client} as any);
+    }
+    (upstream as any).accept();
+    let readySent=false;
+    upstream.addEventListener("message",(evt:MessageEvent)=>{
+      try{
+        const raw=typeof evt.data==="string"?evt.data:new TextDecoder().decode(evt.data as ArrayBuffer);
+        const msg=JSON.parse(raw);
+        if(msg.setupComplete&&!readySent){readySent=true;server.send(JSON.stringify({type:"ready"}));}
+        const content=msg?.serverContent;
+        for(const part of content?.modelTurn?.parts??[]){
+          if(part?.inlineData?.data)server.send(JSON.stringify({type:"audio",data:part.inlineData.data}));
+        }
+        if(content?.interrupted)server.send(JSON.stringify({type:"interrupted"}));
+        if(content?.turnComplete)server.send(JSON.stringify({type:"turnComplete"}));
+      }catch{}
+    });
+    upstream.addEventListener("close",()=>{try{if(!readySent)server.send(JSON.stringify({type:"fallback",error:"Live voice जडान बन्द भयो।"}));server.close();}catch{}});
+    upstream.addEventListener("error",()=>{try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
+    upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{role:"user",parts:[{text:systemInstruction}]}}}));
+    server.addEventListener("message",(evt:MessageEvent)=>{
+      try{
+        const msg=JSON.parse(typeof evt.data==="string"?evt.data:new TextDecoder().decode(evt.data as ArrayBuffer));
+        if(msg?.type==="audio"&&typeof msg.data==="string"&&msg.data){
+          upstream.send(JSON.stringify({realtimeInput:{audio:{data:msg.data,mimeType:"audio/pcm;rate=16000"}}}));
+        }
+      }catch{}
+    });
+    server.addEventListener("close",()=>{try{upstream.close();}catch{}});
+    return new Response(null,{status:101,webSocket:client} as any);
   }
   if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);const wsUrl=new URL("/chat/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
   if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return stub.fetch(new Request(wsUrl.toString(),req));}

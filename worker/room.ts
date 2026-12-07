@@ -69,7 +69,7 @@ export class GameRoomHub {
     }
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
-      if (!event || !["chat:message","chat:delivery","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
+      if (!event || !["chat:message","chat:delivery","chat:read","chat:typing","chat:delete","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
       const packet=JSON.stringify({...event,serverAt:Date.now()});
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
       return Response.json({ok:true});
@@ -255,6 +255,11 @@ export class GameRoomHub {
         const state = {...event, senderUid:attachment.uid, serverAt:Date.now()};
         await this.state.storage.put("musicState", state);
         const packet = JSON.stringify(state);
+        for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+        return;
+      }
+      if (event?.type === "chat:typing") {
+        const packet = JSON.stringify({type:"chat:typing",senderUid:attachment.uid,typing:Boolean(event.typing),serverAt:Date.now()});
         for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
         return;
       }

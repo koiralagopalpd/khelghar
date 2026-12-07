@@ -24,6 +24,8 @@ declare global {
     GChautariAndroid?: {
       setCallAudioMode?: (active: boolean, speakerOn: boolean) => void;
       keepScreenOn?: (keepOn: boolean) => void;
+      showIncomingCall?: (callId: string, callerName: string, mode: string) => void;
+      clearIncomingCall?: (callId: string) => void;
     };
   }
 }
@@ -349,14 +351,23 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
   };
 
-  // Sync Android native audio routing (MODE_IN_COMMUNICATION + speakerphone) and wake lock.
+  // Sync Android native audio routing (MODE_IN_COMMUNICATION + speakerphone), wake lock, and incoming call screen notification.
   useEffect(() => {
     const active = phase !== "idle";
     try {
       window.GChautariAndroid?.setCallAudioMode?.(active, speakerOn);
       window.GChautariAndroid?.keepScreenOn?.(active);
+      if (phase === "incoming" && callRef.current?.id) {
+        window.GChautariAndroid?.showIncomingCall?.(
+          callRef.current.id,
+          callerName || friend.displayName,
+          callRef.current.mode || mode
+        );
+      } else if (callRef.current?.id) {
+        window.GChautariAndroid?.clearIncomingCall?.(callRef.current.id);
+      }
     } catch {}
-  }, [phase, speakerOn]);
+  }, [phase, speakerOn, callerName, friend.displayName, mode]);
 
   // Pleasant ringtone / ringback tone & incoming call vibration.
   useEffect(() => {
@@ -489,6 +500,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     try {
       window.GChautariAndroid?.setCallAudioMode?.(false, false);
       window.GChautariAndroid?.keepScreenOn?.(false);
+      if (endingCallId) window.GChautariAndroid?.clearIncomingCall?.(endingCallId);
     } catch {}
   };
 
@@ -1101,7 +1113,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
           </span>
           <div
             role="alert"
-            className="fixed bottom-20 left-1/2 z-[15100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-amber-300/30 bg-[#1B2230]/95 px-4 py-3 text-center text-sm text-amber-100 shadow-2xl backdrop-blur-md"
+            className="fixed bottom-20 left-1/2 z-[15100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 px-4 py-3 text-center text-sm text-emerald-100 shadow-2xl backdrop-blur-md"
           >
             {notice}
           </div>
@@ -1138,10 +1150,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ring-2 ring-emerald-400/50"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-bold text-white ring-2 ring-emerald-400/50"
                       style={{ backgroundColor: friend.avatarColor || "#059669" }}
                     >
-                      {peerLabel.slice(0, 1).toUpperCase()}
+                      {friend.avatarUrl ? (
+                        <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        peerLabel.slice(0, 1).toUpperCase()
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold">{peerLabel}</div>
@@ -1210,10 +1226,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                             <span className="absolute h-36 w-36 animate-ping rounded-full bg-emerald-400/20" />
                           )}
                           <div
-                            className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-white/25 text-4xl font-bold shadow-2xl"
+                            className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-white/25 text-4xl font-bold shadow-2xl"
                             style={{ backgroundColor: friend.avatarColor || "#059669" }}
                           >
-                            {peerLabel.slice(0, 1).toUpperCase()}
+                            {friend.avatarUrl ? (
+                              <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                            ) : (
+                              peerLabel.slice(0, 1).toUpperCase()
+                            )}
                           </div>
                         </div>
                         <div>
@@ -1251,10 +1271,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                         </>
                       )}
                       <div
-                        className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-emerald-300/35 text-4xl font-bold text-white shadow-2xl"
+                        className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-300/35 text-4xl font-bold text-white shadow-2xl"
                         style={{ backgroundColor: friend.avatarColor || "#059669" }}
                       >
-                        {peerLabel.slice(0, 1).toUpperCase()}
+                        {friend.avatarUrl ? (
+                          <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                        ) : (
+                          peerLabel.slice(0, 1).toUpperCase()
+                        )}
                       </div>
                     </div>
                     <div className="text-center">

@@ -52,8 +52,8 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
         aria-label="छिटो सन्देश पठाउनुहोस्"
         className={`p-1 rounded-md transition-colors cursor-pointer ${
           open
-            ? 'bg-amber-500 text-white'
-            : 'bg-white/10 hover:bg-amber-500/30 text-amber-200'
+            ? 'bg-emerald-500 text-white'
+            : 'bg-white/10 hover:bg-emerald-500/30 text-emerald-200'
         }`}
       >
         <MessageCircle className="w-3.5 h-3.5" />
@@ -63,15 +63,15 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
         <div
           className={`absolute bottom-full ${
             align === 'left' ? 'left-0' : 'right-0'
-          } mb-2 w-64 max-w-[82vw] bg-[#19120D]/95 border border-amber-400/50 rounded-xl p-2 shadow-2xl z-40 backdrop-blur-sm`}
+          } mb-2 w-64 max-w-[82vw] bg-[#141E2B]/95 border border-emerald-400/40 rounded-xl p-2 shadow-2xl z-40 backdrop-blur-sm`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-[11px] font-semibold text-amber-200">💬 तयार सन्देश छान्नुहोस्</span>
+            <span className="text-[11px] font-semibold text-emerald-200">💬 तयार सन्देश छान्नुहोस्</span>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="p-0.5 rounded hover:bg-white/10 text-[#A89682] cursor-pointer"
+              className="p-0.5 rounded hover:bg-white/10 text-slate-400 cursor-pointer"
               aria-label="बन्द गर्नुहोस्"
             >
               <X className="w-3.5 h-3.5" />
@@ -87,8 +87,8 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
               setDraft('');
             }} className="flex gap-1.5 mb-2">
               <input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={240}
-                placeholder="साथीहरूलाई सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg bg-black/40 border border-white/15 px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400" />
-              <button type="submit" disabled={!draft.trim()} className="rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white disabled:opacity-40">पठाउनुहोस्</button>
+                placeholder="साथीहरूलाई सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg bg-[#0E141B] border border-white/15 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400" />
+              <button type="submit" disabled={!draft.trim()} className="rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer">पठाउनुहोस्</button>
             </form>
           )}
           <div className="grid grid-cols-2 gap-1.5 max-h-[38vh] overflow-y-auto overscroll-contain">
@@ -97,13 +97,13 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
                 key={chip}
                 type="button"
                 onClick={() => sendAndClose(chip)}
-                className="min-h-9 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-amber-600/40 active:bg-amber-600/60 border border-white/10 text-[11px] leading-snug text-left text-[#FAF5EB] cursor-pointer transition-colors"
+                className="min-h-9 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-emerald-600/35 active:bg-emerald-600/55 border border-white/10 text-[11px] leading-snug text-left text-slate-100 cursor-pointer transition-colors"
               >
                 {chip}
               </button>
             ))}
           </div>
-          <div className="text-[10px] text-[#A89682] text-center mt-2">{allowTyping ? 'लेखेर वा तयार सन्देशबाट पठाउनुहोस्' : 'किबोर्ड नखोली एकै ट्यापमा पठाउनुहोस्'}</div>
+          <div className="text-[10px] text-slate-400 text-center mt-2">{allowTyping ? 'लेखेर वा तयार सन्देशबाट पठाउनुहोस्' : 'किबोर्ड नखोली एकै ट्यापमा पठाउनुहोस्'}</div>
         </div>
       )}
     </div>
@@ -137,7 +137,7 @@ export const InGameSpeechBubble: React.FC<BubbleProps> = ({ text, side, align = 
 
   return (
     <div
-      className={`absolute ${posClass} z-30 pointer-events-none max-w-[180px] sm:max-w-[220px] px-2.5 py-1 rounded-xl bg-amber-500 text-[#120E0B] font-semibold text-xs shadow-[0_4px_16px_rgba(0,0,0,0.55)] border border-amber-200 whitespace-nowrap truncate animate-bounce`}
+      className={`absolute ${posClass} z-30 pointer-events-none max-w-[180px] sm:max-w-[220px] px-2.5 py-1 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs shadow-[0_4px_16px_rgba(0,0,0,0.55)] border border-emerald-200 whitespace-nowrap truncate animate-bounce`}
       style={{ animationIterationCount: 2, animationDuration: '0.45s' }}
     >
       {text}

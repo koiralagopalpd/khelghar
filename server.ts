@@ -63,6 +63,7 @@ interface StoredUser {
   carromWins: number;
   isPublicProfile: boolean;
   emailVerified: boolean;
+  avatarUrl?: string;
   dateOfBirth?: string | null;
   termsVersion?: string | null;
   termsAcceptedAt?: number | null;
@@ -118,6 +119,7 @@ interface StoredPrivateObject {
   createdAt: number;
   senderAck: number;
   recipientAck: number;
+  replyTo?: { id: string; text: string; senderName: string };
   buffer: Buffer;
 }
 
@@ -143,7 +145,18 @@ const gAiProfiles = new Map<string, any>();
 const gAiMessages = new Map<string, any[]>();
 const gAiMemories = new Map<string, string[]>();
 const musicStates = new Map<string, any>();
+const avatarMedia = new Map<string, { contentType: string; buffer: Buffer }>();
+const passwordResets = new Map<string, { id: string; uid: string; email: string; codeHash: string; expiresAt: number; usedAt: number | null }>();
+const userBlocks = new Map<string, Set<string>>();
+const userReports: Array<{ id: string; reporterUid: string; targetUid: string; reason: string; details: string; createdAt: number }> = [];
+const chatReads = new Map<string, number>();
+const fcmTokens = new Map<string, { token: string; uid: string; platform: string; updatedAt: number }>();
+const nativeOauthCodes = new Map<string, { uid: string; expiresAt: number; used: boolean }>();
 const LEGAL_VERSION = '2026-12-05';
+
+function isBlockedBetweenLocal(uidA: string, uidB: string): boolean {
+  return Boolean(userBlocks.get(uidA)?.has(uidB) || userBlocks.get(uidB)?.has(uidA));
+}
 
 const roomSockets = new Map<string, Set<WebSocket>>();
 const chatSockets = new Map<string, Set<WebSocket>>();
@@ -204,6 +217,8 @@ function toPublicProfile(u: StoredUser) {
     usernameLower: u.usernameLower,
     displayName: u.displayName,
     avatarColor: u.avatarColor,
+    avatarUrl: u.avatarUrl || '',
+    lastSeenAt: u.updatedAt,
     totalScore: u.totalScore,
     wins: u.wins,
     losses: u.losses,
@@ -235,9 +250,18 @@ function createSession(uid: string): string {
   return token;
 }
 
-function getUserFromRequest(req: http.IncomingMessage): StoredUser | null {
+function getTokenFromRequest(req: http.IncomingMessage): string {
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string') {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match?.[1]) return match[1].trim();
+  }
   const cookies = parseCookies(req);
-  const token = cookies.khel_session;
+  return cookies.khel_session || '';
+}
+
+function getUserFromRequest(req: http.IncomingMessage): StoredUser | null {
+  const token = getTokenFromRequest(req);
   if (!token) return null;
   const sess = sessions.get(sha256(token));
   if (!sess || sess.expiresAt <= Date.now()) {
@@ -273,7 +297,25 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Raw body parser for private-chat uploads before express.json()
+  // Raw body parser for private-chat & profile avatar uploads before express.json()
+  app.post('/api/profile/avatar', express.raw({ type: '*/*', limit: '2mb' }), (req: Request, res: Response) => {
+    const user = getUserFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(contentType)) {
+      return res.status(400).json({ error: 'PNG, JPG वा WebP फोटो मात्र राख्नुहोस्।' });
+    }
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+    if (!bodyBuf.length || bodyBuf.length > 1.5 * 1024 * 1024) {
+      return res.status(413).json({ error: 'फोटो १.५ MB भन्दा सानो हुनुपर्छ।' });
+    }
+    avatarMedia.set(user.uid, { contentType, buffer: bodyBuf });
+    const now = Date.now();
+    user.avatarUrl = `/api/avatar/${encodeURIComponent(user.uid)}?v=${now}`;
+    user.updatedAt = now;
+    return res.json({ ok: true, avatarUrl: user.avatarUrl });
+  });
+
   app.post('/api/private-chat', express.raw({ type: '*/*', limit: '50mb' }), (req: Request, res: Response) => {
     const user = getUserFromRequest(req);
     if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
@@ -287,10 +329,19 @@ async function startServer() {
     } catch {
       fileName = String(req.headers['x-file-name'] || '').slice(0, 180);
     }
+    const replyToId = String(req.headers['x-reply-to-id'] || '').slice(0, 64);
+    let replyToText = '';
+    let replyToSender = '';
+    try { replyToText = decodeURIComponent(String(req.headers['x-reply-to-text'] || '')).slice(0, 140); } catch {}
+    try { replyToSender = decodeURIComponent(String(req.headers['x-reply-to-sender'] || '')).slice(0, 60); } catch {}
+    const replyTo = replyToId ? { id: replyToId, text: replyToText, senderName: replyToSender } : undefined;
 
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid) || ![chat.uid_a, chat.uid_b].includes(recipientUid) || recipientUid === user.uid) {
       return res.status(403).json({ error: 'Invalid private chat participants' });
+    }
+    if (isBlockedBetweenLocal(user.uid, recipientUid)) {
+      return res.status(403).json({ error: 'यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।' });
     }
 
     const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
@@ -309,10 +360,14 @@ async function startServer() {
     } catch {
       preview = '';
     }
+    const isText = contentType.toLowerCase().startsWith('text/plain') && !fileName;
+    const isVoice = contentType.toLowerCase().startsWith('audio/');
     if (!preview) {
-      preview = fileName
-        ? (contentType.startsWith('audio/') ? '🎤 भ्वाइस सन्देश' : contentType.startsWith('image/') ? '📷 फोटो' : contentType.startsWith('video/') ? '🎥 भिडियो' : '📎 ' + fileName)
-        : '💬 नयाँ सन्देश';
+      preview = isText
+        ? (bodyBuf.toString('utf8').trim().slice(0, 120) || 'सन्देश')
+        : isVoice
+          ? '🎤 Voice message'
+          : '📎 ' + (fileName || 'फाइल');
     }
     preview = preview.slice(0, 120);
 
@@ -328,23 +383,40 @@ async function startServer() {
       createdAt: now,
       senderAck: 1,
       recipientAck: 0,
+      ...(replyTo ? { replyTo } : {}),
       buffer: bodyBuf,
     });
     chat.lastMessage = preview;
     chat.lastSenderUid = user.uid;
     chat.lastMessageAt = now;
     chat.updatedAt = now;
+    const senderName = String(user.displayName || user.username || 'साथी').slice(0, 40);
     addNotificationLocal(recipientUid, {
       type: 'message',
-      title: 'नयाँ सन्देश',
-      body: preview.length > 90 ? preview.slice(0, 87) + '…' : preview,
+      title: isVoice ? 'Voice message' : isText ? 'नयाँ सन्देश' : 'फाइल प्राप्त भयो',
+      body: `${senderName} · ${preview}`,
       actorUid: user.uid,
-      actorName: String(user.displayName || user.username || 'साथी'),
+      actorName: senderName,
       targetId: chatId,
-      actionData: { chatId },
+      actionData: { chatId, messageId: id, payloadKind: isVoice ? 'voice' : isText ? 'text' : 'file', fileName: fileName || '' },
       dedupeKey: 'message:' + id,
     });
-    broadcastToChat(chatId, { type: 'chat:sync', chatId, senderUid: user.uid });
+    const message = {
+      id,
+      chatId,
+      senderUid: user.uid,
+      senderName,
+      participants: [chat.uid_a, chat.uid_b],
+      text: preview,
+      inviteRoomId: '',
+      inviteGameType: '',
+      createdAt: now,
+      payloadKind: isVoice ? 'voice' : isText ? 'text' : 'file',
+      fileName: fileName || undefined,
+      contentType,
+      ...(replyTo ? { replyTo } : {}),
+    };
+    broadcastToChat(chatId, { type: 'chat:message', message });
     return res.json({ ok: true, id, createdAt: now });
   });
 
@@ -352,6 +424,14 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'khelghar-node', storage: 'in-memory', time: Date.now() });
+  });
+
+  app.get('/api/avatar/:uid', (req, res) => {
+    const item = avatarMedia.get(decodeURIComponent(req.params.uid));
+    if (!item) return res.status(404).send('Not found');
+    res.setHeader('content-type', item.contentType);
+    res.setHeader('cache-control', 'public, max-age=3600');
+    return res.send(item.buffer);
   });
 
   // Google OAuth routes (works when GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET are configured)
@@ -537,10 +617,88 @@ async function startServer() {
     return res.json({ ok: true, legalVersion: LEGAL_VERSION });
   });
 
+  app.post('/api/auth/native/exchange', (req, res) => {
+    const handoff = String(req.body?.code || '');
+    const record = nativeOauthCodes.get(handoff);
+    if (!record || record.used || record.expiresAt <= Date.now()) {
+      return res.status(401).json({ error: 'Login code सकियो वा प्रयोग भइसकेको छ।' });
+    }
+    record.used = true;
+    const u = users.get(record.uid);
+    if (!u) return res.status(401).json({ error: 'User not found' });
+    const token = createSession(u.uid);
+    res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
+    return res.json({ token, user: toAuthUser(u) });
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      return res.status(400).json({ error: 'सही Email ठेगाना राख्नुहोस्।' });
+    }
+    if (!process.env.RESEND_API_KEY) {
+      return res.status(503).json({ error: 'Email पासवर्ड रिसेट सेवा (Resend) स्थानीय Preview मा सेटअप भएको छैन।' });
+    }
+    const uid = usersByEmail.get(email);
+    if (uid) {
+      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+      const now = Date.now();
+      passwordResets.set(email, {
+        id: crypto.randomUUID(),
+        uid,
+        email,
+        codeHash: sha256(`${email}:${code}`),
+        expiresAt: now + 900_000,
+        usedAt: null,
+      });
+      const mailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          from: process.env.EMAIL_FROM || 'G CHAUTARI <no-reply@khelghar.app>',
+          to: [email],
+          subject: 'G CHAUTARI · Password Reset Code',
+          html: `<p>तपाईंको पासवर्ड रिसेट कोड: <strong>${code}</strong></p>`,
+        }),
+      }).catch(() => null);
+      if (!mailRes?.ok) {
+        return res.status(502).json({ error: 'कोड पठाउन सकिएन।' });
+      }
+    }
+    return res.json({ ok: true, message: 'यदि यो Email दर्ता छ भने ६ अंकको कोड पठाइएको छ।' });
+  });
+
+  app.post('/api/auth/reset-password', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const code = String(req.body?.code || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    if (!/^\S+@\S+\.\S+$/.test(email) || !/^\d{6}$/.test(code) || newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'Email, ६ अंकको कोड र ८+ अक्षरको नयाँ Password राख्नुहोस्।' });
+    }
+    const reset = passwordResets.get(email);
+    const now = Date.now();
+    if (!reset || reset.usedAt !== null || reset.expiresAt <= now || reset.codeHash !== sha256(`${email}:${code}`)) {
+      return res.status(400).json({ error: 'कोड गलत छ वा समय सकिएको छ।' });
+    }
+    const u = users.get(reset.uid);
+    if (!u) return res.status(404).json({ error: 'User not found' });
+    const salt = crypto.randomBytes(16);
+    u.passwordHash = derivePassword(newPassword, salt);
+    u.passwordSalt = salt.toString('base64');
+    u.updatedAt = now;
+    reset.usedAt = now;
+    for (const [k, s] of sessions.entries()) {
+      if (s.uid === u.uid) sessions.delete(k);
+    }
+    const token = createSession(u.uid);
+    res.setHeader('set-cookie', formatSessionCookie(token, 2_592_000, isHttpsReq(req)));
+    return res.json({ ok: true });
+  });
+
   app.post('/api/auth/logout', (req, res) => {
-    const cookies = parseCookies(req);
-    if (cookies.khel_session) {
-      sessions.delete(sha256(cookies.khel_session));
+    const token = getTokenFromRequest(req);
+    if (token) {
+      sessions.delete(sha256(token));
     }
     res.setHeader('set-cookie', formatSessionCookie('', 0, isHttpsReq(req)));
     return res.json({});
@@ -552,6 +710,45 @@ async function startServer() {
     if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
     (req as any).khelUser = user;
     next();
+  });
+
+  app.delete('/api/auth/account', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    if (user.passwordHash) {
+      const pwd = String(req.body?.password || '');
+      const salt = Buffer.from(user.passwordSalt, 'base64');
+      if (!pwd || derivePassword(pwd, salt) !== user.passwordHash) {
+        return res.status(403).json({ error: 'खाता हटाउन सही Password लेख्नुहोस्।' });
+      }
+    } else if (String(req.body?.confirmText || '').trim().toUpperCase() !== 'DELETE') {
+      return res.status(400).json({ error: 'पुष्टिका लागि DELETE टाइप गर्नुहोस्।' });
+    }
+    avatarMedia.delete(user.uid);
+    if (user.email) usersByEmail.delete(user.email);
+    if (user.usernameLower) usersByUsername.delete(user.usernameLower);
+    for (const [k, s] of sessions.entries()) if (s.uid === user.uid) sessions.delete(k);
+    for (const [k, f] of friendRequests.entries()) if (f.fromUid === user.uid || f.toUid === user.uid) friendRequests.delete(k);
+    for (const [k, p] of privateChatObjects.entries()) if (p.senderUid === user.uid || p.recipientUid === user.uid) privateChatObjects.delete(k);
+    for (const [k, c] of chats.entries()) if (c.uid_a === user.uid || c.uid_b === user.uid) { chats.delete(k); chatMessages.delete(k); }
+    for (const [k, t] of fcmTokens.entries()) if (t.uid === user.uid) fcmTokens.delete(k);
+    notificationsStore.delete(user.uid);
+    userBlocks.delete(user.uid);
+    gAiProfiles.delete(user.uid);
+    gAiMessages.delete(user.uid);
+    gAiMessages.delete(`gchild:${user.uid}`);
+    gAiMemories.delete(user.uid);
+    gAiMemories.delete(`gchild:${user.uid}`);
+    users.delete(user.uid);
+    res.setHeader('set-cookie', formatSessionCookie('', 0, isHttpsReq(req)));
+    return res.json({ ok: true });
+  });
+
+  app.delete('/api/profile/avatar', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    avatarMedia.delete(user.uid);
+    user.avatarUrl = '';
+    user.updatedAt = Date.now();
+    return res.json({ ok: true, avatarUrl: '' });
   });
 
   app.post('/api/auth/ws-ticket', (req, res) => {
@@ -595,6 +792,68 @@ async function startServer() {
     const endpoint = String(req.body?.endpoint || '');
     const existing = pushSubscriptions.get(endpoint);
     if (existing && existing.uid === user.uid) pushSubscriptions.delete(endpoint);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/fcm/subscribe', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const token = String(req.body?.token || '').trim().slice(0, 1024);
+    const platform = String(req.body?.platform || 'android').slice(0, 24);
+    if (!token) return res.status(400).json({ error: 'Invalid FCM token' });
+    fcmTokens.set(token, { token, uid: user.uid, platform, updatedAt: Date.now() });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/push/fcm/subscribe', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const token = String(req.body?.token || '').trim();
+    const existing = fcmTokens.get(token);
+    if (existing && existing.uid === user.uid) fcmTokens.delete(token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/blocks', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const blockedSet = userBlocks.get(user.uid) || new Set<string>();
+    const items = Array.from(blockedSet).map((blockedUid) => {
+      const target = users.get(blockedUid);
+      return {
+        uid: blockedUid,
+        username: target?.username || '',
+        displayName: target?.displayName || target?.username || 'प्रयोगकर्ता',
+        avatarColor: target?.avatarColor || '#64748B',
+        avatarUrl: target?.avatarUrl || '',
+        createdAt: Date.now(),
+      };
+    });
+    res.json({ items });
+  });
+
+  app.post('/api/blocks', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const targetUid = String(req.body?.targetUid || '');
+    if (!targetUid || targetUid === user.uid) return res.status(400).json({ error: 'Invalid user' });
+    let set = userBlocks.get(user.uid);
+    if (!set) { set = new Set(); userBlocks.set(user.uid, set); }
+    set.add(targetUid);
+    friendRequests.delete([user.uid, targetUid].sort().join('_'));
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/blocks/:targetUid', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const targetUid = decodeURIComponent(req.params.targetUid);
+    userBlocks.get(user.uid)?.delete(targetUid);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/reports', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const targetUid = String(req.body?.targetUid || '');
+    const reason = String(req.body?.reason || '').trim().slice(0, 80);
+    const details = String(req.body?.details || '').trim().slice(0, 500);
+    if (!targetUid || targetUid === user.uid || !reason) return res.status(400).json({ error: 'उजुरीको कारण लेख्नुहोस्।' });
+    userReports.push({ id: crypto.randomUUID(), reporterUid: user.uid, targetUid, reason, details, createdAt: Date.now() });
     res.json({ ok: true });
   });
 
@@ -1048,6 +1307,7 @@ async function startServer() {
           fileName: item.fileName,
           byteSize: item.byteSize,
           createdAt: item.createdAt,
+          ...(item.replyTo ? { replyTo: item.replyTo } : {}),
         });
       }
     }
@@ -1072,6 +1332,17 @@ async function startServer() {
       return !!item && item.chatId === chatId && item.senderUid === user.uid && item.recipientAck === 0;
     });
     return res.json({ pendingIds });
+  });
+
+  app.delete('/api/private-chat/:objectId', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const item = privateChatObjects.get(req.params.objectId);
+    if (!item || item.senderUid !== user.uid) {
+      return res.status(403).json({ error: 'आफ्नो सन्देश मात्र हटाउन मिल्छ।' });
+    }
+    privateChatObjects.delete(item.id);
+    broadcastToChat(item.chatId, { type: 'chat:delete', chatId: item.chatId, messageId: item.id });
+    return res.json({ ok: true });
   });
 
   app.get('/api/private-chat/:objectId/content', (req, res) => {
@@ -1136,6 +1407,9 @@ async function startServer() {
     const { toUid, type, callId, payload, mode, reason } = req.body || {};
     if (!toUid || toUid === user.uid || [user.uid, toUid].sort().join('_') !== chatId) {
       return res.status(403).json({ error: 'Invalid call recipient' });
+    }
+    if (isBlockedBetweenLocal(user.uid, toUid)) {
+      return res.status(403).json({ error: 'यो प्रयोगकर्तालाई कल गर्न मिल्दैन।' });
     }
     const isAcceptedFriend = Array.from(friendRequests.values()).some(
       (r) => r.status === 'accepted' && ((r.fromUid === user.uid && r.toUid === toUid) || (r.fromUid === toUid && r.toUid === user.uid))
@@ -1444,6 +1718,7 @@ async function startServer() {
     const from = user.uid;
     const to = String(req.body?.toUid || '');
     if (!to || to === from) return res.status(403).json({ error: 'Invalid friend request' });
+    if (isBlockedBetweenLocal(from, to)) return res.status(403).json({ error: 'यो प्रयोगकर्तासँग साथी अनुरोध पठाउन मिल्दैन।' });
     const recipient = users.get(to);
     if (!user.username || !recipient?.username) return res.status(404).json({ error: 'User not found' });
     const id = [from, to].sort().join('_');
@@ -1498,7 +1773,16 @@ async function startServer() {
     const items = Array.from(chats.values())
       .filter((c) => c.uid_a === user.uid || c.uid_b === user.uid)
       .sort((a, b) => b.lastMessageAt - a.lastMessageAt)
-      .slice(0, 50);
+      .slice(0, 50)
+      .map((c) => {
+        const lastRead = Math.max(chatReads.get(`${c.id}:${user.uid}`) || 0, chatHides.get(`${c.id}:${user.uid}`) || 0);
+        const unreadMsg = (chatMessages.get(c.id) || []).filter((m) => m.senderUid !== user.uid && m.createdAt > lastRead).length;
+        let unreadObj = 0;
+        for (const p of privateChatObjects.values()) {
+          if (p.chatId === c.id && p.recipientUid === user.uid && p.recipientAck === 0 && p.createdAt > lastRead) unreadObj += 1;
+        }
+        return { ...c, unreadCount: unreadMsg + unreadObj };
+      });
     res.json({ items });
   });
 
@@ -1507,6 +1791,7 @@ async function startServer() {
     const a = String(req.body?.uidA || user.uid);
     const b = String(req.body?.uidB || '');
     if (a !== user.uid || !b || a === b) return res.status(403).json({ error: 'Invalid chat' });
+    if (isBlockedBetweenLocal(a, b)) return res.status(403).json({ error: 'यो प्रयोगकर्तासँग च्याट खोल्न मिल्दैन।' });
     const [x, y] = [a, b].sort();
     const cid = `${x}_${y}`;
     const now = Date.now();
@@ -1523,6 +1808,19 @@ async function startServer() {
       });
     }
     res.json({ id: cid });
+  });
+
+  app.post('/api/data/chats/:chatId/read', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const readAt = Date.now();
+    chatReads.set(`${chatId}:${user.uid}`, readAt);
+    broadcastToChat(chatId, { type: 'chat:read', chatId, readerUid: user.uid, readAt });
+    return res.json({ ok: true, readAt });
   });
 
   app.post('/api/data/chats/:chatId/hide', (req, res) => {
@@ -1559,12 +1857,33 @@ async function startServer() {
     return res.json({ items: list.slice(-150), hiddenBefore });
   });
 
+  app.delete('/api/data/chats/:chatId/messages/:msgId', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const chatId = decodeURIComponent(req.params.chatId);
+    const msgId = decodeURIComponent(req.params.msgId);
+    const chat = chats.get(chatId);
+    if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
+      return res.status(404).json({ error: 'Chat not found' });
+    }
+    const arr = chatMessages.get(chatId) || [];
+    const idx = arr.findIndex((m) => m.id === msgId && m.senderUid === user.uid);
+    if (idx === -1) return res.status(404).json({ error: 'सन्देश भेटिएन।' });
+    arr.splice(idx, 1);
+    chatMessages.set(chatId, arr);
+    broadcastToChat(chatId, { type: 'chat:delete', chatId, messageId: msgId });
+    return res.json({ ok: true });
+  });
+
   app.post('/api/data/chats/:chatId/messages', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     const chatId = decodeURIComponent(req.params.chatId);
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
+    }
+    const recipientUid = chat.uid_a === user.uid ? chat.uid_b : chat.uid_a;
+    if (isBlockedBetweenLocal(user.uid, recipientUid)) {
+      return res.status(403).json({ error: 'यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।' });
     }
     const text = String(req.body?.text || '').trim().slice(0, 500);
     if (!text) return res.json({ ok: true });
@@ -1905,6 +2224,8 @@ async function startServer() {
               const state = { ...event, serverAt: Date.now() };
               musicStates.set(chatId, state);
               broadcastToChat(chatId, state, ws);
+            } else if (event?.type === 'chat:typing') {
+              broadcastToChat(chatId, { type: 'chat:typing', senderUid: user.uid, typing: Boolean(event.typing) }, ws);
             }
           } catch {}
         });

@@ -1,8 +1,43 @@
-import React, { useEffect, useState } from 'react';
-import { CloudflareUser, createAccountWithEmail, completeLegalAcceptance, signInWithEmail, signOutCloudflare, startGoogleSignIn } from '../lib/cloudflareAuth';
-import { Award, Check, Copy, Edit3, LogOut, Mail, RefreshCw, ShieldCheck, Trophy, UserCheck, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  apiUrl,
+  CloudflareUser,
+  completeLegalAcceptance,
+  confirmPasswordReset,
+  createAccountWithEmail,
+  deleteCloudflareAccount,
+  requestPasswordReset,
+  signInWithEmail,
+  signOutCloudflare,
+  startGoogleSignIn,
+} from '../lib/cloudflareAuth';
+import {
+  Award,
+  Camera,
+  Check,
+  Copy,
+  Edit3,
+  KeyRound,
+  LogOut,
+  Mail,
+  ShieldBan,
+  ShieldCheck,
+  Trash2,
+  Trophy,
+  UserCheck,
+  X,
+} from 'lucide-react';
 
-import { AVATAR_COLORS, createUserProfile, updateUserDisplayName } from '../lib/cloudflareService';
+import {
+  AVATAR_COLORS,
+  BlockedUserItem,
+  createUserProfile,
+  getBlockedUsers,
+  removeProfileAvatar,
+  unblockUser,
+  updateUserDisplayName,
+  uploadProfileAvatar,
+} from '../lib/cloudflareService';
 import { UserProfile } from '../types/game';
 import FamilyProfilePanel from './FamilyProfilePanel';
 
@@ -24,9 +59,12 @@ export const AuthProfileModal: React.FC<Props> = ({
   onAuthRefreshed,
 }) => {
   const [authTab, setAuthTab] = useState<'google' | 'email'>('google');
-  const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
+  const [emailMode, setEmailMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [resetCodeSent, setResetCodeSent] = useState(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [acceptPrivacy, setAcceptPrivacy] = useState(false);
@@ -35,6 +73,14 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [displayName, setDisplayName] = useState(authUser?.displayName || '');
   const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0]);
   const [editingProfile, setEditingProfile] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserItem[]>([]);
+  const [showBlockedList, setShowBlockedList] = useState(false);
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -51,6 +97,19 @@ export const AuthProfileModal: React.FC<Props> = ({
       setDisplayName(authUser.displayName);
     }
   }, [profile, authUser, displayName]);
+
+  useEffect(() => {
+    if (!isOpen || !profile) {
+      setShowBlockedList(false);
+      setShowDeleteAccount(false);
+      setDeletePassword('');
+      setDeleteConfirmText('');
+      return;
+    }
+    void getBlockedUsers()
+      .then(setBlockedUsers)
+      .catch(() => setBlockedUsers([]));
+  }, [isOpen, profile?.uid]);
 
   useEffect(() => {
     const onNativeAuthError = (event: Event) => {
@@ -105,9 +164,7 @@ export const AuthProfileModal: React.FC<Props> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('operation-not-allowed')) {
-        setError(
-          'Cloudflare Email/Password सेवा अहिले उपलब्ध छैन।'
-        );
+        setError('Cloudflare Email/Password सेवा अहिले उपलब्ध छैन।');
       } else if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
         setError('Email वा Password मिलेन। कृपया जाँच गर्नुहोस्।');
       } else if (msg.includes('email-already-in-use')) {
@@ -120,30 +177,42 @@ export const AuthProfileModal: React.FC<Props> = ({
     }
   };
 
-  const handleCompleteLegal = async (e: React.FormEvent) => { e.preventDefault(); setLoading(true); setError(''); try { await completeLegalAcceptance(dateOfBirth, acceptTerms, acceptPrivacy); setInfoMsg('जन्ममिति र कानुनी सर्तहरू सुरक्षित भए।'); onAuthRefreshed?.(); } catch(err) { setError(err instanceof Error ? err.message : 'जानकारी सुरक्षित गर्न सकिएन।'); } finally { setLoading(false); } };
-
-  const handleCheckVerification = async () => {
-    if (!authUser) return;
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoading(true);
     setError('');
+    setInfoMsg('');
     try {
-      onAuthRefreshed?.();
-      setInfoMsg('Cloudflare Session जाँच भयो।');
+      if (!resetCodeSent) {
+        const res = await requestPasswordReset(emailInput.trim());
+        setResetCodeSent(true);
+        setInfoMsg(res.message || 'तपाईंको Email मा ६-अंकको OTP कोड पठाइयो।');
+      } else {
+        await confirmPasswordReset(emailInput.trim(), resetCode.trim(), newPasswordInput);
+        setEmailMode('signin');
+        setResetCodeSent(false);
+        setResetCode('');
+        setNewPasswordInput('');
+        setInfoMsg('पासवर्ड सफलतापूर्वक बदलियो र लगइन भयो।');
+        onAuthRefreshed?.();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'जाँच गर्न सकिएन।');
+      setError(err instanceof Error ? err.message : 'पासवर्ड रिसेट गर्न सकिएन।');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleResendVerification = async () => {
-    if (!authUser) return;
+  const handleCompleteLegal = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      setInfoMsg('यो खातामा Email verification आवश्यक छैन।');
+      await completeLegalAcceptance(dateOfBirth, acceptTerms, acceptPrivacy);
+      setInfoMsg('जन्ममिति र कानुनी सर्तहरू सुरक्षित भए।');
+      onAuthRefreshed?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'पठाउन सकिएन।');
+      setError(err instanceof Error ? err.message : 'जानकारी सुरक्षित गर्न सकिएन।');
     } finally {
       setLoading(false);
     }
@@ -178,10 +247,80 @@ export const AuthProfileModal: React.FC<Props> = ({
     setError('');
     try {
       await updateUserDisplayName(profile.uid, displayName, avatarColor);
+      onProfileCreated({ ...profile, displayName: displayName.trim().slice(0, 40), avatarColor });
       setEditingProfile(false);
       setInfoMsg('तपाईंको Display Name अद्यावधिक भयो।');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'नाम परिवर्तन गर्न सकिएन।');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !profile) return;
+    setAvatarUploading(true);
+    setError('');
+    setInfoMsg('');
+    try {
+      const nextUrl = await uploadProfileAvatar(file);
+      onProfileCreated({ ...profile, avatarUrl: nextUrl || `/api/avatar/${profile.uid}?v=${Date.now()}` });
+      onAuthRefreshed?.();
+      setInfoMsg('प्रोफाइल फोटो अपडेट भयो।');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'फोटो अपलोड गर्न सकिएन।');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!profile) return;
+    setAvatarUploading(true);
+    setError('');
+    setInfoMsg('');
+    try {
+      await removeProfileAvatar();
+      onProfileCreated({ ...profile, avatarUrl: '' });
+      onAuthRefreshed?.();
+      setInfoMsg('प्रोफाइल फोटो हटाइयो।');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'फोटो हटाउन सकिएन।');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  const handleUnblock = async (targetUid: string) => {
+    setError('');
+    try {
+      await unblockUser(targetUid);
+      setBlockedUsers((prev) => prev.filter((item) => item.uid !== targetUid));
+      setInfoMsg('प्रयोगकर्ता Unblock गरियो।');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unblock गर्न सकिएन।');
+    }
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setError('खाता मेटाउन पुष्टि बक्समा DELETE लेख्नुहोस्।');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      await deleteCloudflareAccount({
+        password: deletePassword || undefined,
+        confirmText: deleteConfirmText.trim(),
+      });
+      setShowDeleteAccount(false);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'खाता मेटाउन सकिएन।');
     } finally {
       setLoading(false);
     }
@@ -193,34 +332,31 @@ export const AuthProfileModal: React.FC<Props> = ({
     onClose();
   };
 
-  const needsEmailVerification = false;
-
   return (
-    <div className="fixed inset-0 z-[90] bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#1E1712] border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[92dvh] overflow-y-auto">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="max-h-[92dvh] w-full max-w-md space-y-5 overflow-y-auto rounded-2xl border border-emerald-400/25 bg-[#141E2B] p-6 shadow-2xl">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl font-semibold text-amber-100">
+          <h2 className="font-display text-xl font-semibold text-white">
             {!authUser
               ? 'खाता लगइन गर्नुहोस्'
-              : needsEmailVerification
-              ? 'Email प्रमाणिकरण गर्नुहोस्'
               : !profile
-              ? 'Display Name र प्रोफाइल बनाउनुहोस्'
-              : 'खेलाडी प्रोफाइल र स्कोर'}
+                ? 'Display Name र प्रोफाइल बनाउनुहोस्'
+                : 'प्रोफाइल र खाता सेटिङ'}
           </h2>
           {(!authUser || profile) && (
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-[#A89682] cursor-pointer"
+              className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+              aria-label="बन्द गर्नुहोस्"
             >
-              <X className="w-5 h-5" />
+              <X className="h-5 w-5" />
             </button>
           )}
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200 leading-relaxed space-y-2">
+          <div className="space-y-2 rounded-xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs leading-relaxed text-rose-200">
             <div>{error}</div>
             {unauthorizedHost && (
               <button
@@ -229,9 +365,9 @@ export const AuthProfileModal: React.FC<Props> = ({
                   navigator.clipboard?.writeText(unauthorizedHost);
                   setCopiedHost(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-300/40 text-rose-100 font-mono text-[11px] cursor-pointer"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-300/40 bg-rose-500/25 px-2.5 py-1.5 font-mono text-[11px] text-rose-100 hover:bg-rose-500/35"
               >
-                {copiedHost ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedHost ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copiedHost ? 'कपी भयो!' : `कपी गर्नुहोस्: ${unauthorizedHost}`}</span>
               </button>
             )}
@@ -239,32 +375,33 @@ export const AuthProfileModal: React.FC<Props> = ({
         )}
 
         {infoMsg && (
-          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs text-emerald-200 leading-relaxed">
+          <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3 text-xs leading-relaxed text-emerald-200">
             {infoMsg}
           </div>
         )}
 
         {!authUser ? (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-black/30 border border-white/10 flex items-start gap-2.5 text-xs text-[#CBBBA6]">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-[#0E141B]/80 p-3 text-xs text-slate-300">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <span>
-                Email लगइनको लागि मात्र प्रयोग हुन्छ। अन्य खेलाडीहरूले तपाईंको{' '}
-                <strong className="text-amber-200">Display Name</strong> मात्र देख्नेछन्।
+                Email लगइनको लागि मात्र प्रयोग हुन्छ। अन्य प्रयोगकर्ताहरूले तपाईंको{' '}
+                <strong className="text-emerald-300">Display Name</strong> मात्र देख्नेछन्।
               </span>
             </div>
 
             {/* Login Method Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#0E141B] p-1">
               <button
                 type="button"
                 onClick={() => {
                   setAuthTab('google');
                   setError('');
+                  setInfoMsg('');
                   setUnauthorizedHost('');
                 }}
-                className={`py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  authTab === 'google' ? 'bg-amber-600 text-white' : 'text-[#CBBBA6] hover:text-white'
+                className={`cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors ${
+                  authTab === 'google' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
                 Google (Gmail)
@@ -274,10 +411,11 @@ export const AuthProfileModal: React.FC<Props> = ({
                 onClick={() => {
                   setAuthTab('email');
                   setError('');
+                  setInfoMsg('');
                   setUnauthorizedHost('');
                 }}
-                className={`py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  authTab === 'email' ? 'bg-amber-600 text-white' : 'text-[#CBBBA6] hover:text-white'
+                className={`cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors ${
+                  authTab === 'email' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
                 Email र Password
@@ -289,14 +427,79 @@ export const AuthProfileModal: React.FC<Props> = ({
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={loading}
-                className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                className="w-full cursor-pointer rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:brightness-110 disabled:opacity-60"
               >
                 {loading ? 'जोडिँदैछ...' : 'Google बाट साइन-इन गर्नुहोस्'}
               </button>
+            ) : emailMode === 'forgot' ? (
+              <form onSubmit={handleForgotPassword} className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-emerald-300">पासवर्ड रिसेट (OTP)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailMode('signin');
+                      setResetCodeSent(false);
+                      setError('');
+                    }}
+                    className="cursor-pointer font-medium text-slate-300 hover:text-white hover:underline"
+                  >
+                    लगइनमा फर्कनुहोस्
+                  </button>
+                </div>
+
+                <input
+                  type="email"
+                  required
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="yourname@example.com"
+                  className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                />
+
+                {resetCodeSent && (
+                  <>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Email मा आएको ६-अंकको कोड"
+                      className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm tracking-widest text-white focus:border-emerald-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder="नयाँ Password (कम्तिमा ८ अक्षर)"
+                      className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                    />
+                  </>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>
+                    {loading
+                      ? 'प्रक्रिया हुँदैछ...'
+                      : resetCodeSent
+                        ? 'कोड प्रमाणित गरेर पासवर्ड बदल्नुहोस्'
+                        : 'OTP कोड पठाउनुहोस्'}
+                  </span>
+                </button>
+              </form>
             ) : (
               <form onSubmit={handleEmailAuth} className="space-y-3">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#CBBBA6]">
+                  <span className="text-slate-300">
                     {emailMode === 'signin' ? 'पहिले नै खाता छ?' : 'नयाँ खाता बनाउँदै हुनुहुन्छ?'}
                   </span>
                   <button
@@ -305,7 +508,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                       setEmailMode(emailMode === 'signin' ? 'signup' : 'signin');
                       setError('');
                     }}
-                    className="text-amber-300 hover:underline cursor-pointer font-medium"
+                    className="cursor-pointer font-medium text-emerald-300 hover:underline"
                   >
                     {emailMode === 'signin' ? 'नयाँ खाता खोल्नुहोस्' : 'साइन-इन गर्नुहोस्'}
                   </button>
@@ -317,14 +520,51 @@ export const AuthProfileModal: React.FC<Props> = ({
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
                   placeholder="yourname@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                  className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
                 />
-                {emailMode === 'signup' && <>
-                  <label className="block text-xs text-[#CBBBA6]">जन्ममिति (१८ वर्ष वा माथि)
-                    <input type="date" required max={new Date(Date.now()-18*365.2425*24*60*60*1000).toISOString().slice(0,10)} value={dateOfBirth} onChange={e=>setDateOfBirth(e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6]" />
-                  </label>
-                  <div className="rounded-xl bg-black/30 border border-white/10 p-3 space-y-2 text-xs text-[#CBBBA6]"><p><strong className="text-amber-200">Terms & Conditions:</strong> नियमसम्मत प्रयोग, अरूको अधिकार र गोपनीयताको सम्मान तथा दुरुपयोग नगर्ने सहमति।</p><p><strong className="text-amber-200">Privacy Policy:</strong> खाता र सेवा सञ्चालनका लागि आवश्यक डेटा सुरक्षित Cloudflare सेवामा प्रशोधन हुन सक्छ।</p><label className="flex gap-2"><input type="checkbox" required checked={acceptTerms} onChange={e=>setAcceptTerms(e.target.checked)}/>Terms & Conditions स्वीकार गर्छु।</label><label className="flex gap-2"><input type="checkbox" required checked={acceptPrivacy} onChange={e=>setAcceptPrivacy(e.target.checked)}/>Privacy Policy स्वीकार गर्छु।</label></div>
-                </>}
+                {emailMode === 'signup' && (
+                  <>
+                    <label className="block text-xs text-slate-300">
+                      जन्ममिति (१८ वर्ष वा माथि)
+                      <input
+                        type="date"
+                        required
+                        max={new Date(Date.now() - 18 * 365.2425 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
+                        value={dateOfBirth}
+                        onChange={(e) => setDateOfBirth(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white"
+                      />
+                    </label>
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3 text-xs text-slate-300">
+                      <p>
+                        <strong className="text-emerald-300">Terms & Conditions:</strong> नियमसम्मत प्रयोग, अरूको
+                        अधिकार र गोपनीयताको सम्मान तथा दुरुपयोग नगर्ने सहमति।
+                      </p>
+                      <p>
+                        <strong className="text-emerald-300">Privacy Policy:</strong> खाता र सेवा सञ्चालनका लागि
+                        आवश्यक डेटा सुरक्षित Cloudflare सेवामा प्रशोधन हुन सक्छ।
+                      </p>
+                      <label className="flex gap-2">
+                        <input
+                          type="checkbox"
+                          required
+                          checked={acceptTerms}
+                          onChange={(e) => setAcceptTerms(e.target.checked)}
+                        />
+                        Terms & Conditions स्वीकार गर्छु।
+                      </label>
+                      <label className="flex gap-2">
+                        <input
+                          type="checkbox"
+                          required
+                          checked={acceptPrivacy}
+                          onChange={(e) => setAcceptPrivacy(e.target.checked)}
+                        />
+                        Privacy Policy स्वीकार गर्छु।
+                      </label>
+                    </div>
+                  </>
+                )}
                 <input
                   type="password"
                   required
@@ -332,20 +572,36 @@ export const AuthProfileModal: React.FC<Props> = ({
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Password (कम्तिमा ८ अक्षर)"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                  className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
                 />
+                {emailMode === 'signin' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailMode('forgot');
+                        setResetCodeSent(false);
+                        setError('');
+                        setInfoMsg('');
+                      }}
+                      className="cursor-pointer text-xs text-cyan-300 hover:underline"
+                    >
+                      पासवर्ड बिर्सनुभयो?
+                    </button>
+                  </div>
+                )}
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-sm cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
                 >
-                  <Mail className="w-4 h-4" />
+                  <Mail className="h-4 w-4" />
                   <span>
                     {loading
                       ? 'प्रक्रिया हुँदैछ...'
                       : emailMode === 'signin'
-                      ? 'Email बाट साइन-इन गर्नुहोस्'
-                      : 'खाता खोल्नुहोस्'}
+                        ? 'Email बाट साइन-इन गर्नुहोस्'
+                        : 'खाता खोल्नुहोस्'}
                   </span>
                 </button>
               </form>
@@ -354,65 +610,80 @@ export const AuthProfileModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-full py-2 text-xs text-[#A89682] hover:text-[#E6D9C7] cursor-pointer"
+              className="w-full cursor-pointer py-2 text-xs text-slate-400 hover:text-slate-200"
             >
-              अहिले AI विरुद्ध खेल्नुहोस्
+              अहिले पछि गर्नुहोस्
             </button>
           </div>
-        ) : (!authUser.dateOfBirth || authUser.termsVersion !== '2026-12-05' || !authUser.termsAcceptedAt) ? (
+        ) : !authUser.dateOfBirth || authUser.termsVersion !== '2026-12-05' || !authUser.termsAcceptedAt ? (
           <form onSubmit={handleCompleteLegal} className="space-y-4">
-            <p className="text-sm text-[#CBBBA6]">पुरानो खाता भएका सबै प्रयोगकर्ताले नयाँ सुरक्षा नियम पूरा गर्नुपर्छ। जन्ममिति निजी रहनेछ र १८ वर्ष वा माथिका व्यक्तिले मात्र एप प्रयोग गर्न पाउनेछन्।</p>
-            <label className="block text-xs text-[#CBBBA6]">जन्ममिति (Date of Birth)
-              <input type="date" required max={new Date(Date.now()-18*365.2425*24*60*60*1000).toISOString().slice(0,10)} value={dateOfBirth} onChange={e=>setDateOfBirth(e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6]" />
-            </label>
-            <div className="rounded-xl bg-black/30 border border-white/10 p-3 space-y-3 text-xs text-[#CBBBA6]">
-              <p><strong className="text-amber-200">Terms & Conditions:</strong> एप प्रयोग गर्दा कानुनसम्मत व्यवहार गर्ने, अरूको अधिकार र गोपनीयताको सम्मान गर्ने, दुरुपयोग वा हानिकारक गतिविधि नगर्ने र नियम उल्लङ्घनमा पहुँच सीमित हुन सक्ने कुरामा सहमति जनाउनुहुन्छ।</p>
-              <p><strong className="text-amber-200">Privacy Policy:</strong> खाता, प्रोफाइल, सन्देश/कल र एप सञ्चालनका लागि आवश्यक डेटा Cloudflare सेवामा प्रशोधन तथा सुरक्षित हुन सक्छ। निजी सामग्री अनधिकृत व्यक्तिसँग साझा गरिने छैन। उपलब्ध डेटा व्यवस्थापन/मेटाउने अनुरोधका लागि एपको सहायता माध्यम प्रयोग गर्न सकिन्छ।</p>
-              <label className="flex gap-2 items-start"><input type="checkbox" required checked={acceptTerms} onChange={e=>setAcceptTerms(e.target.checked)} className="mt-0.5"/><span>मैले Terms & Conditions पढेँ र स्वीकार गर्छु।</span></label>
-              <label className="flex gap-2 items-start"><input type="checkbox" required checked={acceptPrivacy} onChange={e=>setAcceptPrivacy(e.target.checked)} className="mt-0.5"/><span>मैले Privacy Policy पढेँ र स्वीकार गर्छु।</span></label>
-            </div>
-            <button type="submit" disabled={loading || !dateOfBirth || !acceptTerms || !acceptPrivacy} className="w-full py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm disabled:opacity-60">{loading?'सुरक्षित हुँदैछ...':'स्वीकार गरेर अगाडि बढ्नुहोस्'}</button>
-            <button type="button" onClick={handleLogout} className="w-full text-xs text-rose-300">स्वीकार नगर्ने / लगआउट</button>
-          </form>
-        ) : needsEmailVerification ? (
-          <div className="space-y-4">
-            <p className="text-sm text-[#CBBBA6] leading-relaxed">
-              तपाईंको लगइन Email (<span className="text-amber-200">{authUser.email}</span>) मा verification link पठाइएको छ। लिंक क्लिक गरेपछि तलको बटन थिचेर Display Name राख्नुहोस्।
+            <p className="text-sm text-slate-300">
+              पुरानो खाता भएका सबै प्रयोगकर्ताले नयाँ सुरक्षा नियम पूरा गर्नुपर्छ। जन्ममिति निजी रहनेछ र १८ वर्ष वा
+              माथिका व्यक्तिले मात्र एप प्रयोग गर्न पाउनेछन्।
             </p>
-            <button
-              type="button"
-              onClick={handleCheckVerification}
-              disabled={loading}
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>मैले Email Verify गरें · अगाडि बढ्नुहोस्</span>
-            </button>
-            <div className="flex items-center justify-between text-xs pt-1">
-              <button
-                type="button"
-                onClick={handleResendVerification}
-                className="text-amber-300 hover:underline cursor-pointer"
-              >
-                लिंक फेरि पठाउनुहोस्
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="text-rose-300 hover:underline cursor-pointer"
-              >
-                अर्को खाताबाट लगइन
-              </button>
+            <label className="block text-xs text-slate-300">
+              जन्ममिति (Date of Birth)
+              <input
+                type="date"
+                required
+                max={new Date(Date.now() - 18 * 365.2425 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
+                value={dateOfBirth}
+                onChange={(e) => setDateOfBirth(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white"
+              />
+            </label>
+            <div className="space-y-3 rounded-xl border border-white/10 bg-[#0E141B] p-3 text-xs text-slate-300">
+              <p>
+                <strong className="text-emerald-300">Terms & Conditions:</strong> एप प्रयोग गर्दा कानुनसम्मत व्यवहार
+                गर्ने, अरूको अधिकार र गोपनीयताको सम्मान गर्ने, दुरुपयोग वा हानिकारक गतिविधि नगर्ने र नियम उल्लङ्घनमा
+                पहुँच सीमित हुन सक्ने कुरामा सहमति जनाउनुहुन्छ।
+              </p>
+              <p>
+                <strong className="text-emerald-300">Privacy Policy:</strong> खाता, प्रोफाइल, सन्देश/कल र एप
+                सञ्चालनका लागि आवश्यक डेटा Cloudflare सेवामा प्रशोधन तथा सुरक्षित हुन सक्छ। निजी सामग्री अनधिकृत
+                व्यक्तिसँग साझा गरिने छैन।
+              </p>
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  required
+                  checked={acceptTerms}
+                  onChange={(e) => setAcceptTerms(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>मैले Terms & Conditions पढेँ र स्वीकार गर्छु।</span>
+              </label>
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  required
+                  checked={acceptPrivacy}
+                  onChange={(e) => setAcceptPrivacy(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>मैले Privacy Policy पढेँ र स्वीकार गर्छु।</span>
+              </label>
             </div>
-          </div>
+            <button
+              type="submit"
+              disabled={loading || !dateOfBirth || !acceptTerms || !acceptPrivacy}
+              className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {loading ? 'सुरक्षित हुँदैछ...' : 'स्वीकार गरेर अगाडि बढ्नुहोस्'}
+            </button>
+            <button type="button" onClick={handleLogout} className="w-full text-xs text-rose-300">
+              स्वीकार नगर्ने / लगआउट
+            </button>
+          </form>
         ) : !profile ? (
           <form onSubmit={handleCreateProfile} className="space-y-4">
-            <div className="p-3 rounded-xl bg-black/30 border border-white/10 text-xs text-[#CBBBA6]">
-              तपाईंको Email गोप्य रहनेछ। अरू खेलाडीले तपाईंको <strong className="text-amber-200">Display Name</strong> मात्र देख्नेछन्।
+            <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3 text-xs text-slate-300">
+              तपाईंको Email गोप्य रहनेछ। अरू प्रयोगकर्ताले तपाईंको{' '}
+              <strong className="text-emerald-300">Display Name</strong> मात्र देख्नेछन्।
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#CBBBA6]">
+              <label className="block text-xs font-medium text-slate-300">
                 प्रदर्शन नाम (Display Name — अरूले देख्ने नाम)
               </label>
               <input
@@ -421,13 +692,13 @@ export const AuthProfileModal: React.FC<Props> = ({
                 maxLength={40}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="जस्तै: गोपाल / हिमालय टाइगर"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                placeholder="जस्तै: गोपाल / हिमालय"
+                className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#CBBBA6]">
+              <label className="block text-xs font-medium text-slate-300">
                 अद्वितीय Username (साथी खोज्नको लागि, जस्तै: gopal_khel)
               </label>
               <input
@@ -439,20 +710,20 @@ export const AuthProfileModal: React.FC<Props> = ({
                 value={username}
                 onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, ''))}
                 placeholder="gopal_khel"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#CBBBA6]">प्रोफाइल रङ छान्नुहोस्</label>
+              <label className="block text-xs font-medium text-slate-300">प्रोफाइल रङ छान्नुहोस्</label>
               <div className="flex items-center gap-2.5">
                 {AVATAR_COLORS.map((col) => (
                   <button
                     key={col}
                     type="button"
                     onClick={() => setAvatarColor(col)}
-                    className={`w-9 h-9 rounded-full border-2 cursor-pointer transition-transform ${
-                      avatarColor === col ? 'border-white scale-110' : 'border-transparent opacity-75'
+                    className={`h-9 w-9 cursor-pointer rounded-full border-2 transition-transform ${
+                      avatarColor === col ? 'scale-110 border-white' : 'border-transparent opacity-75'
                     }`}
                     style={{ backgroundColor: col }}
                   />
@@ -463,35 +734,58 @@ export const AuthProfileModal: React.FC<Props> = ({
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-sm cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
             >
-              <UserCheck className="w-4 h-4" />
+              <UserCheck className="h-4 w-4" />
               <span>{loading ? 'बन्दैछ...' : 'प्रोफाइल सेभ गर्नुहोस्'}</span>
             </button>
           </form>
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-black/30 border border-white/10">
-              <div
-                className="w-12 h-12 rounded-full flex items-center justify-center text-white font-bold text-lg shrink-0"
-                style={{ backgroundColor: profile.avatarColor }}
-              >
-                {profile.displayName.slice(0, 1).toUpperCase()}
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={handleAvatarSelected}
+            />
+            <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5">
+              <div className="relative shrink-0">
+                <div
+                  className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full text-lg font-bold text-white ring-2 ring-white/15"
+                  style={{ backgroundColor: profile.avatarColor }}
+                >
+                  {profile.avatarUrl ? (
+                    <img src={apiUrl(profile.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    profile.displayName.slice(0, 1).toUpperCase()
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={avatarUploading}
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="absolute -bottom-1 -right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[#141E2B] bg-emerald-600 text-white shadow hover:bg-emerald-500 disabled:opacity-50"
+                  title="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
+                  aria-label="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                </button>
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[#F5EFE6] truncate">{profile.displayName}</span>
+                  <span className="truncate font-semibold text-white">{profile.displayName}</span>
                   <button
                     type="button"
                     onClick={() => setEditingProfile(!editingProfile)}
-                    className="p-1 rounded hover:bg-white/10 text-amber-300 cursor-pointer"
+                    className="cursor-pointer rounded p-1 text-emerald-300 hover:bg-white/10"
                     title="Display Name परिवर्तन गर्नुहोस्"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
+                    <Edit3 className="h-3.5 w-3.5" />
                   </button>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono text-amber-300">@{profile.username}</span>
+                  <span className="font-mono text-xs text-emerald-300">@{profile.username}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -499,36 +793,45 @@ export const AuthProfileModal: React.FC<Props> = ({
                       setCopiedUsername(true);
                       setTimeout(() => setCopiedUsername(false), 1800);
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#CBBBA6] cursor-pointer"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
                     title="साथीलाई पठाउन username कपी गर्नुहोस्"
                   >
-                    {copiedUsername ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    {copiedUsername ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                     <span>{copiedUsername ? 'कपी भयो' : 'कपी'}</span>
                   </button>
                 </div>
-                <div className="text-[11px] text-[#8C7A68] truncate">
-                  लगइन Email (गोप्य): {authUser.email}
-                </div>
+                <div className="truncate text-[11px] text-slate-400">लगइन Email: {authUser.email}</div>
+                {profile.avatarUrl && (
+                  <button
+                    type="button"
+                    disabled={avatarUploading}
+                    onClick={() => void handleRemoveAvatar()}
+                    className="mt-1 text-[11px] text-rose-300 hover:underline disabled:opacity-50"
+                  >
+                    {avatarUploading ? 'प्रक्रिया हुँदैछ…' : 'प्रोफाइल फोटो हटाउनुहोस्'}
+                  </button>
+                )}
               </div>
-              <div className="text-right shrink-0">
-                <div className="text-[11px] text-[#A89682]">कुल स्कोर</div>
-                <div className="font-mono-tabular text-xl font-bold text-amber-300">
-                  {profile.totalScore}
-                </div>
+              <div className="shrink-0 text-right">
+                <div className="text-[11px] text-slate-400">कुल स्कोर</div>
+                <div className="font-mono-tabular text-xl font-bold text-emerald-300">{profile.totalScore}</div>
               </div>
             </div>
 
             {editingProfile && (
-              <form onSubmit={handleUpdateDisplayName} className="p-3.5 rounded-xl bg-black/35 border border-amber-500/30 space-y-3">
+              <form
+                onSubmit={handleUpdateDisplayName}
+                className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#0E141B] p-3.5"
+              >
                 <div className="space-y-1">
-                  <label className="text-xs text-[#CBBBA6]">नयाँ Display Name</label>
+                  <label className="text-xs text-slate-300">नयाँ Display Name</label>
                   <input
                     type="text"
                     required
                     maxLength={40}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/15 text-sm text-[#F5EFE6] focus:outline-none focus:border-amber-400"
+                    className="w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -538,8 +841,8 @@ export const AuthProfileModal: React.FC<Props> = ({
                         key={col}
                         type="button"
                         onClick={() => setAvatarColor(col)}
-                        className={`w-6 h-6 rounded-full border-2 cursor-pointer ${
-                          avatarColor === col ? 'border-white scale-110' : 'border-transparent opacity-70'
+                        className={`h-6 w-6 cursor-pointer rounded-full border-2 ${
+                          avatarColor === col ? 'scale-110 border-white' : 'border-transparent opacity-70'
                         }`}
                         style={{ backgroundColor: col }}
                       />
@@ -548,9 +851,9 @@ export const AuthProfileModal: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={loading}
-                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="h-3.5 w-3.5" />
                     <span>सेभ</span>
                   </button>
                 </div>
@@ -558,52 +861,46 @@ export const AuthProfileModal: React.FC<Props> = ({
             )}
 
             <div className="grid grid-cols-3 gap-2.5 text-center">
-              <div className="p-3 rounded-xl bg-black/25 border border-white/10">
-                <div className="text-[11px] text-[#A89682]">खेलिएको</div>
-                <div className="font-mono-tabular text-lg font-semibold text-[#F5EFE6]">
-                  {profile.gamesPlayed}
-                </div>
+              <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3">
+                <div className="text-[11px] text-slate-400">खेलिएको</div>
+                <div className="font-mono-tabular text-lg font-semibold text-white">{profile.gamesPlayed}</div>
               </div>
-              <div className="p-3 rounded-xl bg-black/25 border border-white/10">
-                <div className="text-[11px] text-[#A89682]">जीत</div>
-                <div className="font-mono-tabular text-lg font-semibold text-emerald-400">
-                  {profile.wins}
-                </div>
+              <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3">
+                <div className="text-[11px] text-slate-400">जीत</div>
+                <div className="font-mono-tabular text-lg font-semibold text-emerald-400">{profile.wins}</div>
               </div>
-              <div className="p-3 rounded-xl bg-black/25 border border-white/10">
-                <div className="text-[11px] text-[#A89682]">हार</div>
-                <div className="font-mono-tabular text-lg font-semibold text-rose-400">
-                  {profile.losses}
-                </div>
+              <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3">
+                <div className="text-[11px] text-slate-400">हार</div>
+                <div className="font-mono-tabular text-lg font-semibold text-rose-400">{profile.losses}</div>
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2 text-xs">
-              <div className="flex items-center gap-1.5 font-medium text-amber-200 mb-1">
-                <Award className="w-4 h-4" />
+            <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+              <div className="mb-1 flex items-center gap-1.5 font-medium text-emerald-300">
+                <Award className="h-4 w-4" />
                 <span>खेल अनुसार जीत विवरण</span>
               </div>
-              <div className="flex justify-between text-[#CBBBA6]">
+              <div className="flex justify-between text-slate-300">
                 <span>पासा लुडो</span>
-                <span className="font-mono-tabular text-[#F5EFE6]">{profile.ludoWins} जीत</span>
+                <span className="font-mono-tabular text-white">{profile.ludoWins} जीत</span>
               </div>
-              <div className="flex justify-between text-[#CBBBA6]">
+              <div className="flex justify-between text-slate-300">
                 <span>कौडी चाँगा-पो</span>
-                <span className="font-mono-tabular text-[#F5EFE6]">{profile.kaudiWins} जीत</span>
+                <span className="font-mono-tabular text-white">{profile.kaudiWins} जीत</span>
               </div>
-              <div className="flex justify-between text-[#CBBBA6]">
+              <div className="flex justify-between text-slate-300">
                 <span>बाघचाल</span>
-                <span className="font-mono-tabular text-[#F5EFE6]">{profile.baghChalWins} जीत</span>
+                <span className="font-mono-tabular text-white">{profile.baghChalWins} जीत</span>
               </div>
-              <div className="flex justify-between text-[#CBBBA6]">
+              <div className="flex justify-between text-slate-300">
                 <span>क्याराम बोर्ड</span>
-                <span className="font-mono-tabular text-[#F5EFE6]">{profile.carromWins} जीत</span>
+                <span className="font-mono-tabular text-white">{profile.carromWins} जीत</span>
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2 text-xs">
+            <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
               <div className="font-medium text-violet-200">G AI साथी मोड</div>
-              <p className="text-[11px] text-[#A89682]">
+              <p className="text-[11px] text-slate-400">
                 Default मा बच्चा मोड सक्रिय रहन्छ। यहाँबाट वयस्क मोड वा बच्चा मोड छान्न सक्नुहुन्छ।
               </p>
               <div className="grid grid-cols-2 gap-2">
@@ -629,15 +926,13 @@ export const AuthProfileModal: React.FC<Props> = ({
                           new CustomEvent('gchautari:gmode-changed', { detail: { mode: modeOption } })
                         );
                         setInfoMsg(
-                          modeOption === 'child'
-                            ? 'G अब बच्चा मोडमा सेट गरियो।'
-                            : 'G अब वयस्क मोडमा सेट गरियो।'
+                          modeOption === 'child' ? 'G अब बच्चा मोडमा सेट गरियो।' : 'G अब वयस्क मोडमा सेट गरियो।'
                         );
                       }}
-                      className={`rounded-lg border py-2 px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
                         active
                           ? 'border-violet-400 bg-violet-600/35 text-white'
-                          : 'border-white/10 bg-white/5 text-[#CBBBA6] hover:bg-white/10'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
                       {modeOption === 'child' ? 'बच्चा मोड (Default)' : 'वयस्क मोड'}
@@ -649,16 +944,101 @@ export const AuthProfileModal: React.FC<Props> = ({
 
             <FamilyProfilePanel uid={profile.uid} />
 
-            <div className="flex items-center justify-between pt-2 border-t border-white/10">
-              <span className="text-xs text-[#A89682] flex items-center gap-1">
-                <Trophy className="w-3.5 h-3.5 text-amber-400" /> जीत = +२५ अंक
+            {/* Blocked Users Management */}
+            <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowBlockedList((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between font-medium text-slate-200"
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldBan className="h-4 w-4 text-rose-300" />
+                  <span>ब्लक गरिएका प्रयोगकर्ता ({blockedUsers.length})</span>
+                </span>
+                <span className="text-[11px] text-slate-400">{showBlockedList ? 'लुकाउनुहोस्' : 'हेर्नुहोस्'}</span>
+              </button>
+              {showBlockedList && (
+                <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+                  {blockedUsers.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">कुनै प्रयोगकर्ता ब्लक गरिएको छैन।</p>
+                  ) : (
+                    blockedUsers.map((item) => (
+                      <div
+                        key={item.uid}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.04] p-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-white">{item.displayName}</div>
+                          <div className="font-mono text-[10px] text-slate-400">@{item.username}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleUnblock(item.uid)}
+                          className="shrink-0 rounded-lg bg-emerald-600/25 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-600/40"
+                        >
+                          Unblock
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Account Deletion (Google Play Store Requirement) */}
+            <div className="rounded-xl border border-rose-500/25 bg-rose-950/15 p-3.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccount((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between font-semibold text-rose-300"
+              >
+                <span className="flex items-center gap-2">
+                  <Trash2 className="h-4 w-4" />
+                  <span>स्थायी रूपमा खाता मेटाउनुहोस् (Delete Account)</span>
+                </span>
+                <span className="text-[11px]">{showDeleteAccount ? 'रद्द' : 'खोल्नुहोस्'}</span>
+              </button>
+              {showDeleteAccount && (
+                <form onSubmit={handleDeleteAccount} className="mt-3 space-y-2.5 border-t border-rose-400/20 pt-3">
+                  <p className="text-[11px] leading-relaxed text-rose-200/80">
+                    तपाईंको खाता, प्रोफाइल फोटो, च्याट विवरण र साथी सूची स्थायी रूपमा हटाइनेछ। यो प्रक्रिया फिर्ता हुँदैन।
+                  </p>
+                  <input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Email Password (Google खाता भए खाली छोड्नुहोस्)"
+                    className="w-full rounded-lg border border-white/15 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={deleteConfirmText}
+                    onChange={(e) => setDeleteConfirmText(e.target.value)}
+                    placeholder="पुष्टि गर्न DELETE लेख्नुहोस्"
+                    className="w-full rounded-lg border border-rose-400/30 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full rounded-lg bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {loading ? 'मेटाउँदैछ…' : 'खाता स्थायी रूपमा मेटाउनुहोस्'}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-white/10 pt-2">
+              <span className="flex items-center gap-1 text-xs text-slate-400">
+                <Trophy className="h-3.5 w-3.5 text-emerald-400" /> जीत = +२५ अंक
               </span>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-xs text-rose-300 cursor-pointer"
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/5 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="h-3.5 w-3.5" />
                 <span>लगआउट</span>
               </button>
             </div>

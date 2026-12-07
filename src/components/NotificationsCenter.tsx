@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
+import { PushNotifications } from '@capacitor/push-notifications';
 import type { UserProfile } from '../types/game';
-import { getNotifications, markAllNotificationsRead, markNotificationRead, savePushSubscription, type AppNotification } from '../lib/cloudflareService';
+import {
+  getNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  saveFcmToken,
+  savePushSubscription,
+  type AppNotification,
+} from '../lib/cloudflareService';
 import { apiUrl, getCloudflareAccessToken, isNativePlatform } from '../lib/cloudflareAuth';
 
 type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
@@ -46,15 +54,79 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     document.addEventListener('visibilitychange', onVisible);
     return () => { if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh, currentUser?.uid]);
+
   useEffect(() => {
     if (!currentUser) return;
-    if (isNativePlatform()) { setPushState('native'); return; }
-    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
-    if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
-    else if (Notification.permission === 'denied') setPushState('denied');
-  }, [currentUser?.uid]);
+    if (!isNativePlatform()) {
+      if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
+      if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
+      else if (Notification.permission === 'denied') setPushState('denied');
+      return;
+    }
+
+    let mounted = true;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+    const initNativePush = async () => {
+      try {
+        const regHandle = await PushNotifications.addListener('registration', (token) => {
+          if (!mounted || !token?.value) return;
+          void saveFcmToken(token.value, 'android')
+            .then(() => { if (mounted) setPushState('enabled'); })
+            .catch(() => { if (mounted) setPushState('native'); });
+        });
+        const errHandle = await PushNotifications.addListener('registrationError', () => {
+          if (mounted) setPushState('native');
+        });
+        const actionHandle = await PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
+          const data = (notification?.notification?.data || {}) as Record<string, string>;
+          const actorUid = data.actorUid || data.callerUid || '';
+          const chatId = data.chatId || '';
+          if (actorUid || chatId) {
+            window.dispatchEvent(new CustomEvent('khelghar:open-chat', { detail: { actorUid, chatId } }));
+          }
+          void refresh();
+        });
+        handles.push(regHandle, errHandle, actionHandle);
+
+        const perm = await PushNotifications.checkPermissions();
+        if (!mounted) return;
+        if (perm.receive === 'granted') {
+          setPushState('native');
+          await PushNotifications.register();
+        } else if (perm.receive === 'denied') {
+          setPushState('denied');
+        } else {
+          setPushState('idle');
+        }
+      } catch {
+        if (mounted) setPushState('native');
+      }
+    };
+    void initNativePush();
+    return () => {
+      mounted = false;
+      for (const h of handles) void h.remove().catch(() => {});
+    };
+  }, [currentUser?.uid, refresh]);
+
   const enablePush = async () => {
-    if (isNativePlatform()) { setPushState('native'); return; }
+    if (isNativePlatform()) {
+      setPushState('working');
+      try {
+        const perm = await PushNotifications.requestPermissions();
+        if (perm.receive === 'granted') {
+          setPushState('native');
+          await PushNotifications.register();
+        } else if (perm.receive === 'denied') {
+          setPushState('denied');
+        } else {
+          setPushState('idle');
+        }
+      } catch {
+        setPushState('error');
+      }
+      return;
+    }
     if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
     setPushState('working');
     try {
@@ -78,32 +150,32 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   };
   if (!currentUser) return null;
   return <>
-    <button type="button" onClick={() => { setOpen(true); void refresh(); }} aria-label="Notifications" title="Notifications" className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-300/20 bg-white/5 text-cyan-100 hover:bg-white/10">
+    <button type="button" onClick={() => { setOpen(true); void refresh(); }} aria-label="Notifications" title="Notifications" className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10">
       <Bell className="h-5 w-5" />
       {unread > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white">{unread > 99 ? '99+' : unread}</span>}
     </button>
     {open && <div className="fixed inset-0 z-[12000] flex items-start justify-center bg-black/70 p-3 pt-[max(12px,env(safe-area-inset-top))]" onPointerDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
-      <section className="mt-2 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#111923] shadow-2xl">
+      <section className="mt-2 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-emerald-400/25 bg-[#141E2B] shadow-2xl">
         <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div><h2 className="font-bold text-white">Notifications</h2><p className="text-[11px] text-slate-400">{unread} unread · saved to your account</p></div>
-          <div className="flex items-center gap-2"><button type="button" onClick={markAll} disabled={!unread} className="rounded-lg p-2.5 text-cyan-200 disabled:opacity-30" title="Mark all read"><CheckCheck className="h-4 w-4"/></button><button type="button" onClick={() => setOpen(false)} className="rounded-lg p-2.5 text-slate-300" aria-label="Close"><X className="h-5 w-5"/></button></div>
+          <div className="flex items-center gap-2"><button type="button" onClick={markAll} disabled={!unread} className="rounded-lg p-2.5 text-emerald-300 disabled:opacity-30" title="Mark all read"><CheckCheck className="h-4 w-4"/></button><button type="button" onClick={() => setOpen(false)} className="rounded-lg p-2.5 text-slate-300" aria-label="Close"><X className="h-5 w-5"/></button></div>
         </header>
         <div className="border-b border-white/10 px-4 py-3">
           {pushState === 'enabled' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Push notifications enabled</div> :
            pushState === 'native' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Android एपमा लाइव सन्देश र कल अलर्ट चालु छ।</div> :
-           pushState === 'denied' ? <p className="text-xs text-amber-200">Browser notifications are blocked. Allow them in your browser's Site settings.</p> :
+           pushState === 'denied' ? <p className="text-xs text-amber-200">{isNativePlatform() ? 'अधिसूचना अनुमति रोकिएको छ। फोनको App Settings मा Notifications Allow गर्नुहोस्।' : 'Browser notifications are blocked. Allow them in your browser\'s Site settings.'}</p> :
            pushState === 'unsupported' ? <p className="text-xs text-slate-400">Push notifications are not supported in this browser.</p> :
-           <button type="button" onClick={enablePush} disabled={pushState === 'working'} className="w-full rounded-xl bg-cyan-500/15 px-3 py-2.5 text-left text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25">{pushState === 'working' ? 'Enabling…' : 'Enable push notifications'}</button>}
+           <button type="button" onClick={enablePush} disabled={pushState === 'working'} className="w-full rounded-xl bg-emerald-500/15 px-3 py-2.5 text-left text-xs font-semibold text-emerald-100 hover:bg-emerald-500/25">{pushState === 'working' ? 'Enabling…' : 'Enable push notifications'}</button>}
           {pushState === 'error' && <p className="mt-1 text-[11px] text-rose-300">Could not enable push. Please try again.</p>}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {
             const Icon = iconFor(item.type);
-            return <div key={item.id} className={`border-b border-white/[0.06] ${item.readAt ? 'opacity-65' : 'bg-cyan-400/[0.06]'}`}>
+            return <div key={item.id} className={`border-b border-white/[0.06] ${item.readAt ? 'opacity-65' : 'bg-emerald-400/[0.06]'}`}>
               <button type="button" onClick={() => void openItem(item)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-white/[0.05]">
-                <span className="mt-0.5 rounded-xl bg-cyan-400/10 p-2 text-cyan-200"><Icon className="h-4 w-4"/></span>
-                <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-cyan-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
-                {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-cyan-300"/>}
+                <span className="mt-0.5 rounded-xl bg-emerald-400/10 p-2 text-emerald-200"><Icon className="h-4 w-4"/></span>
+                <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-emerald-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
+                {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-emerald-300"/>}
               </button>
               {item.type === 'missed_call' && item.actorUid && <div className="flex justify-end px-4 pb-3"><button type="button" onClick={() => { void markNotificationRead(item.id, true).catch(() => {}); setItems(prev => prev.map(x => x.id === item.id ? { ...x, readAt: Date.now(), actedAt: Date.now() } : x)); setOpen(false); window.dispatchEvent(new CustomEvent('khelghar:start-call', { detail: { friendUid: item.actorUid, mode: item.actionData?.mode === 'video' ? 'video' : 'audio' } })); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500">Call Back</button></div>}
             </div>;

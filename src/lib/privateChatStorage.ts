@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../types/game';
+import type { ChatMessage, ChatReplyPreview } from '../types/game';
 
 export interface PrivateChatLocalItem extends ChatMessage {
   chatId: string;
@@ -7,7 +7,8 @@ export interface PrivateChatLocalItem extends ChatMessage {
   fileName?: string;
   contentType?: string;
   blob?: Blob;
-  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered';
+  replyTo?: ChatReplyPreview;
+  deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered' | 'seen';
   deliveryError?: string;
 }
 
@@ -66,7 +67,7 @@ export async function getPrivateChatItemById(id: string): Promise<PrivateChatLoc
 
 export async function updatePrivateChatItemStatus(
   id: string,
-  patch: { deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered'; deliveryError?: string }
+  patch: { deliveryStatus?: 'sending' | 'failed' | 'stored' | 'delivered' | 'seen'; deliveryError?: string }
 ): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
@@ -84,6 +85,37 @@ export async function updatePrivateChatItemStatus(
     };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error('सन्देश स्थिति अद्यावधिक भएन।'));
+  });
+}
+
+export async function deletePrivateChatItemById(id: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('सन्देश हटाउन सकिएन।'));
+  });
+}
+
+export async function markOutgoingItemsSeen(chatId: string, uid: string, readAt: number): Promise<void> {
+  const db = await openDb();
+  const items = await getPrivateChatItems(chatId, uid);
+  const targets = items.filter(
+    (item) =>
+      item.senderUid === uid &&
+      Number(item.createdAt) <= readAt &&
+      (item.deliveryStatus === 'stored' || item.deliveryStatus === 'delivered')
+  );
+  if (!targets.length) return;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    for (const item of targets) {
+      store.put({ ...item, deliveryStatus: 'seen', deliveryError: '' });
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Seen स्थिति अद्यावधिक भएन।'));
   });
 }
 
