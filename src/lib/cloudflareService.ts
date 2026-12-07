@@ -152,7 +152,7 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
   const updatedChats=new Set<string>();
   for(const item of data.items||[]){
    if(item.recipientUid!==uid)continue;
-   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store',headers:accessToken?{Authorization:'Bearer '+accessToken}:{}});
+   const content=await fetch('/api/private-chat/'+encodeURIComponent(item.id)+'/content',{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
    if(!content.ok)continue;
    const blob=await content.blob();
    const ct=String(item.contentType||'').toLowerCase();
