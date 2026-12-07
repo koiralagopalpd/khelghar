@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import type { UserProfile } from '../types/game';
 import {
@@ -68,8 +69,12 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     const handles: Array<{ remove: () => Promise<void> }> = [];
     const initNativePush = async () => {
       try {
+        if (!Capacitor.isPluginAvailable('PushNotifications')) {
+          if (mounted) setPushState('native');
+          return;
+        }
         const bridge = (window as any).GChautariAndroid;
-        const firebaseReady = typeof bridge?.isFirebaseConfigured === 'function' ? Boolean(bridge.isFirebaseConfigured()) : true;
+        const firebaseReady = typeof bridge?.isFirebaseConfigured === 'function' ? Boolean(bridge.isFirebaseConfigured()) : false;
         if (!firebaseReady) {
           if (mounted) setPushState('native');
           return;
@@ -121,7 +126,10 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const enablePush = async () => {
     if (isNativePlatform()) {
       const bridge = (window as any).GChautariAndroid;
-      if (typeof bridge?.isFirebaseConfigured === 'function' && !bridge.isFirebaseConfigured()) {
+      const firebaseReady = Capacitor.isPluginAvailable('PushNotifications') &&
+        typeof bridge?.isFirebaseConfigured === 'function' &&
+        Boolean(bridge.isFirebaseConfigured());
+      if (!firebaseReady) {
         setPushState('native');
         return;
       }
