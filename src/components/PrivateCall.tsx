@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Phone, Video, PhoneOff, Mic, MicOff, Camera, CameraOff, SwitchCamera, Volume2, Minimize2, Maximize2 } from "lucide-react";
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
+import { getCloudflareAccessToken } from "../lib/cloudflareAuth";
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
@@ -29,7 +30,7 @@ async function pollCallInbox(userUid: string) {
   if (callInboxBusy) return;
   callInboxBusy = true;
   try {
-    const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store" });
+    const response = await fetch("/api/call-inbox/poll", { credentials: "include", cache: "no-store", headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
     if (!response.ok) return;
     const data = await response.json();
     if (Array.isArray(data.events)) for (const packet of data.events) dispatchCallInboxPacket(userUid, packet);
@@ -233,7 +234,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     const response = await fetch("/api/call-hub/" + encodeURIComponent(chatId) + "/signal", {
       method: "POST",
       credentials: "include",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },
       body: JSON.stringify(packet),
     });
     const data = await response.json().catch(() => ({}));
@@ -535,7 +536,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   const loadIceServers = async () => {
     try {
-      const response = await fetch("/api/turn-credentials", { credentials: "include", cache: "no-store" });
+      const response = await fetch("/api/turn-credentials", { credentials: "include", cache: "no-store", headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
       if (!response.ok) return;
       const data = await response.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
