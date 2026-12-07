@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react';
+import { getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 export function cleanTextForSpeech(text: string): string {
   return String(text || '')
@@ -119,7 +120,7 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
       const res = await fetch('/api/g/tts', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },
         body: JSON.stringify({ text: cacheKey }),
         signal: controller.signal,
       });
@@ -508,6 +509,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           credentials: 'include',
           headers: {
             'content-type': 'application/json',
+            ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}),
             ...(childToken ? { 'x-child-session': childToken } : {}),
           },
           body: JSON.stringify({
