@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing, Download } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import type { UserProfile } from '../types/game';
@@ -14,10 +15,12 @@ import {
 import { apiUrl, getCloudflareAccessToken, isNativePlatform } from '../lib/cloudflareAuth';
 
 type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
+
 function decodeKey(value: string) {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
   return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
 }
+
 async function syncPushSubscription() {
   if (isNativePlatform()) return;
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('यो Browser मा Push उपलब्ध छैन।');
@@ -34,7 +37,18 @@ async function syncPushSubscription() {
     await savePushSubscription({ endpoint: json.endpoint, expirationTime: json.expirationTime, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } });
   }
 }
-const iconFor = (type: string) => type === 'message' ? MessageCircle : type === 'incoming_call' || type === 'missed_call' ? Phone : type === 'friend_request' ? UserPlus : type === 'game_invite' ? Gamepad2 : Users;
+
+const iconFor = (type: string) =>
+  type === 'message'
+    ? MessageCircle
+    : type === 'incoming_call' || type === 'missed_call'
+      ? Phone
+      : type === 'friend_request'
+        ? UserPlus
+        : type === 'game_invite'
+          ? Gamepad2
+          : Users;
+
 export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotification }) => {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
@@ -42,6 +56,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [batteryOk, setBatteryOk] = useState(true);
   const [fullScreenOk, setFullScreenOk] = useState(true);
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
+
   const refreshNativeHealth = useCallback(() => {
     if (!isNativePlatform()) return;
     try {
@@ -54,9 +69,22 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       }
     } catch {}
   }, []);
-  const refresh = useCallback(async () => { if (!currentUser) { setItems([]); return; } try { setItems(await getNotifications()); } catch {} }, [currentUser?.uid]);
+
+  const refresh = useCallback(async () => {
+    if (!currentUser) {
+      setItems([]);
+      return;
+    }
+    try {
+      setItems(await getNotifications());
+    } catch {}
+  }, [currentUser?.uid]);
+
   useEffect(() => {
-    if (!currentUser) { setItems([]); return; }
+    if (!currentUser) {
+      setItems([]);
+      return;
+    }
     void refresh();
     refreshNativeHealth();
     let timer: number | null = null;
@@ -65,18 +93,33 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       timer = null;
       if (document.visibilityState === 'visible') timer = window.setInterval(() => { void refresh(); }, 25000);
     };
-    const onVisible = () => { if (document.visibilityState === 'visible') { void refresh(); refreshNativeHealth(); } schedule(); };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refresh();
+        refreshNativeHealth();
+      }
+      schedule();
+    };
     schedule();
     document.addEventListener('visibilitychange', onVisible);
-    return () => { if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    return () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [refresh, refreshNativeHealth, currentUser?.uid]);
 
   useEffect(() => {
     if (!currentUser) return;
     if (!isNativePlatform()) {
-      if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
-      if (Notification.permission === 'granted') { void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error')); }
-      else if (Notification.permission === 'denied') setPushState('denied');
+      if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+        setPushState('unsupported');
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error'));
+      } else if (Notification.permission === 'denied') {
+        setPushState('denied');
+      }
       return;
     }
 
@@ -164,15 +207,26 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       }
       return;
     }
-    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) { setPushState('unsupported'); return; }
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      setPushState('unsupported');
+      return;
+    }
     setPushState('working');
     try {
       const permission = await Notification.requestPermission();
-      if (permission === 'granted') { await syncPushSubscription(); setPushState('enabled'); }
-      else if (permission === 'denied') setPushState('denied');
-      else setPushState('idle');
-    } catch { setPushState('error'); }
+      if (permission === 'granted') {
+        await syncPushSubscription();
+        setPushState('enabled');
+      } else if (permission === 'denied') {
+        setPushState('denied');
+      } else {
+        setPushState('idle');
+      }
+    } catch {
+      setPushState('error');
+    }
   };
+
   const openItem = async (item: AppNotification) => {
     if (!item.readAt) {
       await markNotificationRead(item.id, true).catch(() => {});
@@ -181,86 +235,235 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     setOpen(false);
     onOpenNotification(item);
   };
+
   const markAll = async () => {
     await markAllNotificationsRead().catch(() => {});
     setItems(prev => prev.map(x => ({ ...x, readAt: x.readAt || Date.now() })));
   };
+
   if (!currentUser) return null;
-  return <>
-    <button type="button" onClick={() => { setOpen(true); void refresh(); refreshNativeHealth(); }} aria-label="Notifications" title="Notifications" className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10">
-      <Bell className="h-5 w-5" />
-      {unread > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white">{unread > 99 ? '99+' : unread}</span>}
-    </button>
-    {open && <div className="fixed inset-0 z-[12000] flex items-start justify-center bg-black/70 p-3 pt-[max(12px,env(safe-area-inset-top))]" onPointerDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
-      <section className="mt-2 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-emerald-400/25 bg-[#141E2B] shadow-2xl">
-        <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <div><h2 className="font-bold text-white">Notifications</h2><p className="text-[11px] text-slate-400">{unread} unread · saved to your account</p></div>
-          <div className="flex items-center gap-2"><button type="button" onClick={markAll} disabled={!unread} className="rounded-lg p-2.5 text-emerald-300 disabled:opacity-30" title="Mark all read"><CheckCheck className="h-4 w-4"/></button><button type="button" onClick={() => setOpen(false)} className="rounded-lg p-2.5 text-slate-300" aria-label="Close"><X className="h-5 w-5"/></button></div>
-        </header>
-        <div className="border-b border-white/10 px-4 py-3 space-y-2">
-          {pushState === 'enabled' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Push notifications enabled</div> :
-           pushState === 'native' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Android एपमा लाइव सन्देश र कल अलर्ट चालु छ।</div> :
-           pushState === 'denied' ? (
-             <div className="flex items-center justify-between gap-2 text-xs text-amber-200">
-               <span>{isNativePlatform() ? 'अधिसूचना अनुमति रोकिएको छ। फोनको App Settings मा Notifications Allow गर्नुहोस्।' : 'Browser notifications are blocked. Allow them in your browser\'s Site settings.'}</span>
-               {isNativePlatform() && typeof (window as any).GChautariAndroid?.openAppSettings === 'function' && (
-                 <button type="button" onClick={() => (window as any).GChautariAndroid.openAppSettings()} className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer">
-                   सेटिङ खोल्नुहोस्
-                 </button>
-               )}
-             </div>
-           ) :
-           pushState === 'unsupported' ? <p className="text-xs text-slate-400">Push notifications are not supported in this browser.</p> :
-           <button type="button" onClick={enablePush} disabled={pushState === 'working'} className="w-full rounded-xl bg-emerald-500/15 px-3 py-2.5 text-left text-xs font-semibold text-emerald-100 hover:bg-emerald-500/25">{pushState === 'working' ? 'Enabling…' : 'Enable push notifications'}</button>}
-          {pushState === 'error' && <p className="mt-1 text-[11px] text-rose-300">Could not enable push. Please try again.</p>}
-          {isNativePlatform() && !batteryOk && typeof (window as any).GChautariAndroid?.requestIgnoreBatteryOptimizations === 'function' && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
-              <span>एप बन्द हुँदा पनि कल/म्यासेज नरोकियोस् भन्न Battery Unrestricted अन गर्नुहोस्।</span>
-              <button type="button" onClick={() => (window as any).GChautariAndroid.requestIgnoreBatteryOptimizations()} className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1.5 font-bold text-slate-950 cursor-pointer">
-                अन गर्नुहोस्
-              </button>
-            </div>
-          )}
-          {isNativePlatform() && !fullScreenOk && typeof (window as any).GChautariAndroid?.openFullScreenIntentSettings === 'function' && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
-              <span>लक स्क्रिनमा कल स्क्रिन देखिन Full-screen notification अनुमति दिनुहोस्।</span>
-              <button type="button" onClick={() => (window as any).GChautariAndroid.openFullScreenIntentSettings()} className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1.5 font-bold text-slate-950 cursor-pointer">
-                अनुमति दिनुहोस्
-              </button>
-            </div>
-          )}
-          {isNativePlatform() && typeof (window as any).GChautariAndroid?.getAppVersionCode === 'function' && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] text-slate-200">
-              <span>
-                एप संस्करण: <strong>v{String((window as any).GChautariAndroid.getAppVersionName?.() || '1.0')}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
-                }}
-                className="shrink-0 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer"
-              >
-                अपडेट जाँच्नुहोस्
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {
-            const Icon = iconFor(item.type);
-            return <div key={item.id} className={`border-b border-white/[0.06] ${item.readAt ? 'opacity-65' : 'bg-emerald-400/[0.06]'}`}>
-              <button type="button" onClick={() => void openItem(item)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-white/[0.05]">
-                <span className="mt-0.5 rounded-xl bg-emerald-400/10 p-2 text-emerald-200"><Icon className="h-4 w-4"/></span>
-                <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><strong className="truncate text-sm text-white">{item.title}</strong>{!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-emerald-300"/>}</span><span className="mt-1 block text-xs leading-relaxed text-slate-300">{item.body}</span><span className="mt-1 block text-[10px] text-slate-500">{new Date(item.createdAt).toLocaleString()}</span></span>
-                {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-emerald-300"/>}
-              </button>
-              {item.type === 'missed_call' && item.actorUid && <div className="flex justify-end px-4 pb-3"><button type="button" onClick={() => { void markNotificationRead(item.id, true).catch(() => {}); setItems(prev => prev.map(x => x.id === item.id ? { ...x, readAt: Date.now(), actedAt: Date.now() } : x)); setOpen(false); window.dispatchEvent(new CustomEvent('khelghar:start-call', { detail: { friendUid: item.actorUid, mode: item.actionData?.mode === 'video' ? 'video' : 'audio' } })); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500">Call Back</button></div>}
-            </div>;
-          })}
-        </div>
-      </section>
-    </div>}
-  </>;
+
+  const androidBridge = typeof window !== 'undefined' ? (window as any).GChautariAndroid : null;
+  const nativeUpdateAvailable = isNativePlatform() && typeof androidBridge?.getAppVersionCode === 'function';
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setOpen(true);
+          void refresh();
+          refreshNativeHealth();
+        }}
+        aria-label="सूचनाहरू (Notifications)"
+        title="Notifications"
+        className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10 active:bg-white/15"
+      >
+        <Bell className="h-5 w-5" />
+        {unread > 0 && (
+          <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white shadow">
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
+      </button>
+
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[15600] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
+            onPointerDown={e => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <section className="animate-sheet-up flex h-[min(88dvh,680px)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-emerald-400/25 bg-[#121B26] text-white shadow-2xl sm:rounded-3xl">
+              <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#162130] px-4 py-3.5">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-white">सूचनाहरू (Notifications)</h2>
+                  <p className="text-xs text-slate-400">
+                    {unread > 0 ? `${unread} नपढिएका सूचना` : 'सबै सूचना पढिसकियो'}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={markAll}
+                    disabled={!unread}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5 text-emerald-300 hover:bg-white/10 disabled:opacity-30"
+                    title="सबै पढेको चिन्ह लगाउनुहोस्"
+                    aria-label="सबै पढेको चिन्ह लगाउनुहोस्"
+                  >
+                    <CheckCheck className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white"
+                    aria-label="बन्द गर्नुहोस्"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </header>
+
+              <div className="min-h-0 flex-1 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {/* System & APK Status Section */}
+                <div className="space-y-2.5 border-b border-white/10 bg-[#0E1621]/70 px-4 py-3.5">
+                  <div className="rounded-xl border border-white/10 bg-[#15202E] px-3.5 py-2.5">
+                    {pushState === 'enabled' ? (
+                      <div className="flex items-center gap-2.5 text-xs font-medium text-emerald-300">
+                        <BellRing className="h-4 w-4 shrink-0" />
+                        <span>पुश नोटिफिकेसन सक्रिय छ</span>
+                      </div>
+                    ) : pushState === 'native' ? (
+                      <div className="flex items-center gap-2.5 text-xs font-medium text-emerald-300">
+                        <BellRing className="h-4 w-4 shrink-0" />
+                        <span>Android एपमा लाइभ सन्देश र कल अलर्ट चालु छ</span>
+                      </div>
+                    ) : pushState === 'denied' ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                        <span className="min-w-0 flex-1 leading-relaxed">
+                          {isNativePlatform()
+                            ? 'नोटिफिकेसन अनुमति बन्द छ। फोनको App Settings बाट Allow गर्नुहोस्।'
+                            : 'ब्राउजर नोटिफिकेसन रोकिएको छ। Site Settings बाट अनुमति दिनुहोस्।'}
+                        </span>
+                        {isNativePlatform() && typeof androidBridge?.openAppSettings === 'function' && (
+                          <button
+                            type="button"
+                            onClick={() => androidBridge.openAppSettings()}
+                            className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            सेटिङ खोल्नुहोस्
+                          </button>
+                        )}
+                      </div>
+                    ) : pushState === 'unsupported' ? (
+                      <p className="text-xs text-slate-400">यो ब्राउजरमा पुश नोटिफिकेसन उपलब्ध छैन।</p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={enablePush}
+                        disabled={pushState === 'working'}
+                        className="w-full rounded-lg bg-emerald-500/20 px-3 py-2 text-center text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30"
+                      >
+                        {pushState === 'working' ? 'सक्रिय हुँदैछ…' : 'पुश नोटिफिकेसन अन गर्नुहोस्'}
+                      </button>
+                    )}
+                    {pushState === 'error' && (
+                      <p className="mt-1.5 text-[11px] text-rose-300">नोटिफिकेसन अन गर्न सकिएन। फेरि प्रयास गर्नुहोस्।</p>
+                    )}
+                  </div>
+
+                  {isNativePlatform() && !batteryOk && typeof androidBridge?.requestIgnoreBatteryOptimizations === 'function' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                      <span className="min-w-0 flex-1 leading-relaxed">
+                        एप बन्द हुँदा पनि कल/म्यासेज नरोकियोस् भन्न Battery Unrestricted अन गर्नुहोस्।
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => androidBridge.requestIgnoreBatteryOptimizations()}
+                        className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                      >
+                        अन गर्नुहोस्
+                      </button>
+                    </div>
+                  )}
+
+                  {isNativePlatform() && !fullScreenOk && typeof androidBridge?.openFullScreenIntentSettings === 'function' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
+                      <span className="min-w-0 flex-1 leading-relaxed">
+                        लक स्क्रिनमा कल देखिन Full-screen notification अनुमति दिनुहोस्।
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => androidBridge.openFullScreenIntentSettings()}
+                        className="shrink-0 rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                      >
+                        अनुमति दिनुहोस्
+                      </button>
+                    </div>
+                  )}
+
+                  {nativeUpdateAvailable && (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#15202E] px-3.5 py-2.5 text-xs text-slate-200">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-slate-400">एप संस्करण</div>
+                        <div className="font-bold text-white">v{String(androidBridge.getAppVersionName?.() || '1.0')}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
+                        }}
+                        className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>अपडेट जाँच्नुहोस्</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Notifications Feed */}
+                {items.length === 0 ? (
+                  <div className="px-6 py-14 text-center text-sm text-slate-400">
+                    अहिले कुनै नयाँ सूचना छैन।
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.06]">
+                    {items.map(item => {
+                      const Icon = iconFor(item.type);
+                      return (
+                        <div key={item.id} className={item.readAt ? 'opacity-70' : 'bg-emerald-400/[0.06]'}>
+                          <button
+                            type="button"
+                            onClick={() => void openItem(item)}
+                            className="flex w-full items-start gap-3 px-4 py-3.5 text-left hover:bg-white/[0.05]"
+                          >
+                            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-400/15 text-emerald-200">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-2">
+                                <strong className="truncate text-sm font-semibold text-white">{item.title}</strong>
+                                {!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />}
+                              </span>
+                              <span className="mt-1 block break-words text-xs leading-relaxed text-slate-300">{item.body}</span>
+                              <span className="mt-1.5 block text-[11px] text-slate-500">
+                                {new Date(item.createdAt).toLocaleString()}
+                              </span>
+                            </span>
+                            {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-emerald-300" />}
+                          </button>
+                          {item.type === 'missed_call' && item.actorUid && (
+                            <div className="flex justify-end px-4 pb-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void markNotificationRead(item.id, true).catch(() => {});
+                                  setItems(prev => prev.map(x => x.id === item.id ? { ...x, readAt: Date.now(), actedAt: Date.now() } : x));
+                                  setOpen(false);
+                                  window.dispatchEvent(new CustomEvent('khelghar:start-call', {
+                                    detail: { friendUid: item.actorUid, mode: item.actionData?.mode === 'video' ? 'video' : 'audio' },
+                                  }));
+                                }}
+                                className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                              >
+                                Call Back
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>,
+          document.body
+        )}
+    </>
+  );
 };

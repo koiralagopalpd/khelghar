@@ -249,7 +249,9 @@ export default {
       if(!Number.isInteger(versionCode)||versionCode<=0||!versionName||!allowedDownload){
         return json({available:false});
       }
-      return json({available:true,versionCode,versionName,channel:String(raw?.channel||"debug").slice(0,16),downloadUrl,notes:String(raw?.notes||"").slice(0,300),updatedAt:String(raw?.updatedAt||"").slice(0,40)});
+      const rawSig=String(raw?.signingSha256||"").trim().toLowerCase();
+      const signingSha256=/^[a-f0-9]{64}$/.test(rawSig)?rawSig:"";
+      return json({available:true,versionCode,versionName,channel:String(raw?.channel||"debug").slice(0,16),signingSha256,downloadUrl,notes:String(raw?.notes||"").slice(0,300),updatedAt:String(raw?.updatedAt||"").slice(0,40)});
     }catch{
       return json({available:false});
     }

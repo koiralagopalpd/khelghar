@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Browser } from '@capacitor/browser';
+import { Download, ExternalLink, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { apiUrl, isNativePlatform } from '../lib/cloudflareAuth';
 import { triggerHaptic } from '../lib/haptics';
 
@@ -8,6 +9,7 @@ type UpdateManifest = {
   versionCode?: number;
   versionName?: string;
   channel?: string;
+  signingSha256?: string;
   downloadUrl?: string;
   notes?: string;
   updatedAt?: string;
@@ -22,6 +24,7 @@ type DownloadStatus = {
 type AndroidUpdaterBridge = {
   getAppVersionCode?: () => number;
   getAppVersionName?: () => string;
+  getSigningSha256?: () => string;
   canRequestPackageInstalls?: () => boolean;
   openUnknownAppSourcesSettings?: () => void;
   startApkUpdate?: (downloadUrl: string) => void;
@@ -42,6 +45,7 @@ export const AppUpdateChecker: React.FC = () => {
   const [manifest, setManifest] = useState<UpdateManifest | null>(null);
   const [currentVersionName, setCurrentVersionName] = useState('1.0.0');
   const [currentVersionCode, setCurrentVersionCode] = useState(0);
+  const [signatureMismatch, setSignatureMismatch] = useState(false);
   const [installAllowed, setInstallAllowed] = useState(true);
   const [dlStatus, setDlStatus] = useState<DownloadStatus>({ state: 'idle', progress: 0, error: '' });
   const [upToDateBanner, setUpToDateBanner] = useState('');
@@ -65,6 +69,7 @@ export const AppUpdateChecker: React.FC = () => {
 
     const code = Number(bridge.getAppVersionCode() || 0);
     const name = String(bridge.getAppVersionName?.() || '1.0.0');
+    const localSig = String(bridge.getSigningSha256?.() || '').trim().toLowerCase();
     setCurrentVersionCode(code);
     setCurrentVersionName(name);
     refreshInstallPerm();
@@ -86,6 +91,8 @@ export const AppUpdateChecker: React.FC = () => {
         return;
       }
 
+      const remoteSig = String(data.signingSha256 || '').trim().toLowerCase();
+      setSignatureMismatch(Boolean(localSig && remoteSig && localSig !== remoteSig));
       setManifest(data);
 
       if (!manual) {
@@ -144,6 +151,16 @@ export const AppUpdateChecker: React.FC = () => {
     setDlStatus({ state: 'downloading', progress: 1, error: '' });
     bridge.startApkUpdate?.(manifest.downloadUrl);
   }, [manifest?.downloadUrl, refreshInstallPerm]);
+
+  const openBrowserDownload = useCallback(async () => {
+    if (!manifest?.downloadUrl) return;
+    triggerHaptic('medium');
+    try {
+      await Browser.open({ url: manifest.downloadUrl });
+    } catch {
+      window.location.assign(manifest.downloadUrl);
+    }
+  }, [manifest?.downloadUrl]);
 
   // Poll native download progress while downloading and re-check install permission when returning from settings
   useEffect(() => {
@@ -231,7 +248,18 @@ export const AppUpdateChecker: React.FC = () => {
               {manifest.notes || 'G CHAUTARI को नयाँ सुधार र सुविधासहितको अपडेट तयार छ।'}
             </p>
 
-            {!installAllowed && (
+            {signatureMismatch && (
+              <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-100">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <span>
+                  पुरानो एप फरक साइन कुञ्जी (Signature) मा बनेको छ। माथिबाट इन्स्टल नहुने भएकाले पहिले{' '}
+                  <strong>Browser बाट APK डाउनलोड</strong> गर्नुहोस्, अनि पुरानो एप हटाएर (Uninstall) नयाँ APK
+                  इन्स्टल गर्नुहोस्। त्यसपछिका सबै अपडेट सिधै एपभित्रैबाट हुनेछन्।
+                </span>
+              </div>
+            )}
+
+            {!signatureMismatch && !installAllowed && (
               <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                 <span>एपभित्रैबाट इन्स्टल गर्न पहिलोपटक "Install unknown apps" अनुमति अन गर्नुहोस्।</span>
@@ -254,14 +282,32 @@ export const AppUpdateChecker: React.FC = () => {
             )}
 
             {(dlStatus.state === 'ready' || dlStatus.state === 'installing') && (
-              <div className="mt-4 rounded-2xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2.5 text-xs text-emerald-100">
-                डाउनलोड पूरा भयो! अब स्क्रिनमा आएको <strong>Update / Install</strong> बटन थिच्नुहोस्।
+              <div className="mt-4 space-y-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2.5 text-xs text-emerald-100">
+                <p>
+                  डाउनलोड पूरा भयो! अब स्क्रिनमा आएको <strong>Update / Install</strong> बटन थिच्नुहोस्।
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void openBrowserDownload()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200 underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>इन्स्टलमा error आए Browser बाट डाउनलोड गरी पुरानो हटाएर इन्स्टल गर्नुहोस्</span>
+                </button>
               </div>
             )}
 
             {dlStatus.state === 'error' && dlStatus.error && (
-              <div className="mt-4 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-3 py-2.5 text-xs text-rose-200">
-                {dlStatus.error}
+              <div className="mt-4 space-y-2 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-3 py-2.5 text-xs text-rose-200">
+                <p>{dlStatus.error}</p>
+                <button
+                  type="button"
+                  onClick={() => void openBrowserDownload()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200 underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>Browser बाट APK डाउनलोड गर्नुहोस्</span>
+                </button>
               </div>
             )}
 
@@ -275,7 +321,16 @@ export const AppUpdateChecker: React.FC = () => {
                 पछि गरौँला
               </button>
 
-              {dlStatus.state === 'ready' || dlStatus.state === 'installing' ? (
+              {signatureMismatch ? (
+                <button
+                  type="button"
+                  onClick={() => void openBrowserDownload()}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-amber-400 px-3 py-3 text-xs font-bold text-slate-950 hover:bg-amber-300"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Browser बाट डाउनलोड
+                </button>
+              ) : dlStatus.state === 'ready' || dlStatus.state === 'installing' ? (
                 <button
                   type="button"
                   onClick={() => {

@@ -205,12 +205,16 @@ jobs:
             cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-latest.apk
             CHANNEL="debug"
           fi
-          CHANNEL="$CHANNEL" node -e '
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          SIGNING_SHA256="$("$APKSIGNER" verify --print-certs dist-apk/g-chautari-latest.apk | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f' || true)"
+          echo "APK signing SHA-256: ${SIGNING_SHA256:-unknown}"
+          CHANNEL="$CHANNEL" SIGNING_SHA256="$SIGNING_SHA256" node -e '
             const fs = require("fs");
             const manifest = {
               versionCode: Number(process.env.VERSION_CODE),
               versionName: String(process.env.VERSION_NAME),
               channel: process.env.CHANNEL || "debug",
+              signingSha256: String(process.env.SIGNING_SHA256 || ""),
               downloadUrl: "https://github.com/${{ github.repository }}/releases/download/android-latest/g-chautari-latest.apk",
               notes: "G CHAUTARI को नयाँ Android अपडेट उपलब्ध छ।",
               updatedAt: new Date().toISOString()

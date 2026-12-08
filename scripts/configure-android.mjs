@@ -1770,6 +1770,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.security.MessageDigest;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -2139,6 +2140,41 @@ public class MainActivity extends BridgeActivity {
                 return pInfo.versionName != null ? pInfo.versionName : "1.0.0";
             } catch (Throwable ignored) {
                 return "1.0.0";
+            }
+        }
+
+        @JavascriptInterface
+        public String getSigningSha256() {
+            try {
+                android.content.pm.PackageManager pm = getPackageManager();
+                android.content.pm.Signature[] sigs = null;
+                if (Build.VERSION.SDK_INT >= 28) {
+                    android.content.pm.PackageInfo pInfo = pm.getPackageInfo(
+                        getPackageName(),
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    );
+                    if (pInfo.signingInfo != null) {
+                        sigs = pInfo.signingInfo.hasMultipleSigners()
+                            ? pInfo.signingInfo.getApkContentsSigners()
+                            : pInfo.signingInfo.getSigningCertificateHistory();
+                    }
+                } else {
+                    @SuppressWarnings("deprecation")
+                    android.content.pm.PackageInfo pInfo = pm.getPackageInfo(
+                        getPackageName(),
+                        android.content.pm.PackageManager.GET_SIGNATURES
+                    );
+                    sigs = pInfo.signatures;
+                }
+                if (sigs == null || sigs.length == 0 || sigs[0] == null) return "";
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+                StringBuilder hex = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    hex.append(String.format(java.util.Locale.US, "%02x", b));
+                }
+                return hex.toString();
+            } catch (Throwable ignored) {
+                return "";
             }
         }
 
