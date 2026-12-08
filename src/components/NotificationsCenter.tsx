@@ -39,22 +39,37 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
   const [pushState, setPushState] = useState<'idle'|'working'|'enabled'|'denied'|'unsupported'|'native'|'error'>('idle');
+  const [batteryOk, setBatteryOk] = useState(true);
+  const [fullScreenOk, setFullScreenOk] = useState(true);
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
+  const refreshNativeHealth = useCallback(() => {
+    if (!isNativePlatform()) return;
+    try {
+      const bridge = (window as any).GChautariAndroid;
+      if (typeof bridge?.isIgnoringBatteryOptimizations === 'function') {
+        setBatteryOk(Boolean(bridge.isIgnoringBatteryOptimizations()));
+      }
+      if (typeof bridge?.canUseFullScreenIntent === 'function') {
+        setFullScreenOk(Boolean(bridge.canUseFullScreenIntent()));
+      }
+    } catch {}
+  }, []);
   const refresh = useCallback(async () => { if (!currentUser) { setItems([]); return; } try { setItems(await getNotifications()); } catch {} }, [currentUser?.uid]);
   useEffect(() => {
     if (!currentUser) { setItems([]); return; }
     void refresh();
+    refreshNativeHealth();
     let timer: number | null = null;
     const schedule = () => {
       if (timer) clearInterval(timer);
       timer = null;
       if (document.visibilityState === 'visible') timer = window.setInterval(() => { void refresh(); }, 25000);
     };
-    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); schedule(); };
+    const onVisible = () => { if (document.visibilityState === 'visible') { void refresh(); refreshNativeHealth(); } schedule(); };
     schedule();
     document.addEventListener('visibilitychange', onVisible);
     return () => { if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, [refresh, currentUser?.uid]);
+  }, [refresh, refreshNativeHealth, currentUser?.uid]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -172,7 +187,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   };
   if (!currentUser) return null;
   return <>
-    <button type="button" onClick={() => { setOpen(true); void refresh(); }} aria-label="Notifications" title="Notifications" className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10">
+    <button type="button" onClick={() => { setOpen(true); void refresh(); refreshNativeHealth(); }} aria-label="Notifications" title="Notifications" className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10">
       <Bell className="h-5 w-5" />
       {unread > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white">{unread > 99 ? '99+' : unread}</span>}
     </button>
@@ -182,7 +197,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
           <div><h2 className="font-bold text-white">Notifications</h2><p className="text-[11px] text-slate-400">{unread} unread · saved to your account</p></div>
           <div className="flex items-center gap-2"><button type="button" onClick={markAll} disabled={!unread} className="rounded-lg p-2.5 text-emerald-300 disabled:opacity-30" title="Mark all read"><CheckCheck className="h-4 w-4"/></button><button type="button" onClick={() => setOpen(false)} className="rounded-lg p-2.5 text-slate-300" aria-label="Close"><X className="h-5 w-5"/></button></div>
         </header>
-        <div className="border-b border-white/10 px-4 py-3">
+        <div className="border-b border-white/10 px-4 py-3 space-y-2">
           {pushState === 'enabled' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Push notifications enabled</div> :
            pushState === 'native' ? <div className="flex items-center gap-2 text-xs text-emerald-300"><BellRing className="h-4 w-4"/> Android एपमा लाइव सन्देश र कल अलर्ट चालु छ।</div> :
            pushState === 'denied' ? (
@@ -198,6 +213,22 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
            pushState === 'unsupported' ? <p className="text-xs text-slate-400">Push notifications are not supported in this browser.</p> :
            <button type="button" onClick={enablePush} disabled={pushState === 'working'} className="w-full rounded-xl bg-emerald-500/15 px-3 py-2.5 text-left text-xs font-semibold text-emerald-100 hover:bg-emerald-500/25">{pushState === 'working' ? 'Enabling…' : 'Enable push notifications'}</button>}
           {pushState === 'error' && <p className="mt-1 text-[11px] text-rose-300">Could not enable push. Please try again.</p>}
+          {isNativePlatform() && !batteryOk && typeof (window as any).GChautariAndroid?.requestIgnoreBatteryOptimizations === 'function' && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+              <span>एप बन्द हुँदा पनि कल/म्यासेज नरोकियोस् भन्न Battery Unrestricted अन गर्नुहोस्।</span>
+              <button type="button" onClick={() => (window as any).GChautariAndroid.requestIgnoreBatteryOptimizations()} className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1.5 font-bold text-slate-950 cursor-pointer">
+                अन गर्नुहोस्
+              </button>
+            </div>
+          )}
+          {isNativePlatform() && !fullScreenOk && typeof (window as any).GChautariAndroid?.openFullScreenIntentSettings === 'function' && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+              <span>लक स्क्रिनमा कल स्क्रिन देखिन Full-screen notification अनुमति दिनुहोस्।</span>
+              <button type="button" onClick={() => (window as any).GChautariAndroid.openFullScreenIntentSettings()} className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1.5 font-bold text-slate-950 cursor-pointer">
+                अनुमति दिनुहोस्
+              </button>
+            </div>
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {

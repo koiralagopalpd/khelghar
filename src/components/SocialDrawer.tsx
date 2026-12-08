@@ -558,11 +558,29 @@ export const SocialDrawer: React.FC<Props> = ({
 
   useEffect(() => {
     if (!currentUser) return;
-    const onOpenChat = (event: Event) => {
-      const detail = (event as CustomEvent<{ actorUid?: string; chatId?: string }>).detail;
-      let targetUid = detail?.actorUid || '';
-      if (!targetUid && detail?.chatId) {
+    const handleRouteDetail = (detail?: {
+      actorUid?: string;
+      callerUid?: string;
+      peerUid?: string;
+      chatId?: string;
+      callId?: string;
+      action?: string;
+      at?: number;
+    }) => {
+      if (!detail) return;
+      let targetUid = detail.peerUid || detail.actorUid || detail.callerUid || '';
+      if (!targetUid && detail.chatId) {
         targetUid = detail.chatId.split('_').find((uid) => uid && uid !== currentUser.uid) || '';
+      }
+      if (detail.action === 'accept_call' && detail.callId) {
+        const pendingAction = {
+          callId: detail.callId,
+          peerUid: targetUid,
+          action: 'accept_call',
+          at: detail.at || Date.now(),
+        };
+        (window as unknown as { __gchautariPendingCallAction?: unknown }).__gchautariPendingCallAction = pendingAction;
+        window.dispatchEvent(new CustomEvent('khelghar:native-call-action', { detail: pendingAction }));
       }
       if (!targetUid) return;
       void getUserProfile(targetUid)
@@ -573,6 +591,29 @@ export const SocialDrawer: React.FC<Props> = ({
           }
         })
         .catch(() => {});
+    };
+
+    const pendingWin = window as unknown as {
+      __gchautariPendingRoute?: {
+        actorUid?: string;
+        callerUid?: string;
+        peerUid?: string;
+        chatId?: string;
+        callId?: string;
+        action?: string;
+        at?: number;
+      } | null;
+    };
+    if (pendingWin.__gchautariPendingRoute) {
+      const pending = pendingWin.__gchautariPendingRoute;
+      pendingWin.__gchautariPendingRoute = null;
+      handleRouteDetail(pending);
+    }
+
+    const onOpenChat = (event: Event) => {
+      pendingWin.__gchautariPendingRoute = null;
+      const detail = (event as CustomEvent<Parameters<typeof handleRouteDetail>[0]>).detail;
+      handleRouteDetail(detail);
     };
     window.addEventListener('khelghar:open-chat', onOpenChat);
     return () => window.removeEventListener('khelghar:open-chat', onOpenChat);

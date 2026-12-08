@@ -123,21 +123,35 @@ async function sendFcmToUser(env:Env,uid:string,payload:{title?:string;body?:str
  if(!tokens.length)return false;
  const auth=await getFcmAccessToken(env);
  if(!auth)return false;
- const isCall=payload.data?.type==="incoming_call"||String(payload.tag||"").startsWith("call-");
+ const msgType=String(payload.data?.type||"");
+ const isCall=msgType==="incoming_call"||String(payload.tag||"").startsWith("call-");
+ const isDataOnlyCall=msgType==="incoming_call"||msgType==="call_ended";
+ const dataPayload:Record<string,string>={
+  ...(payload.data||{}),
+  ...(payload.url?{url:payload.url}:{}),
+  ...(payload.title?{title:String(payload.title).slice(0,100)}:{}),
+  ...(payload.body?{body:String(payload.body).slice(0,240)}:{}),
+  sentAt:String(Date.now())
+ };
  let delivered=false;
  for(const token of tokens){
   try{
+   const messageBody=isDataOnlyCall
+    ?{
+      token,
+      data:dataPayload,
+      android:{priority:"HIGH",ttl:"45s"}
+     }
+    :{
+      token,
+      notification:{title:String(payload.title||"G CHAUTARI").slice(0,100),body:String(payload.body||"").slice(0,240)},
+      data:dataPayload,
+      android:{priority:"HIGH",...(isCall?{ttl:"45s"}:{}),notification:{channel_id:isCall?"calls_channel":"messages_channel",tag:String(payload.tag||(isCall?"incoming_call":"message")).slice(0,80),...(isCall?{sound:"default"}:{})}}
+     };
    const res=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(auth.projectId)+"/messages:send",{
     method:"POST",
     headers:{authorization:"Bearer "+auth.token,"content-type":"application/json"},
-    body:JSON.stringify({
-     message:{
-      token,
-      notification:{title:String(payload.title||"G CHAUTARI").slice(0,100),body:String(payload.body||"").slice(0,240)},
-      data:{...(payload.data||{}),...(payload.url?{url:payload.url}:{})},
-      android:{priority:"HIGH",...(isCall?{ttl:"45s"}:{}),notification:{channel_id:isCall?"calls_channel":"messages_channel",tag:String(payload.tag||(isCall?"incoming_call":"message")).slice(0,80),...(isCall?{sound:"default"}:{})}}
-     }
-    })
+    body:JSON.stringify({message:messageBody})
    });
    if(res.ok){delivered=true;continue;}
    const errTxt=await res.text().catch(()=>"");
@@ -159,6 +173,7 @@ async function sendPushToUser(env:Env,uid:string,payload:any):Promise<boolean>{
  return delivered;
 }
 async function notifyIncomingCall(env:Env,uid:string,event:any,chatId:string):Promise<boolean>{return sendPushToUser(env,uid,{title:"G CHAUTARI · "+(event.mode==="video"?"भिडियो कल":"आवाज कल"),body:(event.fromName||"साथी")+" बाट कल आउँदैछ।",tag:"call-"+event.callId,url:"/?incomingCall="+encodeURIComponent(chatId)+"&callId="+encodeURIComponent(event.callId),data:{type:"incoming_call",chatId:String(chatId),callId:String(event.callId||""),mode:String(event.mode||"audio"),fromName:String(event.fromName||"साथी"),actorUid:String(event.fromUid||""),callerUid:String(event.fromUid||"")}});}
+async function notifyCallEndedFcm(env:Env,uid:string,callId:string,chatId:string,reason:string):Promise<void>{await sendFcmToUser(env,uid,{data:{type:"call_ended",callId:String(callId||""),chatId:String(chatId||""),reason:String(reason||"ended")}});}
 async function sendResendOtpEmail(env:Env,toEmail:string,code:string){
  if(!env.RESEND_API_KEY)return false;
  const from=env.EMAIL_FROM||"G CHAUTARI <no-reply@khelghar.app>";
@@ -884,6 +899,7 @@ export default {
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
       if(type==="offer"){try{const pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);if(result.recipientOnline===false&&pushDelivered)result.recipientOnline=true;}catch{}}
+      if(type==="end"||type==="reject"){try{await notifyCallEndedFcm(env,toUid,callId,chatId,event.reason);}catch{}}
       return json(result,response.status);
     }
     if(path.startsWith("/api/chat-hub/")){

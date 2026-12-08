@@ -26,7 +26,17 @@ declare global {
       keepScreenOn?: (keepOn: boolean) => void;
       showIncomingCall?: (callId: string, callerName: string, mode: string) => void;
       clearIncomingCall?: (callId: string) => void;
+      startCallService?: (peerName: string, isVideo: boolean) => void;
+      stopCallService?: () => void;
+      setActiveVideoCall?: (active: boolean) => void;
+      enterVideoPiP?: () => void;
     };
+    __gchautariPendingCallAction?: {
+      callId?: string;
+      peerUid?: string;
+      action?: string;
+      at?: number;
+    } | null;
   }
 }
 
@@ -212,16 +222,32 @@ function startCallInboxTransport(userUid: string) {
   });
 }
 
+let callInboxVisibilityListener: (() => void) | null = null;
+
 function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInboxHandler) {
   const listeners = callInboxSubscribers.get(friendUid) || new Set<CallInboxHandler>();
   listeners.add(handler);
   callInboxSubscribers.set(friendUid, listeners);
+  if (!callInboxVisibilityListener && typeof document !== "undefined") {
+    callInboxVisibilityListener = () => {
+      if (document.visibilityState === "visible" && callInboxSubscribers.size > 0) {
+        void pollCallInbox(userUid);
+      }
+    };
+    document.addEventListener("visibilitychange", callInboxVisibilityListener);
+  }
   startCallInboxTransport(userUid);
   return () => {
     const current = callInboxSubscribers.get(friendUid);
     current?.delete(handler);
     if (current?.size === 0) callInboxSubscribers.delete(friendUid);
-    if (callInboxSubscribers.size === 0) stopCallInboxTransport();
+    if (callInboxSubscribers.size === 0) {
+      if (callInboxVisibilityListener && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", callInboxVisibilityListener);
+        callInboxVisibilityListener = null;
+      }
+      stopCallInboxTransport();
+    }
   };
 }
 
@@ -320,6 +346,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const dialingRef = useRef(false);
   const acceptingRef = useRef(false);
   const callCancelledRef = useRef(false);
+  const wasActiveAndroidRef = useRef(false);
+  const acceptCallRef = useRef<(() => Promise<void>) | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([
     { urls: "stun:stun.cloudflare.com:3478" },
     { urls: "stun:stun.l.google.com:19302" },
@@ -351,20 +379,41 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
   };
 
-  // Sync Android native audio routing (MODE_IN_COMMUNICATION + speakerphone), wake lock, and incoming call screen notification.
+  // Sync Android native audio routing, wake lock, foreground call service, video PiP flag, and incoming call UI.
   useEffect(() => {
     const active = phase !== "idle";
     try {
-      window.GChautariAndroid?.setCallAudioMode?.(active, speakerOn);
-      window.GChautariAndroid?.keepScreenOn?.(active);
-      if (phase === "incoming" && callRef.current?.id) {
-        window.GChautariAndroid?.showIncomingCall?.(
-          callRef.current.id,
-          callerName || friend.displayName,
-          callRef.current.mode || mode
+      if (active) {
+        wasActiveAndroidRef.current = true;
+        const activeMode = callRef.current?.mode ?? mode;
+        const peerName = callerName || friend.displayName;
+        window.GChautariAndroid?.setCallAudioMode?.(true, speakerOn);
+        window.GChautariAndroid?.keepScreenOn?.(true);
+        window.GChautariAndroid?.setActiveVideoCall?.(
+          activeMode === "video" && (phase === "connecting" || phase === "connected")
         );
-      } else if (callRef.current?.id) {
-        window.GChautariAndroid?.clearIncomingCall?.(callRef.current.id);
+        if (phase === "incoming" && callRef.current?.id) {
+          const pending = window.__gchautariPendingCallAction;
+          const autoAccepting =
+            pending &&
+            pending.action === "accept_call" &&
+            pending.callId === callRef.current.id &&
+            Date.now() - Number(pending.at || 0) < 45000;
+          if (!autoAccepting) {
+            window.GChautariAndroid?.showIncomingCall?.(callRef.current.id, peerName, activeMode);
+          }
+        } else {
+          if (callRef.current?.id) {
+            window.GChautariAndroid?.clearIncomingCall?.(callRef.current.id);
+          }
+          window.GChautariAndroid?.startCallService?.(peerName, activeMode === "video");
+        }
+      } else if (wasActiveAndroidRef.current) {
+        wasActiveAndroidRef.current = false;
+        window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        window.GChautariAndroid?.keepScreenOn?.(false);
+        window.GChautariAndroid?.setActiveVideoCall?.(false);
+        window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
   }, [phase, speakerOn, callerName, friend.displayName, mode]);
@@ -498,8 +547,13 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setElapsed(0);
     setAudioNeedsTap(false);
     try {
-      window.GChautariAndroid?.setCallAudioMode?.(false, false);
-      window.GChautariAndroid?.keepScreenOn?.(false);
+      if (endingCallId || wasActiveAndroidRef.current) {
+        wasActiveAndroidRef.current = false;
+        window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        window.GChautariAndroid?.keepScreenOn?.(false);
+        window.GChautariAndroid?.setActiveVideoCall?.(false);
+        window.GChautariAndroid?.stopCallService?.();
+      }
       if (endingCallId) window.GChautariAndroid?.clearIncomingCall?.(endingCallId);
     } catch {}
   };
@@ -633,6 +687,18 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
           setNotice("मिस्ड कल");
         }
       }, 45000);
+      const pendingAction = window.__gchautariPendingCallAction;
+      if (
+        pendingAction &&
+        pendingAction.action === "accept_call" &&
+        pendingAction.callId === incoming.callId &&
+        Date.now() - Number(pendingAction.at || 0) < 45000
+      ) {
+        window.__gchautariPendingCallAction = null;
+        setTimeout(() => {
+          void acceptCallRef.current?.();
+        }, 0);
+      }
       return;
     }
 
@@ -698,7 +764,17 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
 
   useEffect(() => {
     const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, (packet) => signalHandlerRef.current(packet));
+    const onNativeCallAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ callId?: string; peerUid?: string; action?: string; at?: number }>).detail;
+      if (!detail || detail.action !== "accept_call" || !detail.callId) return;
+      if (callRef.current?.id === detail.callId && callRef.current.role === "callee" && offerRef.current) {
+        window.__gchautariPendingCallAction = null;
+        void acceptCallRef.current?.();
+      }
+    };
+    window.addEventListener("khelghar:native-call-action", onNativeCallAction);
     return () => {
+      window.removeEventListener("khelghar:native-call-action", onNativeCallAction);
       unsubscribe();
       cleanup();
       if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
@@ -963,6 +1039,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       acceptingRef.current = false;
     }
   };
+  acceptCallRef.current = acceptCall;
 
   const rejectCall = () => {
     const active = callRef.current;

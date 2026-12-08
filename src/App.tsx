@@ -192,7 +192,24 @@ function GameShell() {
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     }
     if (url.searchParams.has("incomingCall") || url.searchParams.has("openChat")) setShowSocialDrawer(true);
+    const onOpenChat = () => setShowSocialDrawer(true);
+    window.addEventListener("khelghar:open-chat", onOpenChat);
+    return () => window.removeEventListener("khelghar:open-chat", onOpenChat);
   }, []);
+
+  useEffect(() => {
+    if (!profile?.uid) return;
+    try {
+      const bridge = (window as unknown as { GChautariAndroid?: { consumePendingRoute?: () => string } }).GChautariAndroid;
+      const raw = bridge?.consumePendingRoute?.();
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { chatId?: string; peerUid?: string; callId?: string; callerName?: string; mode?: string; action?: string; at?: number };
+      if (!parsed || (parsed.at && Date.now() - Number(parsed.at) > 60000)) return;
+      (window as unknown as { __gchautariPendingRoute?: unknown }).__gchautariPendingRoute = parsed;
+      setShowSocialDrawer(true);
+      window.dispatchEvent(new CustomEvent("khelghar:open-chat", { detail: parsed }));
+    } catch {}
+  }, [profile?.uid]);
 
   useEffect(() => {
     try {
