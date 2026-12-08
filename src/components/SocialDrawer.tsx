@@ -68,6 +68,7 @@ import {
   updateGameRoom,
   toMillis,
 } from '../lib/cloudflareService';
+import { triggerHaptic } from '../lib/haptics';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
 import { createInitialBaghChalState } from './games/BaghChalGame';
@@ -350,6 +351,9 @@ export const SocialDrawer: React.FC<Props> = ({
   const [nowTick, setNowTick] = useState(() => getServerNowMs());
 
   const [friends, setFriends] = useState<UserProfile[]>([]);
+  const [friendsLoaded, setFriendsLoaded] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
+  const chatSwipeRef = useRef<{ startX: number; startY: number; edge: boolean } | null>(null);
   const [activeFriend, setActiveFriend] = useState<UserProfile | null>(() => {
     try {
       const saved = localStorage.getItem('khelghar.social.friend');
@@ -665,6 +669,7 @@ export const SocialDrawer: React.FC<Props> = ({
   useEffect(() => {
     if (!currentUser) {
       setFriends([]);
+      setFriendsLoaded(false);
       return;
     }
     const loadFriends = () => {
@@ -695,7 +700,10 @@ export const SocialDrawer: React.FC<Props> = ({
           });
           setNowTick(getServerNowMs());
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          setFriendsLoaded(true);
+        });
     };
     loadFriends();
     if (!isOpen || tab === 'chat') return;
@@ -741,7 +749,11 @@ export const SocialDrawer: React.FC<Props> = ({
     if (peerTypingClearRef.current) clearTimeout(peerTypingClearRef.current);
     typingSentStateRef.current = false;
 
-    if (!currentUser || !activeFriend || tab !== 'chat') return;
+    if (!currentUser || !activeFriend || tab !== 'chat') {
+      setChatLoading(false);
+      return;
+    }
+    setChatLoading(true);
     if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
       let live = true;
       const childToken = sessionStorage.getItem('gchautari.childSession') || '';
@@ -758,6 +770,7 @@ export const SocialDrawer: React.FC<Props> = ({
           if (!response.ok) throw new Error(data.error || 'G को च्याट इतिहास लोड भएन।');
           if (live) {
             setMessages(Array.isArray(data.items) ? data.items : []);
+            setChatLoading(false);
             setTimeout(() => {
               const feed = feedRef.current;
               if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'auto' });
@@ -765,7 +778,10 @@ export const SocialDrawer: React.FC<Props> = ({
           }
         })
         .catch((error) => {
-          if (live) setInviteError(error instanceof Error ? error.message : 'G को इतिहास लोड भएन।');
+          if (live) {
+            setChatLoading(false);
+            setInviteError(error instanceof Error ? error.message : 'G को इतिहास लोड भएन।');
+          }
         });
       return () => {
         live = false;
@@ -790,6 +806,7 @@ export const SocialDrawer: React.FC<Props> = ({
       currentUser.uid,
       (msgs) => {
         setMessages(msgs);
+        setChatLoading(false);
         syncRead();
         setTimeout(() => {
           const feed = feedRef.current;
@@ -1051,6 +1068,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !activeFriend || !chatText.trim() || gSending) return;
+    triggerHaptic('light');
     const text = chatText;
     if (activeFriend.uid === KHELGHAR_CONTACT.uid) {
       await sendMessageToG(text);
@@ -1099,6 +1117,7 @@ export const SocialDrawer: React.FC<Props> = ({
   };
 
   const cancelVoiceRecording = () => {
+    triggerHaptic('light');
     const rec = recorderRef.current;
     if (rec) {
       rec.onstop = null;
@@ -1118,6 +1137,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const handleVoiceMessage = async () => {
     if (!isRecordingVoice) {
       if (!currentUser || !activeFriend || sendingFile) return;
+      triggerHaptic('medium');
       try {
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
           throw new Error('यो उपकरणमा Voice Message सुविधा उपलब्ध छैन।');
@@ -1157,11 +1177,13 @@ export const SocialDrawer: React.FC<Props> = ({
       }
       return;
     }
+    triggerHaptic('medium');
     recorderRef.current?.stop();
   };
 
   const handleSendVoicePreview = async () => {
     if (!voicePreview || !currentUser || !activeFriend || sendingFile) return;
+    triggerHaptic('success');
     setSendingFile(true);
     setInviteError('');
     const replyPayload = replyingTo || undefined;
@@ -1450,12 +1472,12 @@ export const SocialDrawer: React.FC<Props> = ({
           {showDeleteConfirm &&
             createPortal(
               <div
-                className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4"
+                className="fixed inset-0 z-[11000] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
                 role="dialog"
                 aria-modal="true"
                 aria-label="च्याट इतिहास मेटाउने पुष्टि"
               >
-                <div className="w-full max-w-sm rounded-2xl border border-rose-300/30 bg-[#17212D] p-4 shadow-2xl">
+                <div className="animate-sheet-up w-full max-w-md rounded-t-3xl border border-rose-300/30 bg-[#17212D] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-sm sm:rounded-2xl sm:p-4">
                   <h3 className="text-sm font-bold text-white">च्याट हिस्ट्री मेटाउने?</h3>
                   <p className="mt-2 text-xs leading-5 text-white/70">
                     यो च्याटको इतिहास तपाईंको खाताबाट मात्र हट्छ। अर्को व्यक्तिको च्याटमा असर पर्दैन।
@@ -1473,6 +1495,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       type="button"
                       disabled={deletingChat}
                       onClick={() => {
+                        triggerHaptic('heavy');
                         setShowDeleteConfirm(false);
                         void handleDeleteChatHistory();
                       }}
@@ -1533,12 +1556,12 @@ export const SocialDrawer: React.FC<Props> = ({
             activeFriend &&
             createPortal(
               <div
-                className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4"
+                className="fixed inset-0 z-[11000] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
                 role="dialog"
                 aria-modal="true"
                 aria-label="प्रयोगकर्ता ब्लक पुष्टि"
               >
-                <div className="w-full max-w-sm rounded-2xl border border-rose-400/30 bg-[#141E2B] p-4 shadow-2xl">
+                <div className="animate-sheet-up w-full max-w-md rounded-t-3xl border border-rose-400/30 bg-[#141E2B] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-sm sm:rounded-2xl sm:p-4">
                   <h3 className="text-sm font-bold text-white">{activeFriend.displayName} लाई ब्लक गर्ने?</h3>
                   <p className="mt-2 text-xs leading-5 text-slate-300">
                     ब्लक गरिएपछि यो व्यक्तिले तपाईंलाई सन्देश, कल वा खेल निमन्त्रणा पठाउन सक्नेछैन। पछि Profile Settings
@@ -1556,7 +1579,10 @@ export const SocialDrawer: React.FC<Props> = ({
                     <button
                       type="button"
                       disabled={blockingUser}
-                      onClick={() => void handleBlockActiveFriend()}
+                      onClick={() => {
+                        triggerHaptic('heavy');
+                        void handleBlockActiveFriend();
+                      }}
                       className="h-11 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white disabled:opacity-50"
                     >
                       {blockingUser ? 'ब्लक हुँदैछ…' : 'ब्लक गर्नुहोस्'}
@@ -1571,14 +1597,14 @@ export const SocialDrawer: React.FC<Props> = ({
             activeFriend &&
             createPortal(
               <div
-                className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/75 p-4"
+                className="fixed inset-0 z-[11000] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
                 role="dialog"
                 aria-modal="true"
                 aria-label="प्रयोगकर्ता रिपोर्ट गर्नुहोस्"
               >
                 <form
                   onSubmit={handleReportActiveFriend}
-                  className="w-full max-w-sm space-y-3 rounded-2xl border border-amber-400/30 bg-[#141E2B] p-4 shadow-2xl"
+                  className="animate-sheet-up w-full max-w-md space-y-3 rounded-t-3xl border border-amber-400/30 bg-[#141E2B] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-sm sm:rounded-2xl sm:p-4"
                 >
                   <h3 className="text-sm font-bold text-white">{activeFriend.displayName} लाई रिपोर्ट गर्नुहोस्</h3>
                   <select
@@ -1628,7 +1654,10 @@ export const SocialDrawer: React.FC<Props> = ({
                 {tab === 'chat' && !childMode && (
                   <button
                     type="button"
-                    onClick={() => setTab('friends')}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setTab('friends');
+                    }}
                     aria-label="साथी सूचीमा फर्कनुहोस्"
                     className="-ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-200 active:bg-white/10"
                   >
@@ -1771,11 +1800,12 @@ export const SocialDrawer: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        triggerHaptic('medium');
                         window.dispatchEvent(
                           new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'audio' } })
-                        )
-                      }
+                        );
+                      }}
                       className="flex h-10 w-10 items-center justify-center rounded-full text-emerald-300 hover:bg-emerald-500/15 active:bg-emerald-500/25"
                       aria-label="आवाज कल गर्नुहोस्"
                       title="आवाज कल"
@@ -1784,11 +1814,12 @@ export const SocialDrawer: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        triggerHaptic('medium');
                         window.dispatchEvent(
                           new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'video' } })
-                        )
-                      }
+                        );
+                      }}
                       className="flex h-10 w-10 items-center justify-center rounded-full text-sky-300 hover:bg-sky-500/15 active:bg-sky-500/25"
                       aria-label="भिडियो कल गर्नुहोस्"
                       title="भिडियो कल"
@@ -1889,7 +1920,10 @@ export const SocialDrawer: React.FC<Props> = ({
               <div className="grid grid-cols-2 gap-2 border-b border-white/[0.06] bg-[#121A24] px-3 py-2">
                 <button
                   type="button"
-                  onClick={() => setTab('friends')}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setTab('friends');
+                  }}
                   className={`flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold transition ${
                     tab === 'friends'
                       ? 'bg-emerald-600 text-white shadow-sm'
@@ -1906,7 +1940,10 @@ export const SocialDrawer: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={onOpenMultiplayer}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onOpenMultiplayer();
+                  }}
                   className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/[0.04] text-xs font-semibold text-slate-200 transition hover:bg-white/[0.08]"
                 >
                   <Users className="h-4 w-4 text-emerald-300" />
@@ -1919,8 +1956,8 @@ export const SocialDrawer: React.FC<Props> = ({
             <div
               className={
                 tab === 'chat'
-                  ? 'flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-2.5 pb-2.5 pt-2'
-                  : 'min-h-0 w-full min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-3 py-3'
+                  ? 'animate-chat-enter flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-2.5 pb-2.5 pt-2'
+                  : 'animate-friends-enter min-h-0 w-full min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-3 py-3'
               }
             >
               {!currentUser ? null : tab === 'friends' ? (
@@ -2074,6 +2111,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         role="button"
                         tabIndex={0}
                         onClick={() => {
+                          triggerHaptic('light');
                           setActiveFriend(KHELGHAR_CONTACT);
                           setMessages([]);
                           setInviteError('');
@@ -2083,6 +2121,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
+                            triggerHaptic('light');
                             setActiveFriend(KHELGHAR_CONTACT);
                             setMessages([]);
                             setInviteError('');
@@ -2108,7 +2147,19 @@ export const SocialDrawer: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {friends.length === 0 ? (
+                    {!friendsLoaded && friends.length === 0 ? (
+                      <div className="space-y-2 py-2" aria-label="साथी सूची लोड हुँदैछ">
+                        {[0, 1, 2, 3].map((rowIdx) => (
+                          <div key={rowIdx} className="flex min-h-[68px] items-center gap-3 rounded-2xl px-2.5 py-2.5">
+                            <div className="skeleton-shimmer h-12 w-12 shrink-0 rounded-full" />
+                            <div className="min-w-0 flex-1 space-y-2">
+                              <div className="skeleton-shimmer h-3.5 w-32 rounded-full" />
+                              <div className="skeleton-shimmer h-3 w-48 rounded-full" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : friends.length === 0 ? (
                       <p className="py-6 text-center text-xs text-slate-400">
                         माथि @username खोजेर साथी थप्नुहोस्।
                       </p>
@@ -2131,6 +2182,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             role="button"
                             tabIndex={0}
                             onClick={() => {
+                              triggerHaptic('light');
                               setActiveFriend(fr);
                               setInviteError('');
                               setTab('chat');
@@ -2138,6 +2190,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
+                                triggerHaptic('light');
                                 setActiveFriend(fr);
                                 setInviteError('');
                                 setTab('chat');
@@ -2206,7 +2259,29 @@ export const SocialDrawer: React.FC<Props> = ({
                   </div>
                 </>
               ) : tab === 'chat' ? (
-                <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+                <div
+                  className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+                  onTouchStart={(e) => {
+                    if (childMode || e.touches.length !== 1) return;
+                    const t = e.touches[0];
+                    chatSwipeRef.current = { startX: t.clientX, startY: t.clientY, edge: t.clientX <= 44 };
+                  }}
+                  onTouchEnd={(e) => {
+                    const swipe = chatSwipeRef.current;
+                    chatSwipeRef.current = null;
+                    if (!swipe || !swipe.edge || childMode || e.changedTouches.length !== 1) return;
+                    const t = e.changedTouches[0];
+                    const dx = t.clientX - swipe.startX;
+                    const dy = Math.abs(t.clientY - swipe.startY);
+                    if (dx > 64 && dy < 48) {
+                      triggerHaptic('light');
+                      setTab('friends');
+                    }
+                  }}
+                  onTouchCancel={() => {
+                    chatSwipeRef.current = null;
+                  }}
+                >
                   {!activeFriend ? (
                     <div className="rounded-xl border border-white/10 bg-black/25 p-4 text-xs text-slate-400">
                       साथी छानेर कुराकानी सुरु गर्नुहोस्।
@@ -2224,7 +2299,7 @@ export const SocialDrawer: React.FC<Props> = ({
                           {showInvitePicker &&
                             createPortal(
                               <div
-                                className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 p-4"
+                                className="fixed inset-0 z-[10000] flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
                                 role="dialog"
                                 aria-modal="true"
                                 aria-label="खेल छान्नुहोस्"
@@ -2235,7 +2310,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                   className="absolute inset-0 h-full w-full cursor-default"
                                   onClick={() => setShowInvitePicker(false)}
                                 />
-                                <div className="relative z-[1] max-h-[75dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-emerald-300/25 bg-[#101B2A] p-3.5 shadow-2xl">
+                                <div className="animate-sheet-up relative z-[1] max-h-[75dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-emerald-300/25 bg-[#101B2A] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-sm sm:rounded-2xl sm:p-3.5">
                                   <div className="mb-3 flex items-center justify-between">
                                     <span className="text-sm font-bold text-white">खेल छान्नुहोस्</span>
                                     <button
@@ -2336,7 +2411,19 @@ export const SocialDrawer: React.FC<Props> = ({
                         className="min-h-0 w-full min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain px-0.5 py-1"
                       >
                         {messages.length === 0 && !gSending ? (
-                          activeFriend.uid === KHELGHAR_CONTACT.uid ? (
+                          chatLoading ? (
+                            <div className="space-y-3 px-2 py-4" aria-label="सन्देश लोड हुँदैछ">
+                              <div className="flex justify-start">
+                                <div className="skeleton-shimmer h-10 w-44 rounded-2xl rounded-bl-sm" />
+                              </div>
+                              <div className="flex justify-end">
+                                <div className="skeleton-shimmer h-12 w-56 rounded-2xl rounded-br-sm" />
+                              </div>
+                              <div className="flex justify-start">
+                                <div className="skeleton-shimmer h-9 w-36 rounded-2xl rounded-bl-sm" />
+                              </div>
+                            </div>
+                          ) : activeFriend.uid === KHELGHAR_CONTACT.uid ? (
                             <div className="mx-auto max-w-sm space-y-4 py-6 text-center">
                               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-300/30 bg-gradient-to-br from-violet-500/30 to-cyan-500/25 text-2xl font-black text-white shadow-lg">
                                 G
@@ -2477,7 +2564,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     ) : m.payloadKind === 'file' || m.payloadKind === 'voice' ? (
                                       <PrivateAttachment item={m} onPreviewImage={setLightboxImage} />
                                     ) : isGMessage ? (
-                                      <div className="space-y-1.5">
+                                      <div className="gchautari-selectable space-y-1.5">
                                         <FormattedGText text={m.text} />
                                         <div className="flex justify-end">
                                           <button
@@ -2507,7 +2594,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                         </div>
                                       </div>
                                     ) : (
-                                      <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                                      <p className="gchautari-selectable whitespace-pre-wrap break-words">{m.text}</p>
                                     )}
 
                                     {suggestedGame && (

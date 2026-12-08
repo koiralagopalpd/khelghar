@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0E141B" />
     <title>G CHAUTARI · अफलाइन</title>
     <style>
       * { box-sizing: border-box; }
@@ -11,53 +12,68 @@
         padding: 0;
         width: 100%;
         height: 100%;
-        background: #10141D;
+        background: radial-gradient(circle at 50% 18%, #102826 0%, #0E141B 58%, #090E15 100%);
         color: #F5EFE6;
-        font-family: system-ui, -apple-system, sans-serif;
+        font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
         display: flex;
         align-items: center;
         justify-content: center;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
       }
       .card {
         width: min(90vw, 360px);
-        background: #18212D;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 24px;
-        padding: 28px 22px;
+        background: rgba(20, 30, 43, 0.92);
+        border: 1px solid rgba(52, 211, 153, 0.2);
+        border-radius: 26px;
+        padding: 30px 22px 24px;
         text-align: center;
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
       }
-      .logo {
-        width: 68px;
-        height: 68px;
+      .emblem {
+        width: 72px;
+        height: 72px;
         margin: 0 auto 16px;
-        border-radius: 20px;
-        background: linear-gradient(135deg, #0891B2, #6366F1);
+        border-radius: 22px;
+        background: #141E2B;
+        border: 2px solid rgba(16, 185, 129, 0.65);
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 32px;
-        font-weight: 900;
-        color: #fff;
+        box-shadow: 0 10px 30px rgba(16, 185, 129, 0.18);
       }
-      h1 { margin: 0 0 8px; font-size: 20px; }
-      p { margin: 0 0 20px; font-size: 13px; line-height: 1.55; color: #CBD5E1; }
+      h1 { margin: 0 0 8px; font-size: 19px; font-weight: 800; color: #FFFFFF; }
+      p { margin: 0 0 22px; font-size: 13px; line-height: 1.6; color: #CBD5E1; }
       button {
         width: 100%;
-        min-height: 46px;
+        min-height: 48px;
         border: 0;
-        border-radius: 14px;
-        background: linear-gradient(90deg, #059669, #0D9488);
-        color: #fff;
+        border-radius: 16px;
+        background: linear-gradient(90deg, #10B981, #0D9488);
+        color: #061310;
         font-size: 14px;
-        font-weight: 700;
+        font-weight: 800;
         cursor: pointer;
+        transition: transform 0.12s ease, opacity 0.12s ease;
+      }
+      button:active {
+        transform: scale(0.98);
+        opacity: 0.92;
       }
     </style>
   </head>
   <body>
     <main class="card">
-      <div class="logo">G</div>
+      <div class="emblem" aria-hidden="true">
+        <svg width="40" height="40" viewBox="0 0 108 108" fill="none">
+          <circle cx="54" cy="54" r="32" fill="#141E2B" stroke="#10B981" stroke-width="4" />
+          <path
+            d="M66.2 52.2H54.5V58.8H60.8C59.8 63.2 56.1 66.1 51.3 66.1C45.3 66.1 40.9 61.4 40.9 54C40.9 46.6 45.4 41.9 51.5 41.9C55.4 41.9 58.3 43.5 60.2 46.1L65.4 41.6C62.1 37.3 57.3 35 51.4 35C41.1 35 33.4 42.8 33.4 54C33.4 65.2 41 73 51.2 73C61.5 73 68 65.9 68 55.2C68 54.1 67.6 52.2 66.2 52.2Z"
+            fill="#F8FAFC"
+          />
+        </svg>
+      </div>
       <h1>इन्टरनेट जडान छैन</h1>
       <p>G CHAUTARI खोल्न Wi-Fi वा Mobile Data अन गर्नुहोस् र फेरि प्रयास गर्नुहोस्।</p>
       <button type="button" onclick="window.location.replace('/')">फेरि प्रयास गर्नुहोस्</button>

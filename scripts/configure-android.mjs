@@ -108,7 +108,7 @@ const appComponents = [
             android:taskAffinity=""
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />`,
+            android:theme="@style/AppTheme.NoActionBar" />`,
   },
   {
     key: 'android:name=".CallActionReceiver"',
@@ -744,34 +744,70 @@ public final class IncomingCallHelper {
 
 const incomingCallActivityCode = `package ${pkgName};
 
+import android.animation.Animator;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.Button;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 public class IncomingCallActivity extends AppCompatActivity {
+    private static final String AVATAR_ORIGIN = "https://khelghar-b8z.pages.dev";
+    private static final Pattern SAFE_UID = Pattern.compile("^[A-Za-z0-9_-]{3,128}$");
+
     private String callId = "";
     private String chatId = "";
     private String peerUid = "";
     private String callerName = "साथी";
     private String mode = "audio";
     private boolean receiverRegistered = false;
+
+    private TextView avatarInitialView;
+    private ImageView avatarPhotoView;
+    private TextView nameView;
+    private TextView subtitleView;
+    private ImageButton acceptBtn;
+    private final List<Animator> activeAnimators = new ArrayList<>();
+    private final ExecutorService avatarExecutor = Executors.newSingleThreadExecutor();
 
     private final BroadcastReceiver dismissReceiver = new BroadcastReceiver() {
         @Override
@@ -797,10 +833,123 @@ public class IncomingCallActivity extends AppCompatActivity {
         String cMode = intent.getStringExtra("mode");
         if (cid != null) callId = cid;
         if (chId != null) chatId = chId;
-        if (pUid != null) peerUid = pUid;
+        if (pUid != null) peerUid = pUid.trim();
         if (cName != null && !cName.trim().isEmpty()) callerName = cName.trim();
         if ("video".equalsIgnoreCase(cMode)) mode = "video";
         else mode = "audio";
+    }
+
+    private void applyCallerUi() {
+        if (avatarInitialView != null) {
+            String initial = callerName.length() > 0 ? callerName.substring(0, 1).toUpperCase() : "G";
+            avatarInitialView.setText(initial);
+        }
+        if (nameView != null) {
+            nameView.setText(callerName);
+        }
+        if (subtitleView != null) {
+            subtitleView.setText("video".equals(mode) ? "भिडियो कल आउँदैछ…" : "आवाज कल आउँदैछ…");
+        }
+        if (acceptBtn != null) {
+            int iconRes = getResources().getIdentifier(
+                "video".equals(mode) ? "ic_call_video" : "ic_call_accept",
+                "drawable",
+                getPackageName()
+            );
+            if (iconRes != 0) acceptBtn.setImageResource(iconRes);
+        }
+        loadCallerAvatarAsync();
+    }
+
+    private void loadCallerAvatarAsync() {
+        if (avatarPhotoView == null || !SAFE_UID.matcher(peerUid).matches()) return;
+        final String targetUid = peerUid;
+        avatarPhotoView.setVisibility(View.GONE);
+        avatarPhotoView.setAlpha(0f);
+
+        avatarExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(AVATAR_ORIGIN + "/api/avatar/" + Uri.encode(targetUid));
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(5000);
+                conn.setInstanceFollowRedirects(false);
+                if (conn.getResponseCode() != 200) return;
+
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int total = 0;
+                try (InputStream in = conn.getInputStream()) {
+                    int read;
+                    while ((read = in.read(chunk)) != -1) {
+                        total += read;
+                        if (total > 2 * 1024 * 1024) return;
+                        buffer.write(chunk, 0, read);
+                    }
+                }
+                byte[] raw = buffer.toByteArray();
+                if (raw.length == 0) return;
+
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+                int sample = 1;
+                while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+                    sample *= 2;
+                }
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = sample;
+                final Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, decodeOpts);
+                if (bmp == null) return;
+
+                runOnUiThread(() -> {
+                    try {
+                        if (isFinishing() || isDestroyed() || !targetUid.equals(peerUid) || avatarPhotoView == null) {
+                            return;
+                        }
+                        avatarPhotoView.setImageBitmap(bmp);
+                        avatarPhotoView.setVisibility(View.VISIBLE);
+                        avatarPhotoView.animate().alpha(1f).setDuration(220L).start();
+                    } catch (Throwable ignored) {
+                    }
+                });
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        });
+    }
+
+    private void startPulseAnimation(View ring, long delayMs, float maxScale) {
+        ObjectAnimator anim = ObjectAnimator.ofPropertyValuesHolder(
+            ring,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.72f, maxScale),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.72f, maxScale),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f)
+        );
+        anim.setDuration(1900L);
+        anim.setStartDelay(delayMs);
+        anim.setRepeatCount(ValueAnimator.INFINITE);
+        anim.setInterpolator(new AccelerateDecelerateInterpolator());
+        anim.start();
+        activeAnimators.add(anim);
+    }
+
+    private void startAcceptBreathAnimation(View target) {
+        ObjectAnimator anim = ObjectAnimator.ofPropertyValuesHolder(
+            target,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.07f, 1f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.07f, 1f)
+        );
+        anim.setDuration(1200L);
+        anim.setRepeatCount(ValueAnimator.INFINITE);
+        anim.setInterpolator(new AccelerateDecelerateInterpolator());
+        anim.start();
+        activeAnimators.add(anim);
     }
 
     private void finishAndRemoveTaskSafely() {
@@ -824,8 +973,13 @@ public class IncomingCallActivity extends AppCompatActivity {
             }
             Window window = getWindow();
             if (window != null) {
-                window.setStatusBarColor(Color.parseColor("#0B111A"));
-                window.setNavigationBarColor(Color.parseColor("#0B111A"));
+                window.setStatusBarColor(Color.parseColor("#0E141B"));
+                window.setNavigationBarColor(Color.parseColor("#090E16"));
+                WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, window.getDecorView());
+                if (insetsController != null) {
+                    insetsController.setAppearanceLightStatusBars(false);
+                    insetsController.setAppearanceLightNavigationBars(false);
+                }
                 @SuppressWarnings("deprecation")
                 int legacyFlags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                     | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
@@ -838,50 +992,105 @@ public class IncomingCallActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setBackgroundColor(Color.parseColor("#0B111A"));
-        root.setPadding(dp(24), dp(56), dp(24), dp(48));
+        GradientDrawable rootGradient = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{
+                Color.parseColor("#0E141B"),
+                Color.parseColor("#0B221E"),
+                Color.parseColor("#090E16")
+            }
+        );
+        root.setBackground(rootGradient);
+        root.setPadding(dp(24), dp(54), dp(24), dp(46));
 
         TextView badge = new TextView(this);
-        badge.setText("G CHAUTARI सुरक्षित कल");
+        badge.setText("G CHAUTARI · सुरक्षित कल");
         badge.setTextColor(Color.parseColor("#6EE7B7"));
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         badge.setTypeface(null, Typeface.BOLD);
-        badge.setPadding(dp(14), dp(6), dp(14), dp(6));
+        badge.setPadding(dp(16), dp(7), dp(16), dp(7));
         GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setColor(Color.parseColor("#132A24"));
-        badgeBg.setCornerRadius(dp(20));
+        badgeBg.setColor(Color.parseColor("#112622"));
+        badgeBg.setStroke(dp(1), Color.parseColor("#2A10B981"));
+        badgeBg.setCornerRadius(dp(24));
         badge.setBackground(badgeBg);
         root.addView(badge);
 
         View topSpacer = new View(this);
-        root.addView(topSpacer, new LinearLayout.LayoutParams(1, 0, 1.0f));
+        root.addView(topSpacer, new LinearLayout.LayoutParams(1, 0, 0.9f));
 
-        TextView avatar = new TextView(this);
-        String initial = callerName.length() > 0 ? callerName.substring(0, 1).toUpperCase() : "G";
-        avatar.setText(initial);
-        avatar.setTextColor(Color.WHITE);
-        avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
-        avatar.setTypeface(null, Typeface.BOLD);
-        avatar.setGravity(Gravity.CENTER);
-        GradientDrawable avatarBg = new GradientDrawable();
+        // Avatar stage with two pulsing concentric glow rings
+        FrameLayout avatarStage = new FrameLayout(this);
+        LinearLayout.LayoutParams stageParams = new LinearLayout.LayoutParams(dp(196), dp(196));
+        stageParams.bottomMargin = dp(18);
+        root.addView(avatarStage, stageParams);
+
+        for (int i = 0; i < 2; i++) {
+            View ring = new View(this);
+            GradientDrawable ringBg = new GradientDrawable();
+            ringBg.setShape(GradientDrawable.OVAL);
+            ringBg.setColor(Color.parseColor("#1A10B981"));
+            ringBg.setStroke(dp(2), Color.parseColor("#4D34D399"));
+            ring.setBackground(ringBg);
+            FrameLayout.LayoutParams rp = new FrameLayout.LayoutParams(dp(170), dp(170));
+            rp.gravity = Gravity.CENTER;
+            avatarStage.addView(ring, rp);
+            startPulseAnimation(ring, i * 950L, 1.24f);
+        }
+
+        FrameLayout avatarContainer = new FrameLayout(this);
+        GradientDrawable avatarBg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.parseColor("#059669"), Color.parseColor("#047857")}
+        );
         avatarBg.setShape(GradientDrawable.OVAL);
-        avatarBg.setColor(Color.parseColor("#059669"));
         avatarBg.setStroke(dp(3), Color.parseColor("#34D399"));
-        avatar.setBackground(avatarBg);
-        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(116), dp(116));
-        avatarParams.bottomMargin = dp(22);
-        root.addView(avatar, avatarParams);
+        avatarContainer.setBackground(avatarBg);
+        if (Build.VERSION.SDK_INT >= 21) {
+            avatarContainer.setElevation(dp(12));
+        }
+        FrameLayout.LayoutParams avatarParams = new FrameLayout.LayoutParams(dp(124), dp(124));
+        avatarParams.gravity = Gravity.CENTER;
+        avatarStage.addView(avatarContainer, avatarParams);
 
-        TextView nameView = new TextView(this);
-        nameView.setText(callerName);
+        avatarInitialView = new TextView(this);
+        avatarInitialView.setTextColor(Color.WHITE);
+        avatarInitialView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46);
+        avatarInitialView.setTypeface(null, Typeface.BOLD);
+        avatarInitialView.setGravity(Gravity.CENTER);
+        avatarContainer.addView(avatarInitialView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        avatarPhotoView = new ImageView(this);
+        avatarPhotoView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatarPhotoView.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= 21) {
+            avatarPhotoView.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    int pad = dp(3);
+                    outline.setOval(pad, pad, Math.max(pad + 1, view.getWidth() - pad), Math.max(pad + 1, view.getHeight() - pad));
+                }
+            });
+            avatarPhotoView.setClipToOutline(true);
+        }
+        avatarContainer.addView(avatarPhotoView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        nameView = new TextView(this);
         nameView.setTextColor(Color.WHITE);
         nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
         nameView.setTypeface(null, Typeface.BOLD);
         nameView.setGravity(Gravity.CENTER);
+        nameView.setMaxLines(2);
+        nameView.setEllipsize(TextUtils.TruncateAt.END);
         root.addView(nameView);
 
-        TextView subtitleView = new TextView(this);
-        subtitleView.setText("video".equals(mode) ? "भिडियो कल आउँदैछ…" : "आवाज कल आउँदैछ…");
+        subtitleView = new TextView(this);
         subtitleView.setTextColor(Color.parseColor("#A7F3D0"));
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         subtitleView.setGravity(Gravity.CENTER);
@@ -893,7 +1102,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         root.addView(subtitleView, subParams);
 
         View bottomSpacer = new View(this);
-        root.addView(bottomSpacer, new LinearLayout.LayoutParams(1, 0, 1.4f));
+        root.addView(bottomSpacer, new LinearLayout.LayoutParams(1, 0, 1.3f));
 
         LinearLayout actionsRow = new LinearLayout(this);
         actionsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -903,36 +1112,61 @@ public class IncomingCallActivity extends AppCompatActivity {
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
 
-        Button declineBtn = new Button(this);
-        declineBtn.setText("काट्नुहोस्");
-        declineBtn.setAllCaps(false);
-        declineBtn.setTextColor(Color.WHITE);
-        declineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        declineBtn.setTypeface(null, Typeface.BOLD);
+        // Decline column (circular 72dp vector button + label)
+        LinearLayout declineCol = new LinearLayout(this);
+        declineCol.setOrientation(LinearLayout.VERTICAL);
+        declineCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams declineColParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+
+        ImageButton declineBtn = new ImageButton(this);
         GradientDrawable declineBg = new GradientDrawable();
+        declineBg.setShape(GradientDrawable.OVAL);
         declineBg.setColor(Color.parseColor("#E11D48"));
-        declineBg.setCornerRadius(dp(34));
+        declineBg.setStroke(dp(2), Color.parseColor("#4DFDA4AF"));
         declineBtn.setBackground(declineBg);
-        LinearLayout.LayoutParams declineParams = new LinearLayout.LayoutParams(0, dp(62), 1.0f);
-        declineParams.rightMargin = dp(12);
+        declineBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        declineBtn.setPadding(dp(20), dp(20), dp(20), dp(20));
+        declineBtn.setContentDescription("कल काट्नुहोस्");
+        int declineIconRes = getResources().getIdentifier("ic_call_decline", "drawable", getPackageName());
+        if (declineIconRes != 0) declineBtn.setImageResource(declineIconRes);
+        if (Build.VERSION.SDK_INT >= 21) declineBtn.setElevation(dp(8));
         declineBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             CallActionReceiver.handleDecline(getApplicationContext(), callId, chatId, peerUid);
             finishAndRemoveTaskSafely();
         });
+        declineCol.addView(declineBtn, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
-        Button acceptBtn = new Button(this);
-        acceptBtn.setText("उठाउनुहोस्");
-        acceptBtn.setAllCaps(false);
-        acceptBtn.setTextColor(Color.WHITE);
-        acceptBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        acceptBtn.setTypeface(null, Typeface.BOLD);
+        TextView declineLabel = new TextView(this);
+        declineLabel.setText("काट्नुहोस्");
+        declineLabel.setTextColor(Color.parseColor("#FECDD3"));
+        declineLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        declineLabel.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams decLblParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        decLblParams.topMargin = dp(10);
+        declineCol.addView(declineLabel, decLblParams);
+
+        // Accept column (circular 72dp vector button + breathing pulse + label)
+        LinearLayout acceptCol = new LinearLayout(this);
+        acceptCol.setOrientation(LinearLayout.VERTICAL);
+        acceptCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams acceptColParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+
+        acceptBtn = new ImageButton(this);
         GradientDrawable acceptBg = new GradientDrawable();
+        acceptBg.setShape(GradientDrawable.OVAL);
         acceptBg.setColor(Color.parseColor("#10B981"));
-        acceptBg.setCornerRadius(dp(34));
+        acceptBg.setStroke(dp(2), Color.parseColor("#66A7F3D0"));
         acceptBtn.setBackground(acceptBg);
-        LinearLayout.LayoutParams acceptParams = new LinearLayout.LayoutParams(0, dp(62), 1.0f);
-        acceptParams.leftMargin = dp(12);
+        acceptBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        acceptBtn.setPadding(dp(20), dp(20), dp(20), dp(20));
+        acceptBtn.setContentDescription("कल उठाउनुहोस्");
+        if (Build.VERSION.SDK_INT >= 21) acceptBtn.setElevation(dp(10));
         acceptBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             try {
                 if (Build.VERSION.SDK_INT >= 26) {
                     KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
@@ -952,12 +1186,27 @@ public class IncomingCallActivity extends AppCompatActivity {
             startActivity(mainIntent);
             finishAndRemoveTaskSafely();
         });
+        acceptCol.addView(acceptBtn, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        startAcceptBreathAnimation(acceptBtn);
 
-        actionsRow.addView(declineBtn, declineParams);
-        actionsRow.addView(acceptBtn, acceptParams);
+        TextView acceptLabel = new TextView(this);
+        acceptLabel.setText("उठाउनुहोस्");
+        acceptLabel.setTextColor(Color.parseColor("#A7F3D0"));
+        acceptLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        acceptLabel.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams accLblParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        accLblParams.topMargin = dp(10);
+        acceptCol.addView(acceptLabel, accLblParams);
+
+        actionsRow.addView(declineCol, declineColParams);
+        actionsRow.addView(acceptCol, acceptColParams);
         root.addView(actionsRow, rowParams);
 
         setContentView(root);
+        applyCallerUi();
 
         try {
             ContextCompat.registerReceiver(
@@ -976,10 +1225,16 @@ public class IncomingCallActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         readExtras(intent);
+        applyCallerUi();
     }
 
     @Override
     protected void onDestroy() {
+        for (Animator anim : activeAnimators) {
+            try { anim.cancel(); } catch (Throwable ignored) {}
+        }
+        activeAnimators.clear();
+        try { avatarExecutor.shutdownNow(); } catch (Throwable ignored) {}
         if (receiverRegistered) {
             try { unregisterReceiver(dismissReceiver); } catch (Throwable ignored) {}
             receiverRegistered = false;
@@ -1493,6 +1748,8 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Rational;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -1566,6 +1823,9 @@ public class MainActivity extends BridgeActivity {
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 WebView webView = this.bridge.getWebView();
+                webView.setBackgroundColor(Color.parseColor("#0E141B"));
+                webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                webView.setHapticFeedbackEnabled(true);
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setDomStorageEnabled(true);
@@ -1899,21 +2159,55 @@ public class MainActivity extends BridgeActivity {
         public boolean installDownloadedApk() {
             return AppUpdater.launchInstaller(getApplicationContext());
         }
+
+        @JavascriptInterface
+        public void hapticImpact(final String style) {
+            runOnUiThread(() -> {
+                try {
+                    if (MainActivity.this.bridge == null || MainActivity.this.bridge.getWebView() == null) return;
+                    View view = MainActivity.this.bridge.getWebView();
+                    int feedback = HapticFeedbackConstants.CLOCK_TICK;
+                    if ("heavy".equals(style)) {
+                        feedback = HapticFeedbackConstants.LONG_PRESS;
+                    } else if ("medium".equals(style)) {
+                        feedback = HapticFeedbackConstants.VIRTUAL_KEY;
+                    } else if ("success".equals(style)) {
+                        feedback = Build.VERSION.SDK_INT >= 30
+                            ? HapticFeedbackConstants.CONFIRM
+                            : HapticFeedbackConstants.VIRTUAL_KEY;
+                    }
+                    view.performHapticFeedback(feedback, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, patchedMainActivity);
 
-// Configure adaptive G CHAUTARI launcher icon vectors + monochrome notification icon
+// Configure adaptive G CHAUTARI launcher icon vectors, splash screen, incoming call icons, and dark theme styles
 const resDir = path.join(androidRoot, 'app/src/main/res');
 if (fs.existsSync(resDir)) {
   const drawableDir = path.join(resDir, 'drawable');
   const drawableV24Dir = path.join(resDir, 'drawable-v24');
   const mipmapV26Dir = path.join(resDir, 'mipmap-anydpi-v26');
+  const valuesDir = path.join(resDir, 'values');
   fs.mkdirSync(drawableDir, { recursive: true });
   fs.mkdirSync(drawableV24Dir, { recursive: true });
   fs.mkdirSync(mipmapV26Dir, { recursive: true });
+  fs.mkdirSync(valuesDir, { recursive: true });
+
+  // Remove Capacitor's default splash.png variants so splash.xml is unambiguous
+  for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('drawable')) {
+      const candidatePng = path.join(resDir, entry.name, 'splash.png');
+      if (fs.existsSync(candidatePng)) {
+        fs.unlinkSync(candidatePng);
+      }
+    }
+  }
 
   fs.writeFileSync(
     path.join(drawableDir, 'ic_stat_chautari.xml'),
@@ -1926,6 +2220,52 @@ if (fs.existsSync(resDir)) {
     <path
         android:fillColor="@android:color/white"
         android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,17.5c-3.04,0 -5.5,-2.46 -5.5,-5.5S8.96,6.5 12,6.5c1.48,0 2.75,0.58 3.69,1.52l-1.5,1.44C13.6,8.88 12.86,8.5 12,8.5c-1.93,0 -3.5,1.57 -3.5,3.5s1.57,3.5 3.5,3.5c1.56,0 2.75,-0.92 3.12,-2.25H12v-1.95h5.34c0.07,0.34 0.11,0.7 0.11,1.1C17.45,15.54 15.17,17.5 12,17.5z" />
+</vector>
+`
+  );
+
+  // Incoming call screen crisp Material-style vector icons
+  fs.writeFileSync(
+    path.join(drawableDir, 'ic_call_accept.xml'),
+    `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M20.01,15.38c-1.23,0 -2.42,-0.2 -3.53,-0.56 -0.35,-0.12 -0.74,-0.03 -1.01,0.24l-1.57,1.97c-2.83,-1.35 -5.48,-3.9 -6.89,-6.83l1.95,-1.66c0.27,-0.28 0.35,-0.67 0.24,-1.02 -0.37,-1.11 -0.56,-2.3 -0.56,-3.53 0,-0.54 -0.45,-0.99 -0.99,-0.99H4.19C3.65,3 3,3.24 3,3.99 3,13.28 10.73,21 20.01,21c0.71,0 0.99,-0.63 0.99,-1.18v-3.45c0,-0.54 -0.45,-0.99 -0.99,-0.99z" />
+</vector>
+`
+  );
+
+  fs.writeFileSync(
+    path.join(drawableDir, 'ic_call_decline.xml'),
+    `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,9c-1.6,0 -3.15,0.25 -4.6,0.72v3.1c0,0.39 -0.23,0.74 -0.56,0.9 -0.98,0.49 -1.87,1.12 -2.66,1.85 -0.18,0.18 -0.43,0.28 -0.7,0.28 -0.28,0 -0.53,-0.11 -0.71,-0.29L0.29,13.08c-0.18,-0.17 -0.29,-0.42 -0.29,-0.7 0,-0.28 0.11,-0.53 0.29,-0.71C3.34,8.78 7.46,7 12,7s8.66,1.78 11.71,4.67c0.18,0.18 0.29,0.43 0.29,0.71 0,0.28 -0.11,0.53 -0.29,0.71l-2.48,2.48c-0.18,0.18 -0.43,0.29 -0.71,0.29 -0.27,0 -0.52,-0.11 -0.7,-0.28 -0.79,-0.74 -1.69,-1.36 -2.67,-1.85 -0.33,-0.16 -0.56,-0.5 -0.56,-0.9v-3.1C15.15,9.25 13.6,9 12,9z" />
+</vector>
+`
+  );
+
+  fs.writeFileSync(
+    path.join(drawableDir, 'ic_call_video.xml'),
+    `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" />
 </vector>
 `
   );
@@ -1961,6 +2301,62 @@ if (fs.existsSync(resDir)) {
 `;
   fs.writeFileSync(path.join(drawableDir, 'ic_launcher_foreground.xml'), foregroundVector);
   fs.writeFileSync(path.join(drawableV24Dir, 'ic_launcher_foreground.xml'), foregroundVector);
+  fs.writeFileSync(path.join(drawableDir, 'ic_splash_logo.xml'), foregroundVector);
+
+  const splashLayerXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_bg" />
+    <item
+        android:width="156dp"
+        android:height="156dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_splash_logo" />
+</layer-list>
+`;
+  fs.writeFileSync(path.join(drawableDir, 'splash_layer.xml'), splashLayerXml);
+  fs.writeFileSync(path.join(drawableDir, 'splash.xml'), splashLayerXml);
+
+  fs.writeFileSync(
+    path.join(valuesDir, 'colors.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#0E141B</color>
+    <color name="colorPrimaryDark">#0E141B</color>
+    <color name="colorAccent">#10B981</color>
+    <color name="splash_bg">#0E141B</color>
+</resources>
+`
+  );
+
+  fs.writeFileSync(
+    path.join(valuesDir, 'styles.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+        <item name="android:windowBackground">@color/splash_bg</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@color/splash_bg</item>
+        <item name="android:windowBackground">@color/splash_bg</item>
+        <item name="android:statusBarColor">@color/splash_bg</item>
+        <item name="android:navigationBarColor">@color/splash_bg</item>
+    </style>
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:background">@drawable/splash_layer</item>
+    </style>
+</resources>
+`
+  );
 
   const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -1972,4 +2368,5 @@ if (fs.existsSync(resDir)) {
   fs.writeFileSync(path.join(mipmapV26Dir, 'ic_launcher_round.xml'), adaptiveXml);
 }
 
-console.log('Android manifest, GChautariMessagingService, IncomingCallActivity, CallActionReceiver, CallForegroundService, PiP, Battery Optimization, and launcher icons configured.');
+console.log('Android manifest, GChautariMessagingService, IncomingCallActivity, CallActionReceiver, CallForegroundService, PiP, Battery Optimization, Splash, and launcher icons configured.');
+

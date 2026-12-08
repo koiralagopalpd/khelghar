@@ -258,10 +258,79 @@
   animation: rainbowSpin 5s linear infinite;
 }
 
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes chatSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes friendsSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: -220px 0;
+  }
+  100% {
+    background-position: 220px 0;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-chat-enter {
+  animation: chatSlideIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-friends-enter {
+  animation: friendsSlideIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.1) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 440px 100%;
+  animation: shimmerSweep 1.3s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-candy-drop,
   .animate-candy-hint,
-  .animate-rainbow-spin {
+  .animate-rainbow-spin,
+  .animate-sheet-up,
+  .animate-chat-enter,
+  .animate-friends-enter,
+  .skeleton-shimmer {
     animation: none;
   }
 }
@@ -307,6 +376,9 @@ input, textarea, select {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
   min-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .gchautari-social-overlay {
   box-sizing: border-box;
@@ -314,6 +386,20 @@ input, textarea, select {
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.gchautari-app-shell input,
+.gchautari-app-shell textarea,
+.gchautari-app-shell [contenteditable="true"],
+.gchautari-social-overlay input,
+.gchautari-social-overlay textarea,
+.gchautari-social-overlay [contenteditable="true"],
+.gchautari-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 .gchautari-social-panel {
   height: 100%;

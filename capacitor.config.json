@@ -2,10 +2,10 @@
   "appId": "com.gchautari.app",
   "appName": "G CHAUTARI",
   "webDir": "dist",
-  "backgroundColor": "#10141D",
+  "backgroundColor": "#0E141B",
   "android": {
     "allowMixedContent": false,
-    "backgroundColor": "#10141D"
+    "backgroundColor": "#0E141B"
   },
   "server": {
     "url": "https://khelghar-b8z.pages.dev",

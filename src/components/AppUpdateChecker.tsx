@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { apiUrl, isNativePlatform } from '../lib/cloudflareAuth';
+import { triggerHaptic } from '../lib/haptics';
 
 type UpdateManifest = {
   available: boolean;
@@ -132,6 +133,7 @@ export const AppUpdateChecker: React.FC = () => {
     if (!manifest?.downloadUrl) return;
     const bridge = getBridge();
     if (!bridge) return;
+    triggerHaptic('medium');
 
     if (!refreshInstallPerm()) {
       pendingInstallAfterPermRef.current = true;
@@ -199,8 +201,8 @@ export const AppUpdateChecker: React.FC = () => {
       )}
 
       {modalOpen && manifest && (
-        <div className="fixed inset-0 z-[15500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <section className="w-full max-w-sm overflow-hidden rounded-3xl border border-emerald-400/30 bg-[#121B26] p-5 text-white shadow-2xl">
+        <div className="fixed inset-0 z-[15500] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <section className="animate-sheet-up w-full max-w-md overflow-hidden rounded-t-3xl border border-emerald-400/30 bg-[#121B26] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:max-w-sm sm:rounded-3xl sm:pb-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">

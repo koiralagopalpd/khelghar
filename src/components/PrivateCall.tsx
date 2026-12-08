@@ -18,6 +18,7 @@ import {
 import type { UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
+import { triggerHaptic } from "../lib/haptics";
 
 declare global {
   interface Window {
@@ -997,6 +998,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     const active = callRef.current;
     const offer = offerRef.current;
     if (!active || active.role !== "callee" || !offer || acceptingRef.current) return;
+    triggerHaptic("success");
     acceptingRef.current = true;
     callCancelledRef.current = false;
     clearTimer();
@@ -1042,6 +1044,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   acceptCallRef.current = acceptCall;
 
   const rejectCall = () => {
+    triggerHaptic("heavy");
     const active = callRef.current;
     if (active) {
       void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
@@ -1051,6 +1054,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const hangUp = () => {
+    triggerHaptic("heavy");
     const active = callRef.current;
     if (active && active.role === "callee" && phase === "incoming") {
       rejectCall();
@@ -1066,6 +1070,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const toggleSpeaker = async () => {
+    triggerHaptic("light");
     if (window.GChautariAndroid?.setCallAudioMode) {
       const next = !speakerOn;
       setSpeakerOn(next);
@@ -1100,6 +1105,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const toggleMute = () => {
+    triggerHaptic("light");
     const next = !muted;
     localRef.current?.getAudioTracks().forEach((track) => {
       track.enabled = !next;
@@ -1108,6 +1114,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const toggleCamera = () => {
+    triggerHaptic("light");
     const next = !cameraOff;
     localRef.current?.getVideoTracks().forEach((track) => {
       track.enabled = !next;
@@ -1116,6 +1123,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   };
 
   const switchCamera = async () => {
+    triggerHaptic("medium");
     const currentStream = localRef.current;
     const currentTrack = currentStream?.getVideoTracks()[0];
     const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
