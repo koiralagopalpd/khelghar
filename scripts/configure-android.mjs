@@ -212,7 +212,7 @@ public class SafePushNotificationsPlugin extends PushNotificationsPlugin {
         try {
             super.checkPermissions(call);
         } catch (Throwable t) {
-            call.reject("Unable to check notification permissions", t instanceof Exception ? (Exception) t : null);
+            call.reject("Unable to check notification permissions");
         }
     }
 
@@ -222,7 +222,7 @@ public class SafePushNotificationsPlugin extends PushNotificationsPlugin {
         try {
             super.requestPermissions(call);
         } catch (Throwable t) {
-            call.reject("Unable to request notification permissions", t instanceof Exception ? (Exception) t : null);
+            call.reject("Unable to request notification permissions");
         }
     }
 
@@ -262,7 +262,7 @@ public class SafePushNotificationsPlugin extends PushNotificationsPlugin {
         try {
             super.getDeliveredNotifications(call);
         } catch (Throwable t) {
-            call.reject("Unable to read delivered notifications", t instanceof Exception ? (Exception) t : null);
+            call.reject("Unable to read delivered notifications");
         }
     }
 
@@ -312,7 +312,7 @@ public class SafePushNotificationsPlugin extends PushNotificationsPlugin {
         try {
             super.listChannels(call);
         } catch (Throwable t) {
-            call.reject("Unable to list channels", t instanceof Exception ? (Exception) t : null);
+            call.reject("Unable to list channels");
         }
     }
 }

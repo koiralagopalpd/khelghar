@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          { yes || true; } | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           test -d "$ANDROID_HOME/platforms/android-35"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
@@ -68,7 +68,7 @@ jobs:
           adb version
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Type-check
         run: npm run lint
@@ -85,22 +85,45 @@ jobs:
       - name: Decode Firebase google-services.json (if configured)
         shell: bash
         env:
-          GOOGLE_SERVICES_B64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}
+          GOOGLE_SERVICES_INPUT: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}
         run: |
           set -euo pipefail
-          if [ -n "${GOOGLE_SERVICES_B64:-}" ]; then
-            printf '%s' "$GOOGLE_SERVICES_B64" | tr -d '\r\n ' | base64 -d > android/app/google-services.json
-            node -e "JSON.parse(require('fs').readFileSync('android/app/google-services.json', 'utf8')); console.log('Validated android/app/google-services.json')"
-          else
-            echo "ANDROID_GOOGLE_SERVICES_JSON_B64 not set; building without google-services.json"
-          fi
+          node -e '
+            const fs = require("fs");
+            const raw = (process.env.GOOGLE_SERVICES_INPUT || "").trim();
+            if (!raw) {
+              console.log("ANDROID_GOOGLE_SERVICES_JSON_B64 not set; building without google-services.json");
+              process.exit(0);
+            }
+            let decoded = raw;
+            if (!decoded.startsWith("{")) {
+              const cleaned = decoded.replace(/^data:[^,]+,/, "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+              decoded = Buffer.from(cleaned, "base64").toString("utf8");
+            }
+            let parsed;
+            try {
+              parsed = JSON.parse(decoded);
+            } catch (err) {
+              console.error("Invalid ANDROID_GOOGLE_SERVICES_JSON_B64: must be valid JSON or base64-encoded google-services.json.");
+              process.exit(1);
+            }
+            const packages = (parsed.client || [])
+              .map((c) => c && c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name)
+              .filter(Boolean);
+            if (!packages.includes("com.gchautari.app")) {
+              console.error("google-services.json package_name mismatch. Expected com.gchautari.app, found:", packages.join(", ") || "none");
+              process.exit(1);
+            }
+            fs.writeFileSync("android/app/google-services.json", JSON.stringify(parsed, null, 2));
+            console.log("Validated android/app/google-services.json for com.gchautari.app");
+          '
 
       - name: Configure Android manifest, bridge, channels, and Gradle
         run: node scripts/configure-android.mjs
 
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Verify debug APK exists
         run: test -s android/app/build/outputs/apk/debug/app-debug.apk
@@ -141,7 +164,7 @@ jobs:
           KEYSTORE_PATH="/tmp/gchautari-release.jks"
           printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
-          ./gradlew assembleRelease \
+          ./gradlew assembleRelease --stacktrace \
             -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
