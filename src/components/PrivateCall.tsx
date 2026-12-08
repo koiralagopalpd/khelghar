@@ -26,6 +26,13 @@ declare global {
       setCallAudioMode?: (active: boolean, speakerOn: boolean) => void;
       keepScreenOn?: (keepOn: boolean) => void;
       showIncomingCall?: (callId: string, callerName: string, mode: string) => void;
+      showIncomingCallWithContext?: (
+        callId: string,
+        chatId: string,
+        peerUid: string,
+        callerName: string,
+        mode: string
+      ) => void;
       clearIncomingCall?: (callId: string) => void;
       startCallService?: (peerName: string, isVideo: boolean) => void;
       stopCallService?: () => void;
@@ -388,7 +395,11 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         wasActiveAndroidRef.current = true;
         const activeMode = callRef.current?.mode ?? mode;
         const peerName = callerName || friend.displayName;
-        window.GChautariAndroid?.setCallAudioMode?.(true, speakerOn);
+        if (phase === "outgoing" || phase === "connecting" || phase === "connected") {
+          window.GChautariAndroid?.setCallAudioMode?.(true, speakerOn);
+        } else {
+          window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        }
         window.GChautariAndroid?.keepScreenOn?.(true);
         window.GChautariAndroid?.setActiveVideoCall?.(
           activeMode === "video" && (phase === "connecting" || phase === "connected")
@@ -400,8 +411,19 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
             pending.action === "accept_call" &&
             pending.callId === callRef.current.id &&
             Date.now() - Number(pending.at || 0) < 45000;
-          if (!autoAccepting) {
-            window.GChautariAndroid?.showIncomingCall?.(callRef.current.id, peerName, activeMode);
+          const webViewHidden = typeof document !== "undefined" && document.visibilityState !== "visible";
+          if (!autoAccepting && webViewHidden) {
+            if (window.GChautariAndroid?.showIncomingCallWithContext) {
+              window.GChautariAndroid.showIncomingCallWithContext(
+                callRef.current.id,
+                chatId,
+                friend.uid,
+                peerName,
+                activeMode
+              );
+            } else {
+              window.GChautariAndroid?.showIncomingCall?.(callRef.current.id, peerName, activeMode);
+            }
           }
         } else {
           if (callRef.current?.id) {
@@ -417,11 +439,19 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
-  }, [phase, speakerOn, callerName, friend.displayName, mode]);
+  }, [phase, speakerOn, callerName, friend.displayName, friend.uid, chatId, mode]);
 
   // Pleasant ringtone / ringback tone & incoming call vibration.
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
+    if (
+      phase === "incoming" &&
+      typeof document !== "undefined" &&
+      document.visibilityState !== "visible" &&
+      (window.GChautariAndroid?.showIncomingCallWithContext || window.GChautariAndroid?.showIncomingCall)
+    ) {
+      return;
+    }
     let vibTimer: ReturnType<typeof setInterval> | null = null;
     if (phase === "incoming") {
       try {

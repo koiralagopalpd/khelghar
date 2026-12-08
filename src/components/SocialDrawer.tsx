@@ -612,6 +612,17 @@ export const SocialDrawer: React.FC<Props> = ({
       const pending = pendingWin.__gchautariPendingRoute;
       pendingWin.__gchautariPendingRoute = null;
       handleRouteDetail(pending);
+    } else {
+      try {
+        const bridge = (window as unknown as { GChautariAndroid?: { consumePendingRoute?: () => string } }).GChautariAndroid;
+        const raw = bridge?.consumePendingRoute?.();
+        if (raw) {
+          const parsed = JSON.parse(raw) as Parameters<typeof handleRouteDetail>[0];
+          if (parsed && (!parsed.at || Date.now() - Number(parsed.at) <= 60000)) {
+            handleRouteDetail(parsed);
+          }
+        }
+      } catch {}
     }
 
     const onOpenChat = (event: Event) => {
@@ -1714,25 +1725,27 @@ export const SocialDrawer: React.FC<Props> = ({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                {tab !== 'chat' && currentUser && (
-                  <NotificationsCenter
-                    currentUser={currentUser}
-                    onOpenNotification={async (item: AppNotification) => {
-                      if (item.type === 'friend_request') {
-                        setTab('friends');
-                        setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
-                        return;
-                      }
-                      const uid = item.actorUid;
-                      if (uid) {
-                        const friend = await getUserProfile(uid).catch(() => null);
-                        if (friend) {
-                          setActiveFriend(friend);
-                          setTab('chat');
+                {currentUser && (
+                  <div className={tab === 'chat' ? 'hidden' : 'contents'}>
+                    <NotificationsCenter
+                      currentUser={currentUser}
+                      onOpenNotification={async (item: AppNotification) => {
+                        if (item.type === 'friend_request') {
+                          setTab('friends');
+                          setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
+                          return;
                         }
-                      }
-                    }}
-                  />
+                        const uid = item.actorUid;
+                        if (uid) {
+                          const friend = await getUserProfile(uid).catch(() => null);
+                          if (friend) {
+                            setActiveFriend(friend);
+                            setTab('chat');
+                          }
+                        }
+                      }}
+                    />
+                  </div>
                 )}
                 {tab !== 'chat' && (
                   <button

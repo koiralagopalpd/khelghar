@@ -992,6 +992,8 @@ public class IncomingCallActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         GradientDrawable rootGradient = new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{
@@ -1021,7 +1023,9 @@ public class IncomingCallActivity extends AppCompatActivity {
 
         // Avatar stage with two pulsing concentric glow rings
         FrameLayout avatarStage = new FrameLayout(this);
-        LinearLayout.LayoutParams stageParams = new LinearLayout.LayoutParams(dp(196), dp(196));
+        avatarStage.setClipChildren(false);
+        avatarStage.setClipToPadding(false);
+        LinearLayout.LayoutParams stageParams = new LinearLayout.LayoutParams(dp(224), dp(224));
         stageParams.bottomMargin = dp(18);
         root.addView(avatarStage, stageParams);
 
@@ -1433,6 +1437,11 @@ public class CallForegroundService extends Service {
                 }
                 if (fgsType != 0) {
                     startForeground(SERVICE_NOTIFICATION_ID, notification, fgsType);
+                } else if (Build.VERSION.SDK_INT >= 34) {
+                    running = false;
+                    stopForegroundSafely();
+                    stopSelf();
+                    return START_NOT_STICKY;
                 } else {
                     startForeground(SERVICE_NOTIFICATION_ID, notification);
                 }
@@ -1443,6 +1452,7 @@ public class CallForegroundService extends Service {
             acquireWakeLock();
         } catch (Throwable ignored) {
             running = false;
+            stopForegroundSafely();
             stopSelf();
         }
         return START_STICKY;
@@ -2084,8 +2094,19 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void showIncomingCall(final String callId, final String callerName, final String mode) {
+            showIncomingCallWithContext(callId, "", "", callerName, mode);
+        }
+
+        @JavascriptInterface
+        public void showIncomingCallWithContext(
+            final String callId,
+            final String chatId,
+            final String peerUid,
+            final String callerName,
+            final String mode
+        ) {
             runOnUiThread(() -> {
-                IncomingCallHelper.showIncomingCall(getApplicationContext(), callId, "", "", callerName, mode);
+                IncomingCallHelper.showIncomingCall(getApplicationContext(), callId, chatId, peerUid, callerName, mode);
             });
         }
 
@@ -2342,7 +2363,7 @@ if (fs.existsSync(resDir)) {
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
-        <item name="android:background">@color/splash_bg</item>
+        <item name="android:background">@null</item>
         <item name="android:windowBackground">@color/splash_bg</item>
         <item name="android:statusBarColor">@color/splash_bg</item>
         <item name="android:navigationBarColor">@color/splash_bg</item>
@@ -2357,6 +2378,30 @@ if (fs.existsSync(resDir)) {
 </resources>
 `
   );
+
+  const xmlDir = path.join(resDir, 'xml');
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const filePathsXml = path.join(xmlDir, 'file_paths.xml');
+  if (fs.existsSync(filePathsXml)) {
+    let existingFilePaths = fs.readFileSync(filePathsXml, 'utf8');
+    if (!existingFilePaths.includes('<cache-path')) {
+      existingFilePaths = existingFilePaths.replace(
+        '</paths>',
+        '    <cache-path name="apk_cache" path="." />\n</paths>'
+      );
+      fs.writeFileSync(filePathsXml, existingFilePaths);
+    }
+  } else {
+    fs.writeFileSync(
+      filePathsXml,
+      `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="Pictures" />
+    <cache-path name="apk_cache" path="." />
+</paths>
+`
+    );
+  }
 
   const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">

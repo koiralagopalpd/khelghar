@@ -292,7 +292,7 @@ function GameShell() {
         state.exitGame();
         return;
       }
-      if (state.showSocialDrawer) {
+      if (state.showSocialDrawer || !state.activeGame) {
         let currentTab = 'friends';
         try { currentTab = localStorage.getItem('khelghar.social.tab') || 'friends'; } catch {}
         if (currentTab === 'chat') {
