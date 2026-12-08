@@ -62,6 +62,7 @@ import {
 } from './types/game';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProfileModal } from './components/AuthProfileModal';
+import { AppUpdateChecker } from './components/AppUpdateChecker';
 import { SocialDrawer } from './components/SocialDrawer';
 import { GameLobbyModal, buildRoomInitialState } from './components/GameLobbyModal';
 import { PasaLudoGame } from './components/games/PasaLudoGame';
@@ -2237,6 +2238,8 @@ function GameShell() {
         onProfileCreated={(created) => setProfile(created)}
         onAuthRefreshed={() => setAuthRefreshTick((t) => t + 1)}
       />
+
+      <AppUpdateChecker />
 
       <SocialDrawer
         isOpen={showSocialDrawer || !activeGame}

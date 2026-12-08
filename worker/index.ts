@@ -236,6 +236,24 @@ export default {
     const ok=d1&&durableObjects;
     return json({ok,service:"khelghar-cloudflare",d1,durableObjects,r2:Boolean(env.CHAT_MEDIA),fcm:Boolean(env.FCM_SERVICE_ACCOUNT_JSON),turn:Boolean(env.TURN_KEY_ID&&env.TURN_KEY_API_TOKEN),emailOtp:Boolean(env.RESEND_API_KEY),liveVoice:Boolean(env.GEMINI_API_KEY),...(ok?{}:{error}),time:Date.now()},ok?200:503);
   }
+  if(path==="/api/app/latest"&&req.method==="GET"){
+    try{
+      const manifestUrl="https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/update-manifest.json";
+      const res=await fetch(manifestUrl,{headers:{"accept":"application/json","user-agent":"GChautari-Worker"},cf:{cacheTtl:120,cacheEverything:true}} as RequestInit);
+      if(!res.ok)return json({available:false});
+      const raw=await res.json().catch(()=>null) as any;
+      const versionCode=Number(raw?.versionCode||0);
+      const versionName=String(raw?.versionName||"").slice(0,32);
+      const downloadUrl=String(raw?.downloadUrl||"");
+      const allowedDownload=/^https:\/\/github\.com\/koiralagopalpd\/khelghar\/releases\/download\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.apk$/i.test(downloadUrl);
+      if(!Number.isInteger(versionCode)||versionCode<=0||!versionName||!allowedDownload){
+        return json({available:false});
+      }
+      return json({available:true,versionCode,versionName,channel:String(raw?.channel||"debug").slice(0,16),downloadUrl,notes:String(raw?.notes||"").slice(0,300),updatedAt:String(raw?.updatedAt||"").slice(0,40)});
+    }catch{
+      return json({available:false});
+    }
+  }
   if(path.startsWith("/api/")){
    try{
     await ensureCompliance(env);

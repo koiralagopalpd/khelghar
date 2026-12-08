@@ -30,6 +30,7 @@ const requiredPermissions = [
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />',
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />',
   '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
+  '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
   '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
 ];
@@ -172,6 +173,7 @@ for (const token of [
   'FOREGROUND_SERVICE_MICROPHONE',
   'FOREGROUND_SERVICE_CAMERA',
   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'REQUEST_INSTALL_PACKAGES',
   'android:host="auth"',
   'android:host="call"',
   'android:host="chat"',
@@ -201,6 +203,11 @@ if (fs.existsSync(rootGradlePath)) {
 const appGradlePath = path.join(androidRoot, 'app/build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let appGradle = fs.readFileSync(appGradlePath, 'utf8');
+  const rawCode = Number.parseInt(process.env.ANDROID_VERSION_CODE || '1', 10);
+  const versionCode = Number.isInteger(rawCode) && rawCode > 0 ? rawCode : 1;
+  const versionName = (process.env.ANDROID_VERSION_NAME || `1.0.${versionCode}`).replace(/[^0-9A-Za-z._-]/g, '');
+  appGradle = appGradle.replace(/\bversionCode\s+\d+/, `versionCode ${versionCode}`);
+  appGradle = appGradle.replace(/\bversionName\s+"[^"]*"/, `versionName "${versionName}"`);
   if (!appGradle.includes('com.google.firebase:firebase-messaging') && appGradle.includes('dependencies {')) {
     appGradle = appGradle.replace(
       'dependencies {',
@@ -1284,12 +1291,189 @@ public class GChautariMessagingService extends MessagingService {
 }
 `;
 
+const appUpdaterCode = `package ${pkgName};
+
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
+
+public final class AppUpdater {
+    private static final String ALLOWED_START_PREFIX = "https://github.com/koiralagopalpd/khelghar/releases/download/";
+    private static final String APK_FILENAME = "g-chautari-update.apk";
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+    private static volatile String statusState = "idle";
+    private static volatile int progressPercent = 0;
+    private static volatile String lastError = "";
+
+    private AppUpdater() {}
+
+    private static boolean isAllowedRedirectHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.US);
+        return "github.com".equals(h) || h.endsWith(".githubusercontent.com");
+    }
+
+    public static String getStatusJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("state", statusState);
+            obj.put("progress", progressPercent);
+            obj.put("error", lastError);
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return "{\\"state\\":\\"idle\\",\\"progress\\":0,\\"error\\":\\"\\"}";
+        }
+    }
+
+    public static void startDownloadAndInstall(Context context, final String downloadUrl) {
+        if (context == null || downloadUrl == null) return;
+        final String cleanUrl = downloadUrl.trim();
+        if (!cleanUrl.startsWith(ALLOWED_START_PREFIX)) {
+            statusState = "error";
+            lastError = "अवैध अपडेट स्रोत।";
+            return;
+        }
+        if (!BUSY.compareAndSet(false, true)) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        statusState = "downloading";
+        progressPercent = 0;
+        lastError = "";
+
+        EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            File tmpFile = new File(appCtx.getCacheDir(), APK_FILENAME + ".tmp");
+            File apkFile = new File(appCtx.getCacheDir(), APK_FILENAME);
+            try {
+                String currentUrl = cleanUrl;
+                int redirects = 0;
+                while (true) {
+                    URL url = new URL(currentUrl);
+                    if (!"https".equalsIgnoreCase(url.getProtocol())) {
+                        throw new SecurityException("HTTPS मात्र समर्थित छ।");
+                    }
+                    if (redirects == 0 && !currentUrl.startsWith(ALLOWED_START_PREFIX)) {
+                        throw new SecurityException("अवैध डाउनलोड लिंक।");
+                    }
+                    if (!isAllowedRedirectHost(url.getHost())) {
+                        throw new SecurityException("अविश्वसनीय होस्ट रोकियो।");
+                    }
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(45000);
+                    conn.setRequestProperty("User-Agent", "GChautari-Android-Updater");
+                    int code = conn.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.isEmpty() || redirects >= 6) {
+                            throw new IllegalStateException("Redirect पूरा हुन सकेन।");
+                        }
+                        currentUrl = new URL(url, location).toString();
+                        redirects++;
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        throw new IllegalStateException("डाउनलोड असफल (HTTP " + code + ")।");
+                    }
+                    break;
+                }
+
+                long totalBytes = conn.getContentLengthLong();
+                long downloaded = 0;
+                if (tmpFile.exists()) tmpFile.delete();
+
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmpFile)) {
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        downloaded += read;
+                        if (totalBytes > 0) {
+                            int pct = (int) Math.min(99L, (downloaded * 100L) / totalBytes);
+                            progressPercent = pct;
+                        }
+                    }
+                    out.flush();
+                }
+
+                if (tmpFile.length() < 100000L) {
+                    throw new IllegalStateException("APK फाइल अपुरो छ।");
+                }
+                try (FileInputStream checkIn = new FileInputStream(tmpFile)) {
+                    int b0 = checkIn.read();
+                    int b1 = checkIn.read();
+                    if (b0 != 0x50 || b1 != 0x4B) {
+                        throw new IllegalStateException("डाउनलोड गरिएको फाइल वैध APK होइन।");
+                    }
+                }
+
+                if (apkFile.exists()) apkFile.delete();
+                if (!tmpFile.renameTo(apkFile)) {
+                    throw new IllegalStateException("अपडेट फाइल सेभ गर्न सकिएन।");
+                }
+
+                progressPercent = 100;
+                statusState = "ready";
+                launchInstaller(appCtx);
+            } catch (Throwable t) {
+                try { if (tmpFile.exists()) tmpFile.delete(); } catch (Throwable ignored) {}
+                statusState = "error";
+                lastError = t.getMessage() != null ? t.getMessage() : "अपडेट डाउनलोड गर्न सकिएन।";
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+                BUSY.set(false);
+            }
+        });
+    }
+
+    public static boolean launchInstaller(Context context) {
+        if (context == null) return false;
+        try {
+            Context appCtx = context.getApplicationContext();
+            File apkFile = new File(appCtx.getCacheDir(), APK_FILENAME);
+            if (!apkFile.exists() || apkFile.length() < 100000L) return false;
+            Uri apkUri = FileProvider.getUriForFile(appCtx, appCtx.getPackageName() + ".fileprovider", apkFile);
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            appCtx.startActivity(installIntent);
+            statusState = "installing";
+            return true;
+        } catch (Throwable t) {
+            statusState = "error";
+            lastError = "इन्स्टल विन्डो खोल्न सकिएन।";
+            return false;
+        }
+    }
+}
+`;
+
 fs.writeFileSync(path.join(mainActivityDir, 'SafePushNotificationsPlugin.java'), safePushPluginCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallHelper.java'), incomingCallHelperCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallActivity.java'), incomingCallActivityCode);
 fs.writeFileSync(path.join(mainActivityDir, 'CallActionReceiver.java'), callActionReceiverCode);
 fs.writeFileSync(path.join(mainActivityDir, 'CallForegroundService.java'), callForegroundServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'GChautariMessagingService.java'), messagingServiceCode);
+fs.writeFileSync(path.join(mainActivityDir, 'AppUpdater.java'), appUpdaterCode);
 
 const patchedMainActivity = `package ${pkgName};
 
@@ -1650,6 +1834,70 @@ public class MainActivity extends BridgeActivity {
             runOnUiThread(() -> {
                 IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, false);
             });
+        }
+
+        @JavascriptInterface
+        public int getAppVersionCode() {
+            try {
+                android.content.pm.PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (Build.VERSION.SDK_INT >= 28) {
+                    return (int) pInfo.getLongVersionCode();
+                }
+                @SuppressWarnings("deprecation")
+                int code = pInfo.versionCode;
+                return code;
+            } catch (Throwable ignored) {
+                return 0;
+            }
+        }
+
+        @JavascriptInterface
+        public String getAppVersionName() {
+            try {
+                android.content.pm.PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return pInfo.versionName != null ? pInfo.versionName : "1.0.0";
+            } catch (Throwable ignored) {
+                return "1.0.0";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean canRequestPackageInstalls() {
+            try {
+                if (Build.VERSION.SDK_INT < 26) return true;
+                return getPackageManager().canRequestPackageInstalls();
+            } catch (Throwable ignored) {
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void openUnknownAppSourcesSettings() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT < 26) return;
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (Throwable ignored) {
+                    openAppSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startApkUpdate(final String downloadUrl) {
+            AppUpdater.startDownloadAndInstall(getApplicationContext(), downloadUrl);
+        }
+
+        @JavascriptInterface
+        public String getApkUpdateStatus() {
+            return AppUpdater.getStatusJson();
+        }
+
+        @JavascriptInterface
+        public boolean installDownloadedApk() {
+            return AppUpdater.launchInstaller(getApplicationContext());
         }
     }
 }

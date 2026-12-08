@@ -229,6 +229,23 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
               </button>
             </div>
           )}
+          {isNativePlatform() && typeof (window as any).GChautariAndroid?.getAppVersionCode === 'function' && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] text-slate-200">
+              <span>
+                एप संस्करण: <strong>v{String((window as any).GChautariAndroid.getAppVersionName?.() || '1.0')}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
+                }}
+                className="shrink-0 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer"
+              >
+                अपडेट जाँच्नुहोस्
+              </button>
+            </div>
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-400">No notifications yet.</div> : items.map(item => {

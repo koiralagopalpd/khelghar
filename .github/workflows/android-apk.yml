@@ -17,7 +17,7 @@ on:
       - '.github/workflows/android-apk.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -118,7 +118,16 @@ jobs:
             console.log("Validated android/app/google-services.json for com.gchautari.app");
           '
 
+      - name: Cache Android debug keystore for consistent in-place APK updates
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Configure Android manifest, bridge, channels, and Gradle
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
         run: node scripts/configure-android.mjs
 
       - name: Build debug APK
@@ -179,3 +188,48 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Prepare public auto-update manifest and APK asset
+        shell: bash
+        env:
+          RELEASE_READY: ${{ steps.signing.outputs.enabled }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-apk
+          if [ "${RELEASE_READY:-false}" = "true" ] && [ -s android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-latest.apk
+            CHANNEL="release"
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-latest.apk
+            CHANNEL="debug"
+          fi
+          CHANNEL="$CHANNEL" node -e '
+            const fs = require("fs");
+            const manifest = {
+              versionCode: Number(process.env.VERSION_CODE),
+              versionName: String(process.env.VERSION_NAME),
+              channel: process.env.CHANNEL || "debug",
+              downloadUrl: "https://github.com/${{ github.repository }}/releases/download/android-latest/g-chautari-latest.apk",
+              notes: "G CHAUTARI को नयाँ Android अपडेट उपलब्ध छ।",
+              updatedAt: new Date().toISOString()
+            };
+            fs.writeFileSync("dist-apk/update-manifest.json", JSON.stringify(manifest, null, 2));
+          '
+
+      - name: Publish public android-latest GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest dist-apk/g-chautari-latest.apk dist-apk/update-manifest.json --clobber
+            gh release edit android-latest --title "G CHAUTARI Android v${VERSION_NAME}" --notes "Latest G CHAUTARI Android build (v${VERSION_NAME})."
+          else
+            gh release create android-latest dist-apk/g-chautari-latest.apk dist-apk/update-manifest.json \
+              --title "G CHAUTARI Android v${VERSION_NAME}" \
+              --notes "Latest G CHAUTARI Android build (v${VERSION_NAME})."
+          fi
