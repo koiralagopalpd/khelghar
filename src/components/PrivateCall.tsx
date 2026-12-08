@@ -1249,7 +1249,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 "pointer-events-auto relative flex w-full flex-col overflow-hidden bg-[#0E1621] shadow-2xl " +
                 (isMinimized
                   ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
-                  : "h-[100dvh] pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(90dvh,760px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
+                  : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(90dvh,760px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
               }
             >
               {/* Minimized floating bar (WhatsApp-style ongoing call banner) */}

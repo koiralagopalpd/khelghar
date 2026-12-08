@@ -1822,12 +1822,12 @@ function GameShell() {
 
   return (
     <div
-      className="gchautari-app-shell h-[100dvh] w-full overflow-hidden bg-[#0E141B] text-slate-100 flex flex-col"
+      className="gchautari-app-shell h-full w-full overflow-hidden bg-[#0E141B] text-slate-100 flex flex-col"
     >
       {activeGame && (
         <>
       {/* Compact Game HUD Header */}
-      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#141E2B]/95 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
+      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#141E2B] flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
         <button
           type="button"
           onClick={handleExitGame}

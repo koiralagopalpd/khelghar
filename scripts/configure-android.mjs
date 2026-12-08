@@ -1767,7 +1767,10 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.security.MessageDigest;
@@ -1779,6 +1782,39 @@ public class MainActivity extends BridgeActivity {
     private volatile String pendingRouteJson = "";
     private volatile boolean activeVideoCall = false;
 
+    private void applyRootWindowInsets() {
+        try {
+            Window window = getWindow();
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false);
+                window.setStatusBarColor(Color.parseColor("#0E141B"));
+                window.setNavigationBarColor(Color.parseColor("#0E141B"));
+                View decor = window.getDecorView();
+                decor.setBackgroundColor(Color.parseColor("#0E141B"));
+                WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, decor);
+                if (insetsController != null) {
+                    insetsController.setAppearanceLightStatusBars(false);
+                    insetsController.setAppearanceLightNavigationBars(false);
+                }
+            }
+            View contentView = findViewById(android.R.id.content);
+            if (contentView != null) {
+                contentView.setBackgroundColor(Color.parseColor("#0E141B"));
+                ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+                    Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    );
+                    Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                    int bottom = Math.max(bars.bottom, ime.bottom);
+                    v.setPadding(bars.left, bars.top, bars.right, bottom);
+                    return WindowInsetsCompat.CONSUMED;
+                });
+                ViewCompat.requestApplyInsets(contentView);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         try {
@@ -1787,20 +1823,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         super.onCreate(savedInstanceState);
-
-        try {
-            Window window = getWindow();
-            if (window != null) {
-                window.setStatusBarColor(Color.parseColor("#0E141B"));
-                window.setNavigationBarColor(Color.parseColor("#0E141B"));
-                WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, window.getDecorView());
-                if (insetsController != null) {
-                    insetsController.setAppearanceLightStatusBars(false);
-                    insetsController.setAppearanceLightNavigationBars(false);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+        applyRootWindowInsets();
 
         IncomingCallHelper.ensureNotificationChannels(this);
         attachWebViewBridge();
@@ -1826,6 +1849,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void load() {
         super.load();
+        applyRootWindowInsets();
         attachWebViewBridge();
     }
 
@@ -1836,6 +1860,8 @@ public class MainActivity extends BridgeActivity {
                 WebView webView = this.bridge.getWebView();
                 webView.setBackgroundColor(Color.parseColor("#0E141B"));
                 webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                webView.setVerticalScrollBarEnabled(false);
+                webView.setHorizontalScrollBarEnabled(false);
                 webView.setHapticFeedbackEnabled(true);
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);

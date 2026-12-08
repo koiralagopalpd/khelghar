@@ -298,6 +298,8 @@ export interface AppNotification {
 export async function getNotifications():Promise<AppNotification[]>{const r=await api<{items:AppNotification[]}>('/notifications');return r.items||[];}
 export async function markNotificationRead(id:string,acted=false):Promise<void>{await api('/notifications/'+encodeURIComponent(id),'PATCH',{acted});}
 export async function markAllNotificationsRead():Promise<void>{await api('/notifications/read-all','POST',{});}
+export async function deleteNotification(id:string):Promise<void>{await api('/notifications/'+encodeURIComponent(id),'DELETE');}
+export async function deleteAllNotifications():Promise<void>{await api('/notifications','DELETE');}
 export async function savePushSubscription(subscription:CloudflarePushSubscriptionPayload):Promise<void>{await api('/push/subscribe','POST',{subscription});}
 export async function saveFcmToken(token:string,platform='android'):Promise<void>{await api('/push/fcm/subscribe','POST',{token,platform});}
 export async function removeFcmToken(token:string):Promise<void>{await api('/push/fcm/subscribe','DELETE',{token});}

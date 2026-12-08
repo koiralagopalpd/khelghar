@@ -510,12 +510,13 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => clearInterval(timer);
   }, [isRecordingVoice]);
 
-  // Keep latest message visible when soft keyboard opens on Android/iOS
+  // Keep latest message visible and prevent root WebView scroll when keyboard opens on Android
   useEffect(() => {
     if (tab !== 'chat') return;
     const vv = window.visualViewport;
     if (!vv) return;
     const onResize = () => {
+      window.scrollTo(0, 0);
       if (feedRef.current) {
         feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'auto' });
       }
@@ -1414,7 +1415,7 @@ export const SocialDrawer: React.FC<Props> = ({
         ))}
 
       {isOpen && (
-        <div className="gchautari-social-overlay fixed inset-0 z-50 flex w-screen max-w-full justify-end overflow-hidden bg-[#0E141B]">
+        <div className="gchautari-social-overlay fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0E141B]">
           {!currentUser && (
             <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#0E141B] text-white">
               <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#141E2B] px-4 py-3.5 shadow-lg">
@@ -1658,9 +1659,9 @@ export const SocialDrawer: React.FC<Props> = ({
               document.body
             )}
 
-          <div className="gchautari-social-panel flex h-[100dvh] min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0E141B]">
+          <div className="gchautari-social-panel flex h-full min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0E141B]">
             {/* Messenger / WhatsApp Header */}
-            <header className="relative flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#141E2B]/95 px-3 py-2.5 backdrop-blur-xl">
+            <header className="sticky top-0 z-30 flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#141E2B] px-3 py-2.5 shadow-[0_4px_16px_rgba(0,0,0,0.22)]">
               <div className="flex min-w-0 items-center gap-2">
                 {tab === 'chat' && !childMode && (
                   <button

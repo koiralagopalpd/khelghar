@@ -569,6 +569,26 @@ export default {
         }
         return json({ok:true});
       }
+      if(action==="delete_child"){
+        const familyId=String(b.familyId||""),memberId=String(b.memberId||""),pin=String(b.pin||"");
+        const parent=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND uid=? AND role='parent' AND status='accepted'").bind(familyId,user.uid).first<any>();
+        if(!parent)return json({error:"अभिभावक अनुमति आवश्यक छ।"},403);
+        const child=await env.DB.prepare("SELECT id FROM family_members WHERE id=? AND family_id=? AND role='child'").bind(memberId,familyId).first<any>();
+        if(!child)return json({error:"बच्चाको Profile भेटिएन।"},404);
+        const fam=await env.DB.prepare("SELECT pin_hash FROM families WHERE id=?").bind(familyId).first<any>();
+        if(fam?.pin_hash){
+          const pinRateKey="pin:"+familyId+":"+user.uid;
+          if(await checkRateLimit(env.DB,pinRateKey))return json({error:"धेरै पटक गलत PIN राखियो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
+          if(!await familyPinMatches(env.DB,familyId,pin)){await recordRateFailure(env.DB,pinRateKey,5,300000);return json({error:"बच्चा हटाउन सही अभिभावक PIN राख्नुहोस्।"},403);}
+          await clearRateLimit(env.DB,pinRateKey);
+        }
+        await env.DB.prepare("DELETE FROM family_child_sessions WHERE member_id=?").bind(memberId).run();
+        await env.DB.prepare("DELETE FROM family_child_usage WHERE member_id=?").bind(memberId).run();
+        await env.DB.prepare("DELETE FROM family_members WHERE id=? AND family_id=? AND role='child'").bind(memberId,familyId).run();
+        await ensureNotificationsTable(env.DB);
+        await env.DB.prepare("DELETE FROM notifications WHERE type='family_child_approval' AND target_id=?").bind(memberId).run();
+        return json({ok:true});
+      }
       return json({error:"Family operation not supported"},400);
     }
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
@@ -775,8 +795,10 @@ export default {
     if(path==="/api/push/fcm/subscribe"&&req.method==="POST"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim().slice(0,1024),platform=String(body.platform||"android").slice(0,24);if(!token)return json({error:"Invalid FCM token"},400);await env.DB.prepare("INSERT INTO fcm_tokens(token,uid,platform,updated_at) VALUES(?,?,?,?) ON CONFLICT(token) DO UPDATE SET uid=excluded.uid,platform=excluded.platform,updated_at=excluded.updated_at").bind(token,user.uid,platform,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/fcm/subscribe"&&req.method==="DELETE"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim();if(token)await env.DB.prepare("DELETE FROM fcm_tokens WHERE token=? AND uid=?").bind(token,user.uid).run();return json({ok:true});}
     if(path==="/api/notifications"&&req.method==="GET"){await ensureNotificationsTable(env.DB);const rows=await env.DB.prepare("SELECT id,type,title,body,actor_uid AS actorUid,actor_name AS actorName,target_id AS targetId,action_data AS actionData,created_at AS createdAt,read_at AS readAt,acted_at AS actedAt FROM notifications WHERE uid=? ORDER BY created_at DESC LIMIT 100").bind(user.uid).all<any>();return json({items:(rows.results||[]).map((r:any)=>({...r,actionData:JSON.parse(r.actionData||"{}")}))});}
+    if(path==="/api/notifications"&&req.method==="DELETE"){await ensureNotificationsTable(env.DB);await env.DB.prepare("DELETE FROM notifications WHERE uid=?").bind(user.uid).run();return json({ok:true});}
     if(path==="/api/notifications/read-all"&&req.method==="POST"){await ensureNotificationsTable(env.DB);await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE uid=?").bind(Date.now(),user.uid).run();return json({ok:true});}
     if(path.startsWith("/api/notifications/")&&req.method==="PATCH"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const body=await req.json().catch(()=>({})) as any;const result=await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=CASE WHEN ?=1 THEN COALESCE(acted_at,?) ELSE acted_at END WHERE id=? AND uid=?").bind(Date.now(),body.acted?1:0,Date.now(),notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
+    if(path.startsWith("/api/notifications/")&&req.method==="DELETE"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const result=await env.DB.prepare("DELETE FROM notifications WHERE id=? AND uid=?").bind(notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
     if(path==="/api/turn-credentials"&&req.method==="GET"){
       if(!env.TURN_KEY_ID||!env.TURN_KEY_API_TOKEN)return json({error:"TURN सेवा सेटअप बाँकी छ।"},503);
       const turnResponse=await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/"+encodeURIComponent(env.TURN_KEY_ID)+"/credentials/generate-ice-servers",{method:"POST",headers:{authorization:"Bearer "+env.TURN_KEY_API_TOKEN,"content-type":"application/json"},body:JSON.stringify({ttl:86400})});

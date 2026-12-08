@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Check, CheckCheck, MessageCircle, Phone, UserPlus, Gamepad2, Users, X, BellRing, Download } from 'lucide-react';
+import { Bell, CheckCheck, MessageCircle, Phone, Trash2, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import type { UserProfile } from '../types/game';
 import {
+  deleteAllNotifications,
+  deleteNotification,
   getNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -13,6 +15,7 @@ import {
   type AppNotification,
 } from '../lib/cloudflareService';
 import { apiUrl, getCloudflareAccessToken, isNativePlatform } from '../lib/cloudflareAuth';
+import { triggerHaptic } from '../lib/haptics';
 
 type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
 
@@ -55,6 +58,8 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [pushState, setPushState] = useState<'idle'|'working'|'enabled'|'denied'|'unsupported'|'native'|'error'>('idle');
   const [batteryOk, setBatteryOk] = useState(true);
   const [fullScreenOk, setFullScreenOk] = useState(true);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
 
   const refreshNativeHealth = useCallback(() => {
@@ -237,20 +242,48 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   };
 
   const markAll = async () => {
+    triggerHaptic('light');
     await markAllNotificationsRead().catch(() => {});
     setItems(prev => prev.map(x => ({ ...x, readAt: x.readAt || Date.now() })));
+  };
+
+  const removeOne = async (id: string) => {
+    triggerHaptic('light');
+    const prev = items;
+    setDeletingId(id);
+    setItems(cur => cur.filter(x => x.id !== id));
+    try {
+      await deleteNotification(id);
+    } catch {
+      setItems(prev);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const removeAll = async () => {
+    triggerHaptic('medium');
+    const prev = items;
+    setConfirmClearAll(false);
+    setItems([]);
+    try {
+      await deleteAllNotifications();
+    } catch {
+      setItems(prev);
+    }
   };
 
   if (!currentUser) return null;
 
   const androidBridge = typeof window !== 'undefined' ? (window as any).GChautariAndroid : null;
-  const nativeUpdateAvailable = isNativePlatform() && typeof androidBridge?.getAppVersionCode === 'function';
 
   return (
     <>
       <button
         type="button"
         onClick={() => {
+          triggerHaptic('light');
+          setConfirmClearAll(false);
           setOpen(true);
           void refresh();
           refreshNativeHealth();
@@ -271,7 +304,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[15600] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
+            className="fixed inset-0 z-[15600] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
             onPointerDown={e => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
@@ -281,7 +314,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-white">सूचनाहरू (Notifications)</h2>
                   <p className="text-xs text-slate-400">
-                    {unread > 0 ? `${unread} नपढिएका सूचना` : 'सबै सूचना पढिसकियो'}
+                    {unread > 0 ? `${unread} नपढिएका सूचना` : items.length > 0 ? `${items.length} सूचना` : 'सबै सूचना सफा छ'}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -297,6 +330,18 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                   </button>
                   <button
                     type="button"
+                    onClick={() => setConfirmClearAll(v => !v)}
+                    disabled={items.length === 0}
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors disabled:opacity-30 ${
+                      confirmClearAll ? 'bg-rose-500/25 text-rose-200' : 'bg-white/5 text-rose-300 hover:bg-rose-500/15'
+                    }`}
+                    title="सबै सूचना मेटाउनुहोस्"
+                    aria-label="सबै सूचना मेटाउनुहोस्"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setOpen(false)}
                     className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white"
                     aria-label="बन्द गर्नुहोस्"
@@ -306,9 +351,31 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                 </div>
               </header>
 
+              {confirmClearAll && items.length > 0 && (
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-400/25 bg-rose-500/15 px-4 py-2.5 text-xs">
+                  <span className="font-medium text-rose-100">सबै {items.length} सूचना मेटाउने?</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(false)}
+                      className="rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200"
+                    >
+                      रद्द
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeAll()}
+                      className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white"
+                    >
+                      सबै मेटाउनुहोस्
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="min-h-0 flex-1 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]">
-                {/* System & APK Status Section */}
-                <div className="space-y-2.5 border-b border-white/10 bg-[#0E1621]/70 px-4 py-3.5">
+                {/* Push & Call Health Section */}
+                <div className="space-y-2.5 border-b border-white/10 bg-[#0E1621]/70 px-4 py-3">
                   <div className="rounded-xl border border-white/10 bg-[#15202E] px-3.5 py-2.5">
                     {pushState === 'enabled' ? (
                       <div className="flex items-center gap-2.5 text-xs font-medium text-emerald-300">
@@ -383,26 +450,6 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                       </button>
                     </div>
                   )}
-
-                  {nativeUpdateAvailable && (
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#15202E] px-3.5 py-2.5 text-xs text-slate-200">
-                      <div className="min-w-0">
-                        <div className="text-[11px] text-slate-400">एप संस्करण</div>
-                        <div className="font-bold text-white">v{String(androidBridge.getAppVersionName?.() || '1.0')}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpen(false);
-                          window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
-                        }}
-                        className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>अपडेट जाँच्नुहोस्</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 {/* Notifications Feed */}
@@ -415,27 +462,41 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                     {items.map(item => {
                       const Icon = iconFor(item.type);
                       return (
-                        <div key={item.id} className={item.readAt ? 'opacity-70' : 'bg-emerald-400/[0.06]'}>
-                          <button
-                            type="button"
-                            onClick={() => void openItem(item)}
-                            className="flex w-full items-start gap-3 px-4 py-3.5 text-left hover:bg-white/[0.05]"
-                          >
-                            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-400/15 text-emerald-200">
-                              <Icon className="h-4 w-4" />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex items-center gap-2">
-                                <strong className="truncate text-sm font-semibold text-white">{item.title}</strong>
-                                {!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />}
+                        <div key={item.id} className={item.readAt ? 'opacity-80' : 'bg-emerald-400/[0.06]'}>
+                          <div className="flex items-start gap-2 px-4 py-3.5">
+                            <button
+                              type="button"
+                              onClick={() => void openItem(item)}
+                              className="flex min-w-0 flex-1 items-start gap-3 text-left active:opacity-80"
+                            >
+                              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-400/15 text-emerald-200">
+                                <Icon className="h-4 w-4" />
                               </span>
-                              <span className="mt-1 block break-words text-xs leading-relaxed text-slate-300">{item.body}</span>
-                              <span className="mt-1.5 block text-[11px] text-slate-500">
-                                {new Date(item.createdAt).toLocaleString()}
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-center gap-2">
+                                  <strong className="truncate text-sm font-semibold text-white">{item.title}</strong>
+                                  {!item.readAt && <i className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />}
+                                </span>
+                                <span className="mt-1 block break-words text-xs leading-relaxed text-slate-300">{item.body}</span>
+                                <span className="mt-1.5 block text-[11px] text-slate-500">
+                                  {new Date(item.createdAt).toLocaleString()}
+                                </span>
                               </span>
-                            </span>
-                            {!item.readAt && <Check className="mt-1 h-4 w-4 shrink-0 text-emerald-300" />}
-                          </button>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === item.id}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void removeOne(item.id);
+                              }}
+                              aria-label="सूचना मेटाउनुहोस्"
+                              title="मेटाउनुहोस्"
+                              className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 active:bg-rose-500/25 disabled:opacity-40"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                           {item.type === 'missed_call' && item.actorUid && (
                             <div className="flex justify-end px-4 pb-3">
                               <button
