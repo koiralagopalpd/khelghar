@@ -33,12 +33,18 @@ const requiredPermissions = [
   '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
   '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+  '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+  '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
+  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />',
+  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />',
+  '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
 ];
 
 const optionalFeatures = [
   '<uses-feature android:name="android.hardware.camera" android:required="false" />',
   '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
   '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+  '<uses-feature android:name="android.hardware.location.gps" android:required="false" />',
 ];
 
 for (const tag of [...requiredPermissions, ...optionalFeatures]) {
@@ -76,6 +82,7 @@ const deepLinkHosts = [
   { host: 'auth', label: 'G CHAUTARI authentication' },
   { host: 'call', label: 'G CHAUTARI incoming call' },
   { host: 'chat', label: 'G CHAUTARI chat link' },
+  { host: 'add', label: 'G CHAUTARI add friend' },
 ];
 
 for (const item of deepLinkHosts) {
@@ -139,6 +146,39 @@ const appComponents = [
             android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
             tools:node="remove" />`,
   },
+  {
+    key: 'android:name=".ScreenCaptureService"',
+    xml: `        <service
+            android:name=".ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />`,
+  },
+  {
+    key: 'android:name=".RemoteHelpOverlayService"',
+    xml: `        <service
+            android:name=".RemoteHelpOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="remote_assistance_emergency_stop" />
+        </service>`,
+  },
+  {
+    key: 'android:name=".RemoteControlAccessibilityService"',
+    xml: `        <service
+            android:name=".RemoteControlAccessibilityService"
+            android:label="G CHAUTARI Remote Help"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/remote_accessibility_config" />
+        </service>`,
+  },
 ];
 
 for (const comp of appComponents) {
@@ -174,11 +214,18 @@ for (const token of [
   'FOREGROUND_SERVICE_CAMERA',
   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   'REQUEST_INSTALL_PACKAGES',
+  'ACCESS_FINE_LOCATION',
+  'FOREGROUND_SERVICE_MEDIA_PROJECTION',
+  'SYSTEM_ALERT_WINDOW',
   'android:host="auth"',
   'android:host="call"',
   'android:host="chat"',
+  'android:host="add"',
   '.IncomingCallActivity',
   '.CallForegroundService',
+  '.ScreenCaptureService',
+  '.RemoteHelpOverlayService',
+  '.RemoteControlAccessibilityService',
   '.GChautariMessagingService',
   'default_notification_channel_id',
 ]) {
@@ -1732,6 +1779,675 @@ public final class AppUpdater {
 }
 `;
 
+const screenCaptureServiceCode = `package ${pkgName};
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Base64;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+import androidx.core.app.NotificationCompat;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+
+public class ScreenCaptureService extends Service {
+    public interface FrameListener {
+        void onFrame(String base64Jpeg, int width, int height);
+        void onStopped();
+    }
+
+    private static final String CHANNEL_ID = "screen_share_channel";
+    private static final int NOTIFICATION_ID = 4401;
+    public static final String EXTRA_RESULT_CODE = "resultCode";
+    public static final String EXTRA_RESULT_DATA = "resultData";
+
+    private static volatile boolean running = false;
+    private static volatile FrameListener frameListener;
+
+    private MediaProjection mediaProjection;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+    private HandlerThread captureThread;
+    private Handler captureHandler;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastEmitAt = 0L;
+    private int targetWidth = 480;
+    private int targetHeight = 854;
+
+    public static void setFrameListener(FrameListener listener) {
+        frameListener = listener;
+    }
+
+    public static boolean isRunning() {
+        return running;
+    }
+
+    public static void startCapture(Context context, int resultCode, Intent resultData) {
+        if (context == null || resultData == null) return;
+        Intent intent = new Intent(context, ScreenCaptureService.class);
+        intent.putExtra(EXTRA_RESULT_CODE, resultCode);
+        intent.putExtra(EXTRA_RESULT_DATA, resultData);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void stopCapture(Context context) {
+        running = false;
+        if (context == null) return;
+        try {
+            context.stopService(new Intent(context, ScreenCaptureService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureChannel();
+    }
+
+    private void ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Screen Share", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("Active screen sharing session notification");
+        nm.createNotificationChannel(ch);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        Notification notification = buildNotification();
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Throwable t) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        Intent resultData;
+        if (Build.VERSION.SDK_INT >= 33) {
+            resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class);
+        } else {
+            @SuppressWarnings("deprecation")
+            Intent legacy = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+            resultData = legacy;
+        }
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        beginProjection(resultCode, resultData);
+        return START_NOT_STICKY;
+    }
+
+    private Notification buildNotification() {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, 102, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_chautari)
+            .setContentTitle("G CHAUTARI · Screen Share")
+            .setContentText("तपाईंको स्क्रिन साथीलाई देखाइँदैछ।")
+            .setOngoing(true)
+            .setContentIntent(pi)
+            .build();
+    }
+
+    private void beginProjection(int resultCode, Intent resultData) {
+        cleanupProjection();
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                stopSelf();
+                return;
+            }
+            mediaProjection = mpm.getMediaProjection(resultCode, resultData);
+            if (mediaProjection == null) {
+                stopSelf();
+                return;
+            }
+
+            DisplayMetrics dm = new DisplayMetrics();
+            WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null && wm.getDefaultDisplay() != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+            }
+            int rawW = dm.widthPixels > 0 ? dm.widthPixels : 1080;
+            int rawH = dm.heightPixels > 0 ? dm.heightPixels : 1920;
+            int densityDpi = dm.densityDpi > 0 ? dm.densityDpi : 320;
+            float scale = Math.min(1f, 480f / (float) Math.max(1, rawW));
+            targetWidth = Math.max(240, Math.round(rawW * scale));
+            targetHeight = Math.max(240, Math.round(rawH * scale));
+            if ((targetWidth & 1) != 0) targetWidth -= 1;
+            if ((targetHeight & 1) != 0) targetHeight -= 1;
+
+            captureThread = new HandlerThread("GChautariScreenCap");
+            captureThread.start();
+            captureHandler = new Handler(captureThread.getLooper());
+
+            mediaProjection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    mainHandler.post(() -> stopSelf());
+                }
+            }, captureHandler);
+
+            imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
+            imageReader.setOnImageAvailableListener(reader -> {
+                if (!running) return;
+                Image image = null;
+                try {
+                    image = reader.acquireLatestImage();
+                    if (image == null) return;
+                    long now = System.currentTimeMillis();
+                    if (now - lastEmitAt < 95L) return;
+                    lastEmitAt = now;
+
+                    Image.Plane[] planes = image.getPlanes();
+                    if (planes == null || planes.length == 0) return;
+                    ByteBuffer buffer = planes[0].getBuffer();
+                    int pixelStride = planes[0].getPixelStride();
+                    int rowStride = planes[0].getRowStride();
+                    int rowPadding = rowStride - pixelStride * targetWidth;
+                    Bitmap fullBitmap = Bitmap.createBitmap(
+                        targetWidth + Math.max(0, rowPadding / Math.max(1, pixelStride)),
+                        targetHeight,
+                        Bitmap.Config.ARGB_8888
+                    );
+                    fullBitmap.copyPixelsFromBuffer(buffer);
+                    Bitmap cropped = Bitmap.createBitmap(fullBitmap, 0, 0, targetWidth, targetHeight);
+                    fullBitmap.recycle();
+
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 52, baos);
+                    cropped.recycle();
+                    String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    FrameListener listener = frameListener;
+                    if (listener != null) {
+                        mainHandler.post(() -> listener.onFrame(b64, targetWidth, targetHeight));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (image != null) {
+                        try { image.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            }, captureHandler);
+
+            virtualDisplay = mediaProjection.createVirtualDisplay(
+                "GChautariScreenShare",
+                targetWidth,
+                targetHeight,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(),
+                null,
+                captureHandler
+            );
+            running = true;
+        } catch (Throwable t) {
+            running = false;
+            stopSelf();
+        }
+    }
+
+    private void cleanupProjection() {
+        running = false;
+        try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Throwable ignored) {}
+        virtualDisplay = null;
+        try { if (imageReader != null) imageReader.close(); } catch (Throwable ignored) {}
+        imageReader = null;
+        try { if (mediaProjection != null) mediaProjection.stop(); } catch (Throwable ignored) {}
+        mediaProjection = null;
+        try { if (captureThread != null) captureThread.quitSafely(); } catch (Throwable ignored) {}
+        captureThread = null;
+        captureHandler = null;
+    }
+
+    @Override
+    public void onDestroy() {
+        cleanupProjection();
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Throwable ignored) {
+        }
+        FrameListener listener = frameListener;
+        if (listener != null) {
+            mainHandler.post(listener::onStopped);
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
+`;
+
+const remoteHelpOverlayServiceCode = `package ${pkgName};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.TextView;
+import androidx.core.app.NotificationCompat;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class RemoteHelpOverlayService extends Service {
+    public interface StopListener {
+        void onRemoteHelpStopped();
+    }
+
+    public static final AtomicBoolean ACTIVE = new AtomicBoolean(false);
+    public static volatile String currentPeerName = "";
+    private static volatile StopListener stopListener;
+
+    private static final String CHANNEL_ID = "remote_help_channel";
+    private static final int NOTIFICATION_ID = 4402;
+    public static final String ACTION_STOP = "${pkgName}.ACTION_STOP_REMOTE_HELP";
+
+    private WindowManager windowManager;
+    private View overlayView;
+    private WindowManager.LayoutParams overlayParams;
+
+    public static void setStopListener(StopListener listener) {
+        stopListener = listener;
+    }
+
+    public static void startSession(Context context, String peerName) {
+        ACTIVE.set(true);
+        currentPeerName = peerName != null ? peerName : "";
+        if (context == null) return;
+        try {
+            Intent intent = new Intent(context, RemoteHelpOverlayService.class);
+            intent.putExtra("peerName", currentPeerName);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void stopSession(Context context, boolean notifyWeb) {
+        ACTIVE.set(false);
+        currentPeerName = "";
+        if (notifyWeb && stopListener != null) {
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    if (stopListener != null) stopListener.onRemoteHelpStopped();
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        if (context != null) {
+            try {
+                context.stopService(new Intent(context, RemoteHelpOverlayService.class));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureChannel();
+    }
+
+    private void ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Remote Help Control", NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("Emergency Stop for active Remote Help session");
+        nm.createNotificationChannel(ch);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopSession(getApplicationContext(), true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (intent != null && intent.hasExtra("peerName")) {
+            currentPeerName = intent.getStringExtra("peerName");
+        }
+        Notification notification = buildNotification();
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Throwable t) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(NOTIFICATION_ID, notification);
+            } catch (Throwable ignored) {
+            }
+        }
+        showFloatingStopPill();
+        return START_NOT_STICKY;
+    }
+
+    private Notification buildNotification() {
+        Intent stopIntent = new Intent(this, RemoteHelpOverlayService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 201, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(this, 202, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        String who = (currentPeerName != null && !currentPeerName.isEmpty()) ? currentPeerName : "साथी";
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_chautari)
+            .setContentTitle("Remote Help सक्रिय छ")
+            .setContentText(who + " ले फोन नियन्त्रण गर्दै हुनुहुन्छ — रोक्न ट्याप गर्नुहोस्।")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openPi)
+            .addAction(0, "रोक्नुहोस् / Stop", stopPi)
+            .build();
+    }
+
+    private void showFloatingStopPill() {
+        if (overlayView != null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) return;
+            windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (windowManager == null) return;
+
+            TextView pill = new TextView(this);
+            pill.setText("🛑 Remote रोक्नुहोस्");
+            pill.setTextColor(Color.WHITE);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            int padH = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12, getResources().getDisplayMetrics()));
+            int padV = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 7, getResources().getDisplayMetrics()));
+            pill.setPadding(padH, padV, padH, padV);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#E11D48"));
+            bg.setCornerRadius(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 24, getResources().getDisplayMetrics()));
+            bg.setStroke(Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, getResources().getDisplayMetrics())), Color.parseColor("#FDA4AF"));
+            pill.setBackground(bg);
+            pill.setElevation(12f);
+
+            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+
+            overlayParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            );
+            overlayParams.gravity = Gravity.TOP | Gravity.END;
+            overlayParams.x = 24;
+            overlayParams.y = 140;
+
+            pill.setOnTouchListener(new View.OnTouchListener() {
+                private int startX, startY;
+                private float touchX, touchY;
+                private boolean moved;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    switch (event.getAction()) {
+                        case MotionEvent.ACTION_DOWN:
+                            startX = overlayParams.x;
+                            startY = overlayParams.y;
+                            touchX = event.getRawX();
+                            touchY = event.getRawY();
+                            moved = false;
+                            return true;
+                        case MotionEvent.ACTION_MOVE:
+                            int dx = (int) (touchX - event.getRawX());
+                            int dy = (int) (event.getRawY() - touchY);
+                            if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
+                            overlayParams.x = Math.max(0, startX + dx);
+                            overlayParams.y = Math.max(0, startY + dy);
+                            try { windowManager.updateViewLayout(v, overlayParams); } catch (Throwable ignored) {}
+                            return true;
+                        case MotionEvent.ACTION_UP:
+                            if (!moved) {
+                                stopSession(getApplicationContext(), true);
+                                stopSelf();
+                            }
+                            return true;
+                    }
+                    return false;
+                }
+            });
+
+            windowManager.addView(pill, overlayParams);
+            overlayView = pill;
+        } catch (Throwable ignored) {
+            overlayView = null;
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (windowManager != null && overlayView != null) {
+                windowManager.removeView(overlayView);
+            }
+        } catch (Throwable ignored) {
+        }
+        overlayView = null;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIFICATION_ID);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
+`;
+
+const remoteAccessibilityServiceCode = `package ${pkgName};
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.Context;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import java.lang.ref.WeakReference;
+import org.json.JSONObject;
+
+public class RemoteControlAccessibilityService extends AccessibilityService {
+    private static WeakReference<RemoteControlAccessibilityService> instanceRef = new WeakReference<>(null);
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instanceRef = new WeakReference<>(this);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        instanceRef.clear();
+        return super.onUnbind(intent);
+    }
+
+    public static boolean isConnected() {
+        return instanceRef.get() != null;
+    }
+
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private int[] getScreenSize(Context context) {
+        int w = 1080;
+        int h = 1920;
+        try {
+            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        return new int[]{ bounds.width(), bounds.height() };
+                    }
+                } else if (wm.getDefaultDisplay() != null) {
+                    DisplayMetrics dm = new DisplayMetrics();
+                    wm.getDefaultDisplay().getRealMetrics(dm);
+                    if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                        return new int[]{ dm.widthPixels, dm.heightPixels };
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new int[]{ w, h };
+    }
+
+    public static boolean executeGestureJson(Context context, String jsonStr) {
+        if (!RemoteHelpOverlayService.ACTIVE.get()) return false;
+        RemoteControlAccessibilityService service = instanceRef.get();
+        if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
+        try {
+            JSONObject obj = new JSONObject(jsonStr);
+            String action = obj.optString("action", "");
+            if ("back".equals(action)) {
+                MAIN.post(() -> service.performGlobalAction(GLOBAL_ACTION_BACK));
+                return true;
+            }
+            if ("home".equals(action)) {
+                MAIN.post(() -> service.performGlobalAction(GLOBAL_ACTION_HOME));
+                return true;
+            }
+            if ("recents".equals(action)) {
+                MAIN.post(() -> service.performGlobalAction(GLOBAL_ACTION_RECENTS));
+                return true;
+            }
+
+            int[] size = service.getScreenSize(context);
+            float w = Math.max(1f, (float) size[0]);
+            float h = Math.max(1f, (float) size[1]);
+
+            if ("tap".equals(action)) {
+                float nx = clamp((float) obj.optDouble("x", 0.5), 0.005f, 0.995f);
+                float ny = clamp((float) obj.optDouble("y", 0.5), 0.005f, 0.995f);
+                Path path = new Path();
+                path.moveTo(nx * w, ny * h);
+                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, 55);
+                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                MAIN.post(() -> service.dispatchGesture(gesture, null, null));
+                return true;
+            }
+
+            if ("swipe".equals(action)) {
+                float x1 = clamp((float) obj.optDouble("x1", 0.5), 0.005f, 0.995f);
+                float y1 = clamp((float) obj.optDouble("y1", 0.5), 0.005f, 0.995f);
+                float x2 = clamp((float) obj.optDouble("x2", 0.5), 0.005f, 0.995f);
+                float y2 = clamp((float) obj.optDouble("y2", 0.5), 0.005f, 0.995f);
+                long dur = Math.max(110L, Math.min(650L, obj.optLong("durationMs", 240L)));
+                Path path = new Path();
+                path.moveTo(x1 * w, y1 * h);
+                path.lineTo(x2 * w, y2 * h);
+                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, dur);
+                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                MAIN.post(() -> service.dispatchGesture(gesture, null, null));
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+}
+`;
+
 fs.writeFileSync(path.join(mainActivityDir, 'SafePushNotificationsPlugin.java'), safePushPluginCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallHelper.java'), incomingCallHelperCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallActivity.java'), incomingCallActivityCode);
@@ -1739,17 +2455,27 @@ fs.writeFileSync(path.join(mainActivityDir, 'CallActionReceiver.java'), callActi
 fs.writeFileSync(path.join(mainActivityDir, 'CallForegroundService.java'), callForegroundServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'GChautariMessagingService.java'), messagingServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'AppUpdater.java'), appUpdaterCode);
+fs.writeFileSync(path.join(mainActivityDir, 'ScreenCaptureService.java'), screenCaptureServiceCode);
+fs.writeFileSync(path.join(mainActivityDir, 'RemoteHelpOverlayService.java'), remoteHelpOverlayServiceCode);
+fs.writeFileSync(path.join(mainActivityDir, 'RemoteControlAccessibilityService.java'), remoteAccessibilityServiceCode);
 
 const patchedMainActivity = `package ${pkgName};
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.NotificationManager;
 import android.app.PictureInPictureParams;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.media.AudioManager;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -1757,6 +2483,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.Rational;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -1765,6 +2492,8 @@ import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -1778,9 +2507,18 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int NOTIFICATION_PERMISSION_CODE = 4201;
+    private static final int LOCATION_PERMISSION_CODE = 4202;
     private boolean webViewBridgeAttached = false;
     private volatile String pendingRouteJson = "";
     private volatile boolean activeVideoCall = false;
+    private volatile boolean activeScreenShare = false;
+    private volatile boolean immersiveFullscreen = false;
+    private ActivityResultLauncher<Intent> screenCaptureLauncher;
+    private LocationManager locationManager;
+    private LocationListener activeLocationListener;
+    private Location bestFixLocation;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable locationTimeoutTask;
 
     private void applyRootWindowInsets() {
         try {
@@ -1825,6 +2563,44 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         applyRootWindowInsets();
 
+        screenCaptureLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                    activeScreenShare = true;
+                    ScreenCaptureService.startCapture(getApplicationContext(), result.getResultCode(), result.getData());
+                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":true}");
+                } else {
+                    activeScreenShare = false;
+                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false,\"error\":\"Screen share permission denied\"}");
+                }
+            }
+        );
+
+        ScreenCaptureService.setFrameListener(new ScreenCaptureService.FrameListener() {
+            @Override
+            public void onFrame(String base64Jpeg, int width, int height) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("dataUrl", "data:image/jpeg;base64," + base64Jpeg);
+                    obj.put("width", width);
+                    obj.put("height", height);
+                    dispatchNativeEvent("khelghar:native-screen-frame", obj.toString());
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onStopped() {
+                activeScreenShare = false;
+                dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false}");
+            }
+        });
+
+        RemoteHelpOverlayService.setStopListener(() -> {
+            dispatchNativeEvent("khelghar:remote-help-stopped", "{\"reason\":\"local_stop\"}");
+        });
+
         IncomingCallHelper.ensureNotificationChannels(this);
         attachWebViewBridge();
 
@@ -1844,6 +2620,161 @@ public class MainActivity extends BridgeActivity {
         }
 
         dispatchRouteIntent(getIntent());
+    }
+
+    private void dispatchNativeEvent(String eventName, String jsonDetail) {
+        try {
+            if (this.bridge == null || this.bridge.getWebView() == null || isFinishing() || isDestroyed()) return;
+            final String safeEvent = JSONObject.quote(eventName);
+            final String safeJson = JSONObject.quote(jsonDetail);
+            final String js = "try{window.dispatchEvent(new CustomEvent(JSON.parse(" + safeEvent + "),{detail:JSON.parse(" + safeJson + ")}));}catch(_e){}";
+            this.bridge.getWebView().post(() -> {
+                try {
+                    if (!isFinishing() && !isDestroyed() && this.bridge != null && this.bridge.getWebView() != null) {
+                        this.bridge.getWebView().evaluateJavascript(js, null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void stopLocationUpdates() {
+        try {
+            if (locationTimeoutTask != null) mainHandler.removeCallbacks(locationTimeoutTask);
+        } catch (Throwable ignored) {}
+        locationTimeoutTask = null;
+        try {
+            if (locationManager != null && activeLocationListener != null) {
+                locationManager.removeUpdates(activeLocationListener);
+            }
+        } catch (Throwable ignored) {}
+        activeLocationListener = null;
+    }
+
+    private void emitLocationResult(boolean ok, Location loc, String errMsg) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", ok);
+            if (ok && loc != null) {
+                obj.put("lat", loc.getLatitude());
+                obj.put("lng", loc.getLongitude());
+                obj.put("accuracy", Math.round(loc.getAccuracy()));
+                obj.put("provider", loc.getProvider() != null ? loc.getProvider() : "gps");
+                obj.put("timestamp", System.currentTimeMillis());
+            } else {
+                obj.put("error", errMsg != null ? errMsg : "लोकेसन पाउन सकिएन।");
+            }
+            dispatchNativeEvent("khelghar:native-location", obj.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void beginAccurateLocationFix() {
+        stopLocationUpdates();
+        bestFixLocation = null;
+        try {
+            locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (locationManager == null) {
+                emitLocationResult(false, null, "Location सेवा उपलब्ध छैन।");
+                return;
+            }
+            boolean gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            boolean netEnabled = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+            if (!gpsEnabled && !netEnabled) {
+                emitLocationResult(false, null, "मोबाइलको GPS / Location अन गर्नुहोस्।");
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                try {
+                    Location last = locationManager.getLastKnownLocation(p);
+                    if (last != null && (now - last.getTime()) < 45000L) {
+                        if (bestFixLocation == null || last.getAccuracy() < bestFixLocation.getAccuracy()) {
+                            bestFixLocation = last;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (bestFixLocation != null && bestFixLocation.getAccuracy() <= 15f) {
+                emitLocationResult(true, bestFixLocation, "");
+                return;
+            }
+
+            activeLocationListener = new LocationListener() {
+                @Override
+                public void onLocationChanged(Location loc) {
+                    if (loc == null) return;
+                    if (bestFixLocation == null || loc.getAccuracy() <= bestFixLocation.getAccuracy() || !loc.hasAccuracy()) {
+                        bestFixLocation = loc;
+                    }
+                    if (loc.hasAccuracy() && loc.getAccuracy() <= 18f) {
+                        Location done = bestFixLocation;
+                        stopLocationUpdates();
+                        emitLocationResult(true, done, "");
+                    }
+                }
+
+                @Override
+                public void onProviderDisabled(String provider) {}
+
+                @Override
+                public void onProviderEnabled(String provider) {}
+            };
+
+            if (gpsEnabled) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, activeLocationListener, Looper.getMainLooper());
+            }
+            if (netEnabled) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 500L, 0f, activeLocationListener, Looper.getMainLooper());
+            }
+
+            locationTimeoutTask = () -> {
+                Location best = bestFixLocation;
+                stopLocationUpdates();
+                if (best != null) {
+                    emitLocationResult(true, best, "");
+                } else {
+                    emitLocationResult(false, null, "GPS सिग्नल मिलेन। खुल्ला ठाउँमा फेरि प्रयास गर्नुहोस्।");
+                }
+            };
+            mainHandler.postDelayed(locationTimeoutTask, 9000L);
+        } catch (Throwable t) {
+            stopLocationUpdates();
+            emitLocationResult(false, null, "लोकेसन पढ्न सकिएन।");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == LOCATION_PERMISSION_CODE) {
+            boolean granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                beginAccurateLocationFix();
+            } else {
+                emitLocationResult(false, null, "Location अनुमति अस्वीकृत गरियो।");
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        dispatchNativeEvent("khelghar:pip-changed", isInPictureInPictureMode ? "{\"inPiP\":true}" : "{\"inPiP\":false}");
+    }
+
+    @Override
+    public void onDestroy() {
+        stopLocationUpdates();
+        ScreenCaptureService.setFrameListener(null);
+        ScreenCaptureService.stopCapture(getApplicationContext());
+        RemoteHelpOverlayService.stopSession(getApplicationContext(), false);
+        super.onDestroy();
     }
 
     @Override
@@ -1928,6 +2859,18 @@ public class MainActivity extends BridgeActivity {
             Uri data = intent.getData();
             if (data != null && "gchautari".equals(data.getScheme())) {
                 String host = data.getHost();
+                if ("add".equals(host)) {
+                    String uname = firstNonEmpty(data.getQueryParameter("u"), data.getQueryParameter("username"), data.getLastPathSegment());
+                    if (!uname.isEmpty()) {
+                        JSONObject dl = new JSONObject();
+                        dl.put("action", "add_friend");
+                        dl.put("username", uname);
+                        dl.put("at", System.currentTimeMillis());
+                        pendingRouteJson = dl.toString();
+                        dispatchNativeEvent("khelghar:deep-link", pendingRouteJson);
+                        return;
+                    }
+                }
                 if ("chat".equals(host) || "call".equals(host)) {
                     String pathSeg = data.getLastPathSegment();
                     if (peerUid.isEmpty() && pathSeg != null) {
@@ -2094,17 +3037,169 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setActiveScreenShare(final boolean active) {
+            activeScreenShare = active;
+        }
+
+        @JavascriptInterface
+        public void setImmersiveMode(final boolean enabled) {
+            runOnUiThread(() -> {
+                immersiveFullscreen = enabled;
+                try {
+                    Window window = getWindow();
+                    if (window == null) return;
+                    View decor = window.getDecorView();
+                    WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+                    View contentView = findViewById(android.R.id.content);
+                    if (enabled) {
+                        WindowCompat.setDecorFitsSystemWindows(window, false);
+                        if (controller != null) {
+                            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                            controller.hide(WindowInsetsCompat.Type.systemBars());
+                        }
+                        if (contentView != null) {
+                            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
+                                v.setPadding(0, 0, 0, 0);
+                                return WindowInsetsCompat.CONSUMED;
+                            });
+                            ViewCompat.requestApplyInsets(contentView);
+                        }
+                    } else {
+                        if (controller != null) {
+                            controller.show(WindowInsetsCompat.Type.systemBars());
+                        }
+                        applyRootWindowInsets();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void enterVideoPiP() {
             runOnUiThread(() -> {
                 try {
                     if (Build.VERSION.SDK_INT >= 26 &&
                         getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                        Rational ratio = activeScreenShare ? new Rational(9, 16) : new Rational(9, 16);
                         PictureInPictureParams params = new PictureInPictureParams.Builder()
-                            .setAspectRatio(new Rational(9, 16))
+                            .setAspectRatio(ratio)
                             .build();
                         enterPictureInPictureMode(params);
                     }
                 } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestScreenShare() {
+            runOnUiThread(() -> {
+                try {
+                    if (screenCaptureLauncher == null) return;
+                    MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                    if (mpm == null) return;
+                    screenCaptureLauncher.launch(mpm.createScreenCaptureIntent());
+                } catch (Throwable ignored) {
+                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false,\"error\":\"Screen share उपलब्ध छैन\"}");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopScreenShare() {
+            activeScreenShare = false;
+            ScreenCaptureService.stopCapture(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public boolean isScreenSharing() {
+            return ScreenCaptureService.isRunning();
+        }
+
+        @JavascriptInterface
+        public boolean isAccessibilityEnabled() {
+            try {
+                if (RemoteControlAccessibilityService.isConnected()) return true;
+                String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                if (enabled == null || enabled.isEmpty()) return false;
+                String expected = new ComponentName(getPackageName(), RemoteControlAccessibilityService.class.getName()).flattenToString();
+                TextUtils.SimpleStringSplitter splitter = new TextUtils.SimpleStringSplitter(':');
+                splitter.setString(enabled);
+                while (splitter.hasNext()) {
+                    if (expected.equalsIgnoreCase(splitter.next())) return true;
+                }
+                return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void openAccessibilitySettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Throwable ignored) {
+                    openAppSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean canDrawOverlays() {
+            try {
+                return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(MainActivity.this);
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void openOverlaySettings() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT < 23) return;
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Throwable ignored) {
+                    openAppSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setRemoteHelpActive(final boolean active, final String peerName) {
+            runOnUiThread(() -> {
+                if (active) {
+                    RemoteHelpOverlayService.startSession(getApplicationContext(), peerName);
+                } else {
+                    RemoteHelpOverlayService.stopSession(getApplicationContext(), false);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean performRemoteGesture(final String jsonPayload) {
+            return RemoteControlAccessibilityService.executeGestureJson(getApplicationContext(), jsonPayload);
+        }
+
+        @JavascriptInterface
+        public void requestAccurateLocation() {
+            runOnUiThread(() -> {
+                boolean hasFine = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                boolean hasCoarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                if (hasFine || hasCoarse) {
+                    beginAccurateLocationFix();
+                } else {
+                    ActivityCompat.requestPermissions(
+                        MainActivity.this,
+                        new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                        LOCATION_PERMISSION_CODE
+                    );
                 }
             });
         }
@@ -2443,6 +3538,33 @@ if (fs.existsSync(resDir)) {
 
   const xmlDir = path.join(resDir, 'xml');
   fs.mkdirSync(xmlDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(xmlDir, 'remote_accessibility_config.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/remote_accessibility_desc"
+    android:notificationTimeout="100" />
+`
+  );
+
+  const stringsXmlPath = path.join(valuesDir, 'strings.xml');
+  const accessibilityDesc = 'G CHAUTARI Remote Help: तपाईंले स्पष्ट अनुमति दिएपछि मात्र साथीलाई फोन चलाउन मद्दत गर्छ।';
+  if (fs.existsSync(stringsXmlPath)) {
+    let stringsXml = fs.readFileSync(stringsXmlPath, 'utf8');
+    if (!stringsXml.includes('name="remote_accessibility_desc"')) {
+      stringsXml = stringsXml.replace(
+        '</resources>',
+        `    <string name="remote_accessibility_desc">${accessibilityDesc}</string>\n</resources>`
+      );
+      fs.writeFileSync(stringsXmlPath, stringsXml);
+    }
+  }
+
   const filePathsXml = path.join(xmlDir, 'file_paths.xml');
   if (fs.existsSync(filePathsXml)) {
     let existingFilePaths = fs.readFileSync(filePathsXml, 'utf8');

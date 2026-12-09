@@ -19,8 +19,105 @@ export interface UserProfile {
   baghChalWins: number;
   carromWins: number;
   isPublicProfile: boolean;
+  birthday?: string;
+  isAdmin?: boolean;
+  remoteHelpAllowed?: boolean;
+  selectedWallpaperId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AppFeatures {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  minApkVersionCode: number;
+  callsEnabled: boolean;
+  videoCallsEnabled: boolean;
+  screenShareEnabled: boolean;
+  remoteHelpEnabled: boolean;
+  locationShareEnabled: boolean;
+  scheduledMessagesEnabled: boolean;
+  gAiEnabled: boolean;
+  gamesEnabled: boolean;
+  registrationEnabled: boolean;
+}
+
+export interface WallpaperPreset {
+  id: string;
+  name: string;
+  imageKey?: string;
+  imageUrl: string;
+  bgCss: string;
+  accentColor: string;
+  bubbleMe: string;
+  bubblePeer: string;
+  isActive?: boolean;
+  sortOrder: number;
+  createdAt?: number;
+}
+
+export interface AppConfigResponse {
+  features: AppFeatures;
+  wallpapers: WallpaperPreset[];
+  selectedWallpaper: WallpaperPreset | null;
+  serverNow: number;
+}
+
+export interface SavedMessageItem {
+  id: string;
+  chatId: string;
+  sourceSenderName: string;
+  content: string;
+  payloadKind: string;
+  meta?: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface ScheduledMessageItem {
+  id: string;
+  recipientUid: string;
+  recipientName: string;
+  chatId: string;
+  text: string;
+  sendAt: number;
+  status: 'pending' | 'sending' | 'sent' | 'cancelled' | 'failed';
+  errorMsg?: string;
+  sentAt?: number | null;
+  createdAt: number;
+}
+
+export interface FriendEventItem {
+  id: string;
+  friendUid: string;
+  friendName: string;
+  title: string;
+  eventType: 'birthday' | 'anniversary' | 'meeting' | 'reminder';
+  eventDate: string;
+  remindAt: number;
+  repeatYearly: boolean;
+  notes: string;
+  notifiedAt?: number | null;
+  createdAt: number;
+}
+
+export interface FriendBirthdayItem {
+  uid: string;
+  username: string;
+  displayName: string;
+  birthday: string;
+}
+
+export interface LocationSharePayload {
+  locationId: string;
+  lat: number;
+  lng: number;
+  accuracy: number;
+  label?: string;
+  isLive: boolean;
+  expiresAt: number;
+  stopped: boolean;
+  updatedAt: number;
+  mapsUrl: string;
 }
 
 export interface FriendRequest {

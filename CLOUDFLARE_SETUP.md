@@ -20,13 +20,14 @@ Run migrations in order (`npx wrangler d1 execute khelghar-db --remote --file=<p
 8. `migrations/0008_g_family_child_settings.sql`
 9. `migrations/0009_group_room_chat.sql`
 10. `migrations/0010_messenger_safety_auth.sql`
+11. `migrations/0011_super_app_features.sql`
 
 ## Durable Objects
 Deploy `wrangler-room.jsonc` using `npx wrangler deploy --config wrangler-room.jsonc`.
 Production binding:
 - `GAME_ROOMS` → class `GameRoomHub` in script `khelghar-room-hub`
 
-Durable Objects remain dedicated to game rooms, presence/typing/read realtime sockets, and WebRTC signaling. Private Chat media/payloads are stored in R2 + local IndexedDB.
+Durable Objects remain dedicated to game rooms, presence/typing/read realtime sockets, WebRTC signaling, and scheduled message / reminder alarms. Private Chat media/payloads are stored in R2 + local IndexedDB.
 
 ## R2 for Private Chat & Avatars
 Create an R2 bucket named `khelghar-private-chat`. Bind:

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, CheckCheck, MessageCircle, Phone, Trash2, UserPlus, Gamepad2, Users, X, BellRing } from 'lucide-react';
+import { Bell, CheckCheck, MessageCircle, Phone, Trash2, UserPlus, Gamepad2, Users, X, BellRing, CalendarClock, Megaphone } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import type { UserProfile } from '../types/game';
@@ -50,7 +50,11 @@ const iconFor = (type: string) =>
         ? UserPlus
         : type === 'game_invite'
           ? Gamepad2
-          : Users;
+          : type === 'event_reminder' || type === 'scheduled_sent'
+            ? CalendarClock
+            : type === 'admin_broadcast'
+              ? Megaphone
+              : Users;
 
 export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotification }) => {
   const [open, setOpen] = useState(false);
@@ -165,16 +169,24 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         });
         handles.push(regHandle, errHandle, recvHandle, actionHandle);
 
-        const perm = await PushNotifications.checkPermissions();
-        if (!mounted) return;
-        if (perm.receive === 'granted') {
-          setPushState('native');
-          await PushNotifications.register();
-        } else if (perm.receive === 'denied') {
-          setPushState('denied');
-        } else {
-          setPushState('idle');
-        }
+        const checkAndRegister = async () => {
+          const perm = await PushNotifications.checkPermissions();
+          if (!mounted) return;
+          if (perm.receive === 'granted') {
+            setPushState('native');
+            await PushNotifications.register();
+          } else if (perm.receive === 'denied') {
+            setPushState('denied');
+          } else {
+            setPushState('idle');
+          }
+        };
+        await checkAndRegister();
+        const onVis = () => {
+          if (document.visibilityState === 'visible' && mounted) void checkAndRegister().catch(() => {});
+        };
+        document.addEventListener('visibilitychange', onVis);
+        handles.push({ remove: async () => document.removeEventListener('visibilitychange', onVis) });
       } catch {
         if (mounted) setPushState('native');
       }

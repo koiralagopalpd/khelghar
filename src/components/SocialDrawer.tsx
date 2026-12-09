@@ -1,20 +1,29 @@
 import { createPortal } from 'react-dom';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import {
   ArrowLeft,
+  Bookmark,
   Bot,
+  CalendarClock,
   Check,
   CheckCheck,
   Clock,
   Copy,
   CornerUpLeft,
   Download,
+  ExternalLink,
   Flag,
   Gamepad2,
+  MapPin,
   MessageSquare,
   MoreVertical,
   Music2,
+  Navigation,
   Phone,
+  Plus,
+  QrCode,
   RotateCcw,
   ShieldBan,
   Volume2,
@@ -33,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppFeatures,
   ChatMessage,
   ChatReplyPreview,
   ChatThread,
@@ -40,7 +50,9 @@ import {
   GAMES_CATALOG,
   GameRoom,
   GameType,
+  LocationSharePayload,
   UserProfile,
+  WallpaperPreset,
 } from '../types/game';
 import {
   blockUser,
@@ -59,13 +71,17 @@ import {
   reportUser,
   respondFriendRequest,
   retryPrivateChatMessage,
+  saveMessageBookmark,
   sendChatMessage,
   sendChatTypingSignal,
   sendPrivateChatFile,
   deleteChatHistory,
   sendFriendRequest,
+  shareLocationMessage,
+  stopLiveLocation,
   subscribeChatMessages,
   updateGameRoom,
+  updateLiveLocation,
   toMillis,
 } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
@@ -80,6 +96,8 @@ import { NotificationsCenter } from './NotificationsCenter';
 import type { AppNotification } from '../lib/cloudflareService';
 import { GOnboarding } from './GOnboarding';
 import { GVoiceChatBar, speakGText, stopGSpeech } from './GVoiceChatBar';
+import { QrContactModal } from './QrContactModal';
+import { ChatProductivityModal } from './ChatProductivityModal';
 import { apiUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 const KHELGHAR_CONTACT: UserProfile = {
@@ -289,6 +307,107 @@ const PrivateAttachment: React.FC<{
   );
 };
 
+function openExternalUrl(url: string) {
+  if (!url) return;
+  if (Capacitor.isNativePlatform()) {
+    void Browser.open({ url }).catch(() => window.open(url, '_blank', 'noopener,noreferrer'));
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+async function requestRealLocationFix(): Promise<{ lat: number; lng: number; accuracy: number }> {
+  const androidBridge = (window as unknown as {
+    GChautariAndroid?: { requestAccurateLocation?: () => boolean };
+  }).GChautariAndroid;
+
+  if (androidBridge && typeof androidBridge.requestAccurateLocation === 'function') {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener('khelghar:native-location', onNativeLoc);
+        clearTimeout(timer);
+      };
+      const onNativeLoc = (event: Event) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const detail = (event as CustomEvent<{
+          ok?: boolean;
+          lat?: number;
+          lng?: number;
+          accuracy?: number;
+          error?: string;
+        }>).detail;
+        if (detail?.ok && typeof detail.lat === 'number' && typeof detail.lng === 'number') {
+          resolve({
+            lat: detail.lat,
+            lng: detail.lng,
+            accuracy: typeof detail.accuracy === 'number' ? detail.accuracy : 10,
+          });
+        } else {
+          reject(new Error(detail?.error || 'मोबाइल GPS लोकेसन प्राप्त गर्न सकिएन।'));
+        }
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('GPS सिग्नल आउन ढिला भयो। खुला ठाउँमा प्रयास गर्नुहोस्।'));
+      }, 15_000);
+      window.addEventListener('khelghar:native-location', onNativeLoc);
+      try {
+        const started = androidBridge.requestAccurateLocation!();
+        if (!started) {
+          settled = true;
+          cleanup();
+          reject(new Error('Location अनुमति (Permission) आवश्यक छ।'));
+        }
+      } catch {
+        settled = true;
+        cleanup();
+        reject(new Error('Native GPS सुरु गर्न सकिएन।'));
+      }
+    });
+  }
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('यो उपकरणमा Location सुविधा उपलब्ध छैन।');
+  }
+
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy || 15),
+        });
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          reject(new Error('कृपया Browser/Phone मा Location अनुमति दिनुहोस्।'));
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          reject(new Error('GPS स्थान उपलब्ध भएन। Location ON गर्नुहोस्।'));
+        } else {
+          reject(new Error('लोकेसन पाउन समय लाग्यो। फेरि प्रयास गर्नुहोस्।'));
+        }
+      },
+      { enableHighAccuracy: true, timeout: 14_000, maximumAge: 0 }
+    );
+  });
+}
+
+function parseLocationPayload(raw: string): LocationSharePayload | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<LocationSharePayload>;
+    if (typeof parsed.lat === 'number' && typeof parsed.lng === 'number' && parsed.mapsUrl) {
+      return parsed as LocationSharePayload;
+    }
+  } catch {}
+  return null;
+}
+
 function buildInitialGameState(gameType: GameType): Record<string, unknown> {
   if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'kaudi_ludo') return createInitialKaudiLudoState(2) as unknown as Record<string, unknown>;
@@ -312,6 +431,11 @@ interface Props {
   selectedGame?: GameType | null;
   activeRoom?: GameRoom | null;
   onStartAiGame: (gameType: GameType) => void;
+  appFeatures?: AppFeatures | null;
+  selectedWallpaper?: WallpaperPreset | null;
+  pendingAddUsername?: string | null;
+  onClearPendingAddUsername?: () => void;
+  qrOpenSignal?: number;
 }
 
 export const SocialDrawer: React.FC<Props> = ({
@@ -329,6 +453,11 @@ export const SocialDrawer: React.FC<Props> = ({
   selectedGame = null,
   activeRoom = null,
   onStartAiGame,
+  appFeatures = null,
+  selectedWallpaper = null,
+  pendingAddUsername = null,
+  onClearPendingAddUsername,
+  qrOpenSignal = 0,
 }) => {
   const [tab, setTab] = useState<'friends' | 'chat'>(() => {
     try {
@@ -396,6 +525,13 @@ export const SocialDrawer: React.FC<Props> = ({
   const [reportDetails, setReportDetails] = useState('');
   const [reportingUser, setReportingUser] = useState(false);
   const [unfriendingUser, setUnfriendingUser] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [qrInitialTab, setQrInitialTab] = useState<'my_qr' | 'scan'>('my_qr');
+  const [showProductivityModal, setShowProductivityModal] = useState(false);
+  const [productivityTab, setProductivityTab] = useState<'saved' | 'scheduled' | 'events'>('saved');
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [sendingLocation, setSendingLocation] = useState(false);
+  const [activeLiveLoc, setActiveLiveLoc] = useState<{ locationId: string; chatId: string; expiresAt: number } | null>(null);
   const typingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSentStateRef = useRef(false);
   const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1404,6 +1540,130 @@ export const SocialDrawer: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => {
+    if (qrOpenSignal > 0 && currentUser) {
+      setQrInitialTab('my_qr');
+      setShowQrModal(true);
+    }
+  }, [qrOpenSignal, currentUser?.uid]);
+
+  useEffect(() => {
+    if (!pendingAddUsername || !currentUser) return;
+    const uname = pendingAddUsername.trim().replace(/^@/, '');
+    if (!uname) {
+      onClearPendingAddUsername?.();
+      return;
+    }
+    setTab('friends');
+    setSearchQuery(uname);
+    setSearching(true);
+    setSearchError('');
+    setSearchResult(null);
+    void findUserByUsername(uname)
+      .then((found) => {
+        if (found) setSearchResult(found);
+        else setSearchError(`@${uname} प्रयोगकर्ता फेला परेन।`);
+      })
+      .catch(() => setSearchError('प्रयोगकर्ता खोज्न सकिएन।'))
+      .finally(() => {
+        setSearching(false);
+        onClearPendingAddUsername?.();
+      });
+  }, [pendingAddUsername, currentUser?.uid]);
+
+  useEffect(() => {
+    setShowAttachMenu(false);
+  }, [activeFriend?.uid, tab]);
+
+  useEffect(() => {
+    if (!activeLiveLoc) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled) return;
+      if (Date.now() >= activeLiveLoc.expiresAt) {
+        setActiveLiveLoc(null);
+        return;
+      }
+      try {
+        const fix = await requestRealLocationFix();
+        if (cancelled) return;
+        const res = await updateLiveLocation(activeLiveLoc.locationId, fix);
+        if (res.stopped) setActiveLiveLoc(null);
+      } catch {
+        // Retry on next interval cleanly
+      }
+    };
+    const timer = setInterval(() => void tick(), 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeLiveLoc]);
+
+  const handleShareLocation = async (liveMinutes: number) => {
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || sendingLocation) return;
+    if (appFeatures?.locationShareEnabled === false) {
+      setInviteError('Location पठाउने सुविधा अहिले Admin द्वारा बन्द गरिएको छ।');
+      return;
+    }
+    setShowAttachMenu(false);
+    setSendingLocation(true);
+    setInviteError('');
+    try {
+      const fix = await requestRealLocationFix();
+      const chatId = [currentUser.uid, activeFriend.uid].sort().join('_');
+      const res = await shareLocationMessage({
+        chatId,
+        lat: fix.lat,
+        lng: fix.lng,
+        accuracy: fix.accuracy,
+        liveMinutes,
+      });
+      if (liveMinutes > 0) {
+        setActiveLiveLoc({
+          locationId: res.locationId,
+          chatId,
+          expiresAt: res.payload.expiresAt,
+        });
+        setStatusMsg(`Live Location (${liveMinutes} मिनेट) साझा गरियो!`);
+      } else {
+        setStatusMsg('वास्तविक स्थान (Location) पठाइयो!');
+      }
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Location पठाउन सकिएन।');
+    } finally {
+      setSendingLocation(false);
+    }
+  };
+
+  const handleStopActiveLiveLocation = async (locationId: string) => {
+    try {
+      await stopLiveLocation(locationId);
+      setActiveLiveLoc((cur) => (cur?.locationId === locationId ? null : cur));
+      setStatusMsg('Live Location साझा गर्न रोकियो।');
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'रोक्न सकिएन।');
+    }
+  };
+
+  const handleSaveBookmarkFromMessage = async (m: ChatMessage, content: string, payloadKind: string) => {
+    if (!currentUser || !activeFriend) return;
+    const chatId = activeFriend.uid === KHELGHAR_CONTACT.uid ? 'g_ai' : [currentUser.uid, activeFriend.uid].sort().join('_');
+    const sourceSenderName = m.senderUid === currentUser.uid ? currentUser.displayName : activeFriend.displayName;
+    setActiveMessageId(null);
+    try {
+      await saveMessageBookmark({
+        chatId,
+        sourceSenderName,
+        content: content.slice(0, 1000),
+        payloadKind,
+      });
+      setStatusMsg('📌 सन्देश Saved Messages मा सुरक्षित गरियो।');
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'सन्देश सेभ गर्न सकिएन।');
+    }
+  };
+
   void handleAddKhelgharToCurrentGroup;
 
   return (
@@ -1411,7 +1671,13 @@ export const SocialDrawer: React.FC<Props> = ({
       {currentUser &&
         !childMode &&
         callableContacts.map((friend) => (
-          <PrivateCall key={'global-call-' + friend.uid} currentUser={currentUser} friend={friend} backgroundOnly />
+          <PrivateCall
+            key={'global-call-' + friend.uid}
+            currentUser={currentUser}
+            friend={friend}
+            backgroundOnly
+            appFeatures={appFeatures}
+          />
         ))}
 
       {isOpen && (
@@ -1726,6 +1992,36 @@ export const SocialDrawer: React.FC<Props> = ({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                {currentUser && tab !== 'chat' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setQrInitialTab('my_qr');
+                        setShowQrModal(true);
+                      }}
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-emerald-300 hover:bg-white/15"
+                      aria-label="QR कोडबाट साथी थप्नुहोस्"
+                      title="QR कोड"
+                    >
+                      <QrCode className="h-4.5 w-4.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setProductivityTab('saved');
+                        setShowProductivityModal(true);
+                      }}
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-cyan-300 hover:bg-white/15"
+                      aria-label="Saved Messages र Reminders"
+                      title="Saved, Auto-Send & Events"
+                    >
+                      <Bookmark className="h-4.5 w-4.5" />
+                    </button>
+                  </>
+                )}
                 {currentUser && (
                   <div className={tab === 'chat' ? 'hidden' : 'contents'}>
                     <NotificationsCenter
@@ -1734,6 +2030,15 @@ export const SocialDrawer: React.FC<Props> = ({
                         if (item.type === 'friend_request') {
                           setTab('friends');
                           setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
+                          return;
+                        }
+                        if (item.type === 'event_reminder') {
+                          setProductivityTab('events');
+                          setShowProductivityModal(true);
+                          return;
+                        }
+                        if (item.type === 'admin_broadcast') {
+                          setStatusMsg(item.body || item.title);
                           return;
                         }
                         const uid = item.actorUid;
@@ -1815,6 +2120,10 @@ export const SocialDrawer: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (appFeatures?.callsEnabled === false) {
+                          setInviteError('कल सुविधा अहिले Admin द्वारा अस्थायी रूपमा बन्द गरिएको छ।');
+                          return;
+                        }
                         triggerHaptic('medium');
                         window.dispatchEvent(
                           new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'audio' } })
@@ -1829,6 +2138,10 @@ export const SocialDrawer: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (appFeatures?.callsEnabled === false || appFeatures?.videoCallsEnabled === false) {
+                          setInviteError('भिडियो कल सुविधा अहिले Admin द्वारा अस्थायी रूपमा बन्द गरिएको छ।');
+                          return;
+                        }
                         triggerHaptic('medium');
                         window.dispatchEvent(
                           new CustomEvent('khelghar:start-call', { detail: { friendUid: activeFriend.uid, mode: 'video' } })
@@ -2422,7 +2735,16 @@ export const SocialDrawer: React.FC<Props> = ({
                       {/* Conversation Feed */}
                       <div
                         ref={feedRef}
-                        className="min-h-0 w-full min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain px-0.5 py-1"
+                        className="min-h-0 w-full min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl px-1.5 py-2"
+                        style={
+                          activeFriend.uid !== KHELGHAR_CONTACT.uid && selectedWallpaper
+                            ? {
+                                background: selectedWallpaper.imageUrl
+                                  ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(selectedWallpaper.imageUrl)}) center/cover no-repeat`
+                                  : selectedWallpaper.bgCss,
+                              }
+                            : undefined
+                        }
                       >
                         {messages.length === 0 && !gSending ? (
                           chatLoading ? (
@@ -2477,7 +2799,10 @@ export const SocialDrawer: React.FC<Props> = ({
                             const showDayDivider = Boolean(dayLabel && dayLabel !== prevDayLabel);
 
                             const isMe = m.senderUid === currentUser?.uid;
-                            const isGameSignal = Boolean(m.inviteGameType);
+                            const locationPayload =
+                              m.inviteGameType === 'LOCATION' ? parseLocationPayload(m.text) : null;
+                            const isLocationCard = m.inviteGameType === 'LOCATION' && Boolean(locationPayload);
+                            const isGameSignal = Boolean(m.inviteGameType) && !isLocationCard;
                             const isGMessage = activeFriend.uid === KHELGHAR_CONTACT.uid && !isMe;
                             const suggestedGame =
                               isGMessage && m.suggestedGameType
@@ -2498,7 +2823,7 @@ export const SocialDrawer: React.FC<Props> = ({
                               'INGAME',
                             ].includes(m.inviteGameType);
                             const showJoinBtn =
-                              Boolean(m.inviteRoomId) && !isSystemLog && m.inviteGameType !== 'CHALLENGE';
+                              Boolean(m.inviteRoomId) && !isSystemLog && !isLocationCard && m.inviteGameType !== 'CHALLENGE';
                             const shortSignal = (() => {
                               const raw = String(m.text || '');
                               const relatedChallenge = m.inviteRoomId
@@ -2532,8 +2857,9 @@ export const SocialDrawer: React.FC<Props> = ({
 
                             const canActOnMessage = !isSystemLog;
                             const isMenuActive = activeMessageId === m.id;
-                            const replyPreviewText =
-                              m.payloadKind === 'voice'
+                            const replyPreviewText = isLocationCard && locationPayload
+                              ? `📍 Location (${locationPayload.lat.toFixed(4)}, ${locationPayload.lng.toFixed(4)})`
+                              : m.payloadKind === 'voice'
                                 ? '🎤 भ्वाइस सन्देश'
                                 : m.payloadKind === 'file'
                                   ? `📎 ${m.fileName || 'फाइल'}`
@@ -2561,6 +2887,15 @@ export const SocialDrawer: React.FC<Props> = ({
                                           ? 'rounded-bl-sm border border-violet-300/20 bg-gradient-to-br from-[#23203D] to-[#1A2538] text-[#F5EFE6]'
                                           : 'rounded-bl-sm border border-white/[0.06] bg-[#1B2532] text-[#EDF2F7]'
                                     }`}
+                                    style={
+                                      !isGMessage && selectedWallpaper
+                                        ? {
+                                            backgroundColor: isMe
+                                              ? selectedWallpaper.bubbleMe
+                                              : selectedWallpaper.bubblePeer,
+                                          }
+                                        : undefined
+                                    }
                                   >
                                     {m.replyTo && (
                                       <div className="rounded-lg border-l-2 border-emerald-300 bg-black/25 px-2.5 py-1.5 text-[11px]">
@@ -2569,7 +2904,58 @@ export const SocialDrawer: React.FC<Props> = ({
                                       </div>
                                     )}
 
-                                    {isGameSignal ? (
+                                    {isLocationCard && locationPayload ? (
+                                      <div className="space-y-2 py-0.5">
+                                        <div className="flex items-center gap-2">
+                                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/25 text-emerald-200">
+                                            <MapPin className="h-4 w-4" />
+                                          </span>
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                                              <span>
+                                                {locationPayload.isLive
+                                                  ? locationPayload.stopped
+                                                    ? 'Live Location (रोकियो)'
+                                                    : 'Live Location'
+                                                  : 'वास्तविक स्थान (Location)'}
+                                              </span>
+                                              {locationPayload.isLive && !locationPayload.stopped && (
+                                                <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-300" />
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] text-white/75 tabular-nums">
+                                              GPS ±{Math.round(locationPayload.accuracy || 10)}m · {locationPayload.lat.toFixed(5)},{' '}
+                                              {locationPayload.lng.toFixed(5)}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openExternalUrl(locationPayload.mapsUrl);
+                                            }}
+                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                                          >
+                                            <ExternalLink className="h-3.5 w-3.5" />
+                                            <span>Google Maps मा खोल्नुहोस्</span>
+                                          </button>
+                                          {isMe && locationPayload.isLive && !locationPayload.stopped && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleStopActiveLiveLocation(locationPayload.locationId);
+                                              }}
+                                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-rose-600/80 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                                            >
+                                              <span>रोक्नुहोस्</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ) : isGameSignal ? (
                                       <div className="flex items-center gap-2">
                                         <span className="text-base">🎮</span>
                                         <span className="font-semibold">{shortSignal.game}</span>
@@ -2671,7 +3057,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                   </div>
 
                                   {isMenuActive && (
-                                    <div className="mt-1 flex items-center gap-1 rounded-xl border border-white/10 bg-[#141E2B] px-1.5 py-1 text-[11px] shadow-lg">
+                                    <div className="mt-1 flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#141E2B] px-1.5 py-1 text-[11px] shadow-lg">
                                       {activeFriend.uid !== KHELGHAR_CONTACT.uid && (
                                         <button
                                           type="button"
@@ -2693,7 +3079,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            navigator.clipboard?.writeText(m.text).catch(() => {});
+                                            navigator.clipboard?.writeText(isLocationCard && locationPayload ? locationPayload.mapsUrl : m.text).catch(() => {});
                                             setActiveMessageId(null);
                                             setStatusMsg('सन्देश कपी भयो।');
                                           }}
@@ -2703,6 +3089,20 @@ export const SocialDrawer: React.FC<Props> = ({
                                           <span>कपी</span>
                                         </button>
                                       )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleSaveBookmarkFromMessage(
+                                            m,
+                                            isLocationCard && locationPayload ? locationPayload.mapsUrl : replyPreviewText,
+                                            isLocationCard ? 'location' : m.payloadKind || 'text'
+                                          )
+                                        }
+                                        className="flex items-center gap-1 rounded-lg px-2 py-1 text-cyan-200 hover:bg-white/10"
+                                      >
+                                        <Bookmark className="h-3 w-3" />
+                                        <span>सेभ</span>
+                                      </button>
                                       {isMe && activeFriend.uid !== KHELGHAR_CONTACT.uid && m.deliveryStatus !== 'failed' && (
                                         <button
                                           type="button"
@@ -2775,6 +3175,73 @@ export const SocialDrawer: React.FC<Props> = ({
                         </div>
                       )}
 
+                      {activeLiveLoc &&
+                        currentUser &&
+                        activeFriend.uid !== KHELGHAR_CONTACT.uid &&
+                        [currentUser.uid, activeFriend.uid].sort().join('_') === activeLiveLoc.chatId && (
+                          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-100">
+                            <span className="flex items-center gap-1.5">
+                              <span className="h-2 w-2 animate-ping rounded-full bg-emerald-400" />
+                              <span>Live Location साझा भइरहेको छ…</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleStopActiveLiveLocation(activeLiveLoc.locationId)}
+                              className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                            >
+                              रोक्नुहोस्
+                            </button>
+                          </div>
+                        )}
+
+                      {showAttachMenu && activeFriend.uid !== KHELGHAR_CONTACT.uid && (
+                        <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-[#141E2B] p-2 text-xs shadow-xl">
+                          <button
+                            type="button"
+                            disabled={sendingFile}
+                            onClick={() => {
+                              setShowAttachMenu(false);
+                              fileInputRef.current?.click();
+                            }}
+                            className="flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-left font-medium text-slate-100 hover:bg-white/10"
+                          >
+                            <Paperclip className="h-4 w-4 text-emerald-300" />
+                            <span>फोटो / फाइल</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sendingLocation || appFeatures?.locationShareEnabled === false}
+                            onClick={() => void handleShareLocation(0)}
+                            className="flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-left font-medium text-slate-100 hover:bg-white/10 disabled:opacity-40"
+                          >
+                            <MapPin className="h-4 w-4 text-cyan-300" />
+                            <span>{sendingLocation ? 'खोज्दै…' : 'वास्तविक Location'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sendingLocation || appFeatures?.locationShareEnabled === false}
+                            onClick={() => void handleShareLocation(15)}
+                            className="flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-left font-medium text-slate-100 hover:bg-white/10 disabled:opacity-40"
+                          >
+                            <Navigation className="h-4 w-4 text-emerald-300" />
+                            <span>Live Location (१५m)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={appFeatures?.scheduledMessagesEnabled === false}
+                            onClick={() => {
+                              setShowAttachMenu(false);
+                              setProductivityTab('scheduled');
+                              setShowProductivityModal(true);
+                            }}
+                            className="flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-left font-medium text-slate-100 hover:bg-white/10 disabled:opacity-40"
+                          >
+                            <CalendarClock className="h-4 w-4 text-amber-300" />
+                            <span>समयमा Auto-Send</span>
+                          </button>
+                        </div>
+                      )}
+
                       {/* WhatsApp / Messenger Composer */}
                       <form
                         onSubmit={handleSendChat}
@@ -2842,13 +3309,15 @@ export const SocialDrawer: React.FC<Props> = ({
                             {activeFriend.uid !== KHELGHAR_CONTACT.uid && (
                               <button
                                 type="button"
-                                disabled={sendingFile}
-                                onClick={() => fileInputRef.current?.click()}
-                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#1A2431] text-slate-200 hover:bg-white/15 disabled:opacity-50"
-                                aria-label="फोटो वा फाइल पठाउनुहोस्"
-                                title="फोटो वा फाइल पठाउनुहोस्"
+                                disabled={sendingFile || sendingLocation}
+                                onClick={() => setShowAttachMenu((v) => !v)}
+                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:opacity-50 ${
+                                  showAttachMenu ? 'bg-emerald-600 text-white' : 'bg-[#1A2431] text-slate-200 hover:bg-white/15'
+                                }`}
+                                aria-label="फाइल, Location वा Auto-Send मेनु"
+                                title="फाइल, Location, Auto-Send"
                               >
-                                <Paperclip className="h-5 w-5" />
+                                <Plus className={`h-5 w-5 transition-transform ${showAttachMenu ? 'rotate-45' : ''}`} />
                               </button>
                             )}
                             {activeFriend.uid === KHELGHAR_CONTACT.uid && (
@@ -2934,6 +3403,34 @@ export const SocialDrawer: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {currentUser && (
+        <QrContactModal
+          open={showQrModal}
+          onClose={() => setShowQrModal(false)}
+          currentUser={currentUser}
+          initialTab={qrInitialTab}
+          onFriendAdded={(fr) => {
+            setStatusMsg(`@${fr.username} लाई फ्रेन्ड रिक्वेस्ट पठाइयो!`);
+          }}
+        />
+      )}
+
+      {currentUser && (
+        <ChatProductivityModal
+          open={showProductivityModal}
+          onClose={() => setShowProductivityModal(false)}
+          friends={friends}
+          initialTab={productivityTab}
+          defaultFriendUid={activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid ? activeFriend.uid : ''}
+          defaultDraftText={chatText}
+          onOpenChatWithFriend={(fr) => {
+            setActiveFriend(fr);
+            setTab('chat');
+            setShowProductivityModal(false);
+          }}
+        />
       )}
     </>
   );

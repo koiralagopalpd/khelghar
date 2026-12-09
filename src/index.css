@@ -5,6 +5,10 @@
     --font-display: 'Fraunces', 'Noto Sans Devanagari', Georgia, serif;
     --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --chautari-accent: #10B981;
+    --chautari-bubble-me: #0B5D4E;
+    --chautari-bubble-peer: #1B2532;
+    --chautari-wp-bg: radial-gradient(circle at top right, rgba(16,185,129,0.16), transparent 55%), linear-gradient(180deg, #0E141B 0%, #091118 100%);
   }
 
   body {

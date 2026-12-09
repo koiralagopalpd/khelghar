@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatReplyPreview, ChatThread, FriendRequest, GameRoom, GameType, RoomControlMeta, RoomPlayer, UserProfile } from '../types/game';
+import type { AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, UserProfile, WallpaperPreset } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
@@ -155,6 +155,17 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
       messages=messages.filter(m=>m.id!==targetId);
       void deletePrivateChatItemById(targetId).catch(()=>{});
       if(live)cb([...messages]);
+     }else if(packet.type==='chat:location'&&packet.locationId&&packet.payload){
+      const serialized=JSON.stringify(packet.payload);
+      let updated=false;
+      messages=messages.map(m=>{
+       if(m.inviteGameType==='LOCATION'&&m.inviteRoomId===packet.locationId){
+        updated=true;
+        return {...m,text:serialized};
+       }
+       return m;
+      });
+      if(updated&&live)cb([...messages]);
      }
     }catch{}
    };
@@ -349,4 +360,114 @@ export async function clearGAIMemory():Promise<void>{
 export async function clearGChatHistory(mode:'child'|'adult'='child'):Promise<void>{
  await api('/g/chat?mode='+encodeURIComponent(mode),'DELETE');
 }
+
+export async function fetchAppConfig():Promise<AppConfigResponse>{
+ return api<AppConfigResponse>('/app/config');
+}
+export async function updateSelectedWallpaper(wallpaperId:string):Promise<void>{
+ await api('/profile/wallpaper','PUT',{wallpaperId});
+}
+export async function updateMyBirthday(birthday:string):Promise<void>{
+ await api('/profile/birthday','PUT',{birthday});
+}
+
+export async function getSavedMessages():Promise<SavedMessageItem[]>{
+ const r=await api<{items:SavedMessageItem[]}>('/saved-messages');
+ return r.items||[];
+}
+export async function saveMessageBookmark(input:{chatId?:string;sourceSenderName?:string;content:string;payloadKind?:string;meta?:Record<string,unknown>}):Promise<string>{
+ const r=await api<{id:string}>('/saved-messages','POST',input);
+ return r.id;
+}
+export async function deleteSavedMessage(id:string):Promise<void>{
+ await api('/saved-messages/'+encodeURIComponent(id),'DELETE');
+}
+
+export async function getScheduledMessages():Promise<ScheduledMessageItem[]>{
+ const r=await api<{items:ScheduledMessageItem[]}>('/scheduled-messages');
+ return r.items||[];
+}
+export async function createScheduledMessage(input:{recipientUid:string;text:string;sendAt:number}):Promise<{id:string;chatId:string;sendAt:number}>{
+ return api('/scheduled-messages','POST',input);
+}
+export async function cancelScheduledMessage(id:string):Promise<void>{
+ await api('/scheduled-messages/'+encodeURIComponent(id),'DELETE');
+}
+
+export async function getFriendEvents():Promise<{items:FriendEventItem[];friendBirthdays:FriendBirthdayItem[]}>{
+ return api<{items:FriendEventItem[];friendBirthdays:FriendBirthdayItem[]}>('/friend-events');
+}
+export async function createFriendEvent(input:{friendUid?:string;title:string;eventType:'birthday'|'anniversary'|'meeting'|'reminder';eventDate:string;remindAt:number;repeatYearly?:boolean;notes?:string}):Promise<{id:string}>{
+ return api('/friend-events','POST',input);
+}
+export async function deleteFriendEvent(id:string):Promise<void>{
+ await api('/friend-events/'+encodeURIComponent(id),'DELETE');
+}
+
+export async function shareLocationMessage(input:{chatId:string;lat:number;lng:number;accuracy:number;label?:string;liveMinutes?:number}):Promise<{id:string;locationId:string;payload:LocationSharePayload;createdAt:number}>{
+ return api('/locations/share','POST',input);
+}
+export async function updateLiveLocation(locationId:string,input:{lat:number;lng:number;accuracy:number}):Promise<{ok:boolean;stopped?:boolean;payload?:LocationSharePayload}>{
+ return api('/locations/'+encodeURIComponent(locationId)+'/update','POST',input);
+}
+export async function stopLiveLocation(locationId:string):Promise<{ok:boolean;payload:LocationSharePayload}>{
+ return api('/locations/'+encodeURIComponent(locationId)+'/stop','POST',{});
+}
+
+export interface AdminOverviewStats{
+ totalUsers:number;bannedUsers:number;totalMessages:number;activeRooms:number;openReports:number;pendingScheduled:number;activeWallpapers:number;
+}
+export interface AdminUserItem{
+ uid:string;email:string;username:string|null;displayName:string;avatarColor:string;avatarUrl?:string;role:string;isBanned:boolean;remoteHelpAllowed:boolean;selectedWallpaperId:string;birthday:string;createdAt:number;lastSeenAt:number;isAdmin:boolean;
+}
+export interface AdminReportItem{
+ id:string;reporterUid:string;reporterName:string;targetUid:string;targetName:string;targetBanned:boolean;reason:string;details:string;createdAt:number;
+}
+
+export async function adminGetOverview():Promise<{stats:AdminOverviewStats;features:AppFeatures}>{
+ return api('/admin/overview');
+}
+export async function adminUpdateSettings(patch:Partial<AppFeatures>):Promise<{features:AppFeatures}>{
+ return api('/admin/settings','PUT',patch);
+}
+export async function adminListUsers(query=''):Promise<AdminUserItem[]>{
+ const r=await api<{items:AdminUserItem[]}>('/admin/users'+(query.trim()?'?q='+encodeURIComponent(query.trim()):''));
+ return r.items||[];
+}
+export async function adminUpdateUser(uid:string,patch:{isBanned?:boolean;remoteHelpAllowed?:boolean}):Promise<{uid:string;isBanned:boolean;remoteHelpAllowed:boolean}>{
+ return api('/admin/users/'+encodeURIComponent(uid),'PATCH',patch);
+}
+export async function adminListWallpapers():Promise<WallpaperPreset[]>{
+ const r=await api<{items:WallpaperPreset[]}>('/admin/wallpapers');
+ return r.items||[];
+}
+export async function adminUploadWallpaperImage(file:File):Promise<{imageKey:string;imageUrl:string}>{
+ if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('PNG, JPG वा WebP फोटो मात्र अपलोड गर्नुहोस्।');
+ if(file.size>4*1024*1024)throw new Error('फोटो अधिकतम ४ MB हुनुपर्छ।');
+ const accessToken=getCloudflareAccessToken();
+ const res=await fetch(apiUrl('/api/admin/wallpapers/image'),{method:'POST',credentials:'include',headers:{'content-type':file.type,...(accessToken?{Authorization:'Bearer '+accessToken}:{})},body:file});
+ const data=await res.json().catch(()=>({}));
+ if(!res.ok)throw new Error(data.error||'फोटो अपलोड गर्न सकिएन।');
+ return {imageKey:String(data.imageKey||''),imageUrl:String(data.imageUrl||'')};
+}
+export async function adminCreateWallpaper(input:{name:string;imageKey?:string;imageUrl?:string;bgCss:string;accentColor:string;bubbleMe:string;bubblePeer:string;sortOrder?:number}):Promise<{id:string}>{
+ return api('/admin/wallpapers','POST',input);
+}
+export async function adminToggleWallpaper(id:string,isActive:boolean):Promise<void>{
+ await api('/admin/wallpapers/'+encodeURIComponent(id),'PATCH',{isActive});
+}
+export async function adminDeleteWallpaper(id:string):Promise<void>{
+ await api('/admin/wallpapers/'+encodeURIComponent(id),'DELETE');
+}
+export async function adminListReports():Promise<AdminReportItem[]>{
+ const r=await api<{items:AdminReportItem[]}>('/admin/reports');
+ return r.items||[];
+}
+export async function adminDeleteReport(id:string):Promise<void>{
+ await api('/admin/reports/'+encodeURIComponent(id),'DELETE');
+}
+export async function adminBroadcastNotification(title:string,body:string):Promise<{delivered:number}>{
+ return api('/admin/broadcast','POST',{title,body});
+}
+
 

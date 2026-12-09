@@ -13,14 +13,18 @@ import {
   startGoogleSignIn,
 } from '../lib/cloudflareAuth';
 import {
+  Cake,
   Camera,
   Check,
   Copy,
   Download,
   Edit3,
+  Image as ImageIcon,
   KeyRound,
   LogOut,
   Mail,
+  QrCode,
+  Shield,
   ShieldBan,
   ShieldCheck,
   Trash2,
@@ -38,7 +42,7 @@ import {
   updateUserDisplayName,
   uploadProfileAvatar,
 } from '../lib/cloudflareService';
-import { UserProfile } from '../types/game';
+import { UserProfile, WallpaperPreset } from '../types/game';
 import FamilyProfilePanel from './FamilyProfilePanel';
 
 interface Props {
@@ -48,6 +52,14 @@ interface Props {
   profile: UserProfile | null;
   onProfileCreated: (profile: UserProfile) => void;
   onAuthRefreshed?: () => void;
+  wallpapers?: WallpaperPreset[];
+  selectedWallpaperId?: string;
+  onSelectWallpaper?: (wallpaperId: string) => Promise<void>;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
+  onOpenQr?: () => void;
+  birthday?: string;
+  onSaveBirthday?: (birthday: string) => Promise<void>;
 }
 
 export const AuthProfileModal: React.FC<Props> = ({
@@ -57,6 +69,14 @@ export const AuthProfileModal: React.FC<Props> = ({
   profile,
   onProfileCreated,
   onAuthRefreshed,
+  wallpapers = [],
+  selectedWallpaperId = 'default-emerald',
+  onSelectWallpaper,
+  isAdmin = false,
+  onOpenAdmin,
+  onOpenQr,
+  birthday = '',
+  onSaveBirthday,
 }) => {
   const [authTab, setAuthTab] = useState<'google' | 'email'>('google');
   const [emailMode, setEmailMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
@@ -89,6 +109,13 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [copiedHost, setCopiedHost] = useState(false);
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [gMode, setGMode] = useState<'child' | 'adult'>('child');
+  const [birthdayInput, setBirthdayInput] = useState(birthday || '');
+  const [savingBirthday, setSavingBirthday] = useState(false);
+  const [savingWallpaperId, setSavingWallpaperId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBirthdayInput(birthday || profile?.birthday || '');
+  }, [birthday, profile?.birthday, isOpen]);
 
   useEffect(() => {
     if (profile) {
@@ -860,6 +887,137 @@ export const AuthProfileModal: React.FC<Props> = ({
                   </button>
                 </div>
               </form>
+            )}
+
+            {(onOpenQr || (isAdmin && onOpenAdmin)) && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {onOpenQr && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenQr();
+                    }}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-600/20 px-3 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-600/30"
+                  >
+                    <QrCode className="h-4 w-4 text-emerald-300" />
+                    <span>मेरो QR कोड / Scan</span>
+                  </button>
+                )}
+                {isAdmin && onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAdmin();
+                    }}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-600/30 to-orange-600/25 px-3 py-2.5 text-xs font-bold text-amber-100 hover:brightness-110"
+                  >
+                    <Shield className="h-4 w-4 text-amber-300" />
+                    <span>Admin Control Panel</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {wallpapers.length > 0 && onSelectWallpaper && (
+              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 font-medium text-emerald-200">
+                    <ImageIcon className="h-4 w-4" />
+                    <span>च्याट Wallpaper र रङ छान्नुहोस्</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">Live Sync</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {wallpapers.map((wp) => {
+                    const isSelected = (selectedWallpaperId || 'default-emerald') === wp.id;
+                    return (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        disabled={savingWallpaperId !== null}
+                        onClick={async () => {
+                          setSavingWallpaperId(wp.id);
+                          setError('');
+                          try {
+                            await onSelectWallpaper(wp.id);
+                            setInfoMsg(`Wallpaper "${wp.name}" लागू गरियो।`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Wallpaper लागू गर्न सकिएन।');
+                          } finally {
+                            setSavingWallpaperId(null);
+                          }
+                        }}
+                        className={`relative flex h-16 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-2 text-left transition ${
+                          isSelected
+                            ? 'border-emerald-400 ring-2 ring-emerald-400/35'
+                            : 'border-white/10 hover:border-white/25'
+                        }`}
+                        style={{
+                          background: wp.imageUrl
+                            ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${apiUrl(wp.imageUrl)}) center/cover no-repeat`
+                            : wp.bgCss,
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className="h-3 w-3 rounded-full border border-white/40"
+                            style={{ backgroundColor: wp.accentColor }}
+                          />
+                          {isSelected && (
+                            <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-white">
+                              <Check className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                        </div>
+                        <span className="truncate text-[11px] font-semibold text-white drop-shadow">
+                          {savingWallpaperId === wp.id ? 'लागू हुँदै…' : wp.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {onSaveBirthday && (
+              <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+                <div className="flex items-center gap-2 font-medium text-pink-200">
+                  <Cake className="h-4 w-4 text-pink-300" />
+                  <span>मेरो जन्मदिन (Birthday Alert)</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  साथीहरूलाई तपाईंको जन्मदिन सम्झाउन जन्मदिन सेट गर्नुहोस् (ऐच्छिक)।
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={birthdayInput}
+                    onChange={(e) => setBirthdayInput(e.target.value)}
+                    className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/35 px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingBirthday}
+                    onClick={async () => {
+                      setSavingBirthday(true);
+                      setError('');
+                      try {
+                        await onSaveBirthday(birthdayInput);
+                        setInfoMsg(birthdayInput ? 'जन्मदिन सुरक्षित गरियो।' : 'जन्मदिन हटाइयो।');
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'जन्मदिन सेभ गर्न सकिएन।');
+                      } finally {
+                        setSavingBirthday(false);
+                      }
+                    }}
+                    className="shrink-0 cursor-pointer rounded-lg bg-pink-600/80 px-3 py-2 text-xs font-semibold text-white hover:bg-pink-500 disabled:opacity-50"
+                  >
+                    {savingBirthday ? '…' : 'सेभ'}
+                  </button>
+                </div>
+              </div>
             )}
 
             <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">

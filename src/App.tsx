@@ -1,24 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { CloudflareUser, onCloudflareAuthStateChanged } from './lib/cloudflareAuth';
+import { CloudflareUser, onCloudflareAuthStateChanged, signOutCloudflare } from './lib/cloudflareAuth';
 import {
   Bot,
   Check,
   Clock,
   Gamepad2,
+  LogOut,
   MessageSquare,
   PauseCircle,
   Play,
+  Shield,
   Trash2,
   User,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   deleteGameRoom,
   deleteWaitingRoom,
+  fetchAppConfig,
   fetchRecentThreadMessages,
   getPairId,
   getRoomById,
@@ -40,8 +44,10 @@ import {
   subscribeUserProfile,
   toMillis,
   touchUserPresence,
+  updateMyBirthday,
   updateRoomControl,
   updateGameRoom,
+  updateSelectedWallpaper,
 } from './lib/cloudflareService';
 import {
   clearActiveSession,
@@ -50,6 +56,7 @@ import {
 } from './lib/sessionStorage';
 import { soundFX } from './lib/sound';
 import {
+  AppConfigResponse,
   ChatThread,
   FriendRequest,
   GAMES_CATALOG,
@@ -63,6 +70,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProfileModal } from './components/AuthProfileModal';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { SocialDrawer } from './components/SocialDrawer';
 import { GameLobbyModal, buildRoomInitialState } from './components/GameLobbyModal';
 import { PasaLudoGame } from './components/games/PasaLudoGame';
@@ -139,6 +147,16 @@ function GameShell() {
   const [showLobbyModal, setShowLobbyModal] = useState(false);
   const [selectedGameForSocial, setSelectedGameForSocial] = useState<GameType | null>(null);
   const [muted, setMuted] = useState(() => soundFX.isMuted());
+  const [appConfig, setAppConfig] = useState<AppConfigResponse | null>(null);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [qrOpenSignal, setQrOpenSignal] = useState(0);
+  const [pendingAddUsername, setPendingAddUsername] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('addFriend')?.trim().replace(/^@/, '') || null;
+    } catch {
+      return null;
+    }
+  });
 
   const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(() => {
     try {
@@ -183,6 +201,34 @@ function GameShell() {
     setToastBanner({ text, tone });
   }, []);
 
+  const isMasterAdmin = Boolean(
+    authUser?.isAdmin && authUser.email?.trim().toLowerCase() === 'koiralagopalpd@gmail.com'
+  );
+
+  const loadAppConfig = useCallback(async () => {
+    try {
+      const cfg = await fetchAppConfig();
+      setAppConfig(cfg);
+      const wp = cfg.selectedWallpaper;
+      const rootStyle = document.documentElement.style;
+      rootStyle.setProperty('--chautari-accent', wp?.accentColor || '#10B981');
+      rootStyle.setProperty('--chautari-bubble-me', wp?.bubbleMe || '#0B5D4E');
+      rootStyle.setProperty('--chautari-bubble-peer', wp?.bubblePeer || '#1B2532');
+      rootStyle.setProperty('--chautari-wp-bg', wp?.bgCss || '#0E141B');
+    } catch {
+      // Keep previous config gracefully on offline glitch
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAppConfig();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void loadAppConfig();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [loadAppConfig, authUser?.uid, authRefreshTick]);
+
   useEffect(() => {
     const url = new URL(window.location.href);
     if (url.searchParams.get('auth') === 'continue') {
@@ -192,10 +238,31 @@ function GameShell() {
       url.searchParams.delete('auth');
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     }
+    if (url.searchParams.has('addFriend')) {
+      const uname = url.searchParams.get('addFriend')?.trim().replace(/^@/, '') || '';
+      if (uname) {
+        setPendingAddUsername(uname);
+        setShowSocialDrawer(true);
+      }
+      url.searchParams.delete('addFriend');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    }
     if (url.searchParams.has("incomingCall") || url.searchParams.has("openChat")) setShowSocialDrawer(true);
     const onOpenChat = () => setShowSocialDrawer(true);
+    const onDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<{ addFriend?: string }>).detail;
+      const uname = detail?.addFriend?.trim().replace(/^@/, '');
+      if (uname) {
+        setPendingAddUsername(uname);
+        setShowSocialDrawer(true);
+      }
+    };
     window.addEventListener("khelghar:open-chat", onOpenChat);
-    return () => window.removeEventListener("khelghar:open-chat", onOpenChat);
+    window.addEventListener("khelghar:deep-link", onDeepLink);
+    return () => {
+      window.removeEventListener("khelghar:open-chat", onOpenChat);
+      window.removeEventListener("khelghar:deep-link", onDeepLink);
+    };
   }, []);
 
   useEffect(() => {
@@ -1205,6 +1272,10 @@ function GameShell() {
   };
 
   const handleStartAiGame = (gameType: GameType) => {
+    if (appConfig?.features?.gamesEnabled === false && !isMasterAdmin) {
+      showToast('खेल सुविधा अहिले Admin द्वारा अस्थायी रूपमा बन्द गरिएको छ।', 'warn');
+      return;
+    }
     if (hasUnresolvedRoom) {
       showToast('पहिले चालु वा रोकिएको खेल पूरा वा खारेज (Dismiss) गर्नुहोस्!', 'warn');
       return;
@@ -1820,6 +1891,60 @@ function GameShell() {
     return Math.max(0, Math.ceil((deadline - nowTick) / 1000));
   }, [incomingReopenRoom, nowTick]);
 
+  if (authUser?.isBanned && !isMasterAdmin) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center bg-[#0E141B] p-6 text-center text-slate-100">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-rose-500/35 bg-[#141E2B] p-6 shadow-2xl">
+          <Shield className="mx-auto h-10 w-10 text-rose-400" />
+          <h2 className="text-lg font-bold text-white">तपाईंको खाता निलम्बन (Banned) गरिएको छ</h2>
+          <p className="text-xs leading-relaxed text-slate-300">
+            नियम उल्लङ्घन वा सुरक्षा कारणले Admin द्वारा तपाईंको पहुँच रोकिएको छ। थप जानकारीका लागि प्रशासकसँग सम्पर्क गर्नुहोस्।
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOutCloudflare()}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>लगआउट गर्नुहोस्</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (appConfig?.features?.maintenanceMode && !isMasterAdmin) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center bg-[#0E141B] p-6 text-center text-slate-100">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-amber-400/35 bg-[#141E2B] p-6 shadow-2xl">
+          <Wrench className="mx-auto h-10 w-10 text-amber-300" />
+          <h2 className="text-lg font-bold text-white">एप मर्मत कार्य (Maintenance)</h2>
+          <p className="text-xs leading-relaxed text-slate-300">
+            {appConfig.features.maintenanceMessage || 'एप मर्मत कार्य भइरहेको छ। कृपया केही समयपछि पुन: प्रयास गर्नुहोस्।'}
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => void loadAppConfig()}
+              className="w-full cursor-pointer rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500"
+            >
+              पुनः जाँच गर्नुहोस्
+            </button>
+            {authUser && (
+              <button
+                type="button"
+                onClick={() => void signOutCloudflare()}
+                className="w-full cursor-pointer rounded-xl bg-white/10 py-2 text-xs text-slate-300 hover:bg-white/15"
+              >
+                लगआउट गर्नुहोस्
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="gchautari-app-shell h-full w-full overflow-hidden bg-[#0E141B] text-slate-100 flex flex-col"
@@ -2237,6 +2362,37 @@ function GameShell() {
         profile={profile}
         onProfileCreated={(created) => setProfile(created)}
         onAuthRefreshed={() => setAuthRefreshTick((t) => t + 1)}
+        wallpapers={appConfig?.wallpapers || []}
+        selectedWallpaperId={
+          appConfig?.selectedWallpaper?.id ||
+          profile?.selectedWallpaperId ||
+          authUser?.selectedWallpaperId ||
+          'default-emerald'
+        }
+        onSelectWallpaper={async (wallpaperId) => {
+          await updateSelectedWallpaper(wallpaperId);
+          if (profile) setProfile({ ...profile, selectedWallpaperId: wallpaperId });
+          await loadAppConfig();
+        }}
+        isAdmin={isMasterAdmin}
+        onOpenAdmin={() => setAdminModalOpen(true)}
+        onOpenQr={() => {
+          setShowSocialDrawer(true);
+          setQrOpenSignal((s) => s + 1);
+        }}
+        birthday={profile?.birthday || authUser?.birthday || ''}
+        onSaveBirthday={async (bday) => {
+          await updateMyBirthday(bday);
+          if (profile) setProfile({ ...profile, birthday: bday });
+          setAuthRefreshTick((t) => t + 1);
+        }}
+      />
+
+      <AdminDashboardModal
+        open={adminModalOpen && isMasterAdmin}
+        onClose={() => setAdminModalOpen(false)}
+        currentUserEmail={authUser?.email || null}
+        onConfigUpdated={() => void loadAppConfig()}
       />
 
       <AppUpdateChecker />
@@ -2272,6 +2428,11 @@ function GameShell() {
             keepRoomOnTimeout: keepRoom,
           });
         }}
+        appFeatures={appConfig?.features || null}
+        selectedWallpaper={appConfig?.selectedWallpaper || null}
+        pendingAddUsername={pendingAddUsername}
+        onClearPendingAddUsername={() => setPendingAddUsername(null)}
+        qrOpenSignal={qrOpenSignal}
       />
 
       {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (

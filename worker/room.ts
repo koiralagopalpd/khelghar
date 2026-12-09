@@ -15,9 +15,27 @@ export class GameRoomHub {
   constructor(state: DurableObjectState) { this.state = state; }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/scheduler/arm" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as any;
+      const runAtMs = Number(body.runAtMs || 0);
+      const dispatchUrl = typeof body.dispatchUrl === "string" ? body.dispatchUrl : "";
+      const token = typeof body.token === "string" ? body.token : "";
+      if (dispatchUrl && token) {
+        await this.state.storage.put("schedulerConfig", { dispatchUrl, token });
+      }
+      if (Number.isFinite(runAtMs) && runAtMs > 0) {
+        const currentAlarm = await this.state.storage.getAlarm();
+        const targetAlarm = Math.max(Date.now() + 1000, runAtMs);
+        if (!currentAlarm || targetAlarm < currentAlarm) {
+          await this.state.storage.setAlarm(targetAlarm);
+        }
+      }
+      return Response.json({ ok: true });
+    }
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!["offer","answer","ice","restart","end","reject"].includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
+      const allowedSignals=["offer","answer","ice","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!allowedSignals.includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
       let recipientOnline=true;
       if(event.signalType==="offer"){
@@ -46,7 +64,8 @@ export class GameRoomHub {
       }
       // Always retain offers (and fallback signals when no active sockets) so a reconnecting
       // mobile WebView drains any missed call signal (client deduplicates by signalId).
-      if(!peers.length||event.signalType==="offer"||event.signalType==="end"||event.signalType==="reject"){
+      const persistControl = ["offer","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
+      if(!peers.length||persistControl){
         queue.push(event);
         await this.state.storage.put(key,queue.slice(-40));
       }else if(queue.length){
@@ -69,7 +88,7 @@ export class GameRoomHub {
     }
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
-      if (!event || !["chat:message","chat:delivery","chat:read","chat:typing","chat:delete","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
+      if (!event || !["chat:message","chat:delivery","chat:read","chat:typing","chat:delete","chat:location","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
       const packet=JSON.stringify({...event,serverAt:Date.now()});
       for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
       return Response.json({ok:true});
@@ -287,6 +306,29 @@ export class GameRoomHub {
     }
     const packet = JSON.stringify({...event,serverAt:Date.now()});
     for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+  }
+  async alarm() {
+    try {
+      const cfg = await this.state.storage.get<{ dispatchUrl?: string; token?: string }>("schedulerConfig");
+      if (!cfg?.dispatchUrl || !cfg?.token) return;
+      const res = await fetch(cfg.dispatchUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-scheduler-token": cfg.token,
+        },
+        body: JSON.stringify({ at: Date.now() }),
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as { nextRunAtMs?: number | null } | null;
+        if (data?.nextRunAtMs && Number.isFinite(data.nextRunAtMs)) {
+          await this.state.storage.setAlarm(Math.max(Date.now() + 2000, Number(data.nextRunAtMs)));
+        }
+      }
+    } catch {
+      // Retry in 60s if network call temporarily failed
+      await this.state.storage.setAlarm(Date.now() + 60_000).catch(() => {});
+    }
   }
   async webSocketClose(socket: WebSocket) { try { socket.close(); } catch {} }
   async webSocketError(socket: WebSocket) { try { socket.close(1011,"socket error"); } catch {} }

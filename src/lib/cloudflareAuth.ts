@@ -11,6 +11,11 @@ export interface CloudflareUser {
   dateOfBirth?: string | null;
   termsVersion?: string | null;
   termsAcceptedAt?: number | null;
+  isAdmin?: boolean;
+  isBanned?: boolean;
+  remoteHelpAllowed?: boolean;
+  selectedWallpaperId?: string;
+  birthday?: string;
 }
 
 const API_ORIGIN = 'https://khelghar-b8z.pages.dev';
@@ -95,7 +100,7 @@ export async function cloudflareRequest<T = any>(path: string, method = 'GET', b
   return d as T;
 }
 
-async function refresh() {
+export async function refreshCloudflareSession() {
   try {
     const r = await cloudflareRequest<{ user: CloudflareUser | null }>('/auth/session');
     current = r.user ? { ...r.user, emailVerified: !!r.user.emailVerified } : null;
@@ -105,6 +110,8 @@ async function refresh() {
   ready = true;
   listeners.forEach((fn) => fn(current));
 }
+
+const refresh = refreshCloudflareSession;
 
 export function onCloudflareAuthStateChanged(fn: (user: CloudflareUser | null) => void) {
   listeners.add(fn);
@@ -202,7 +209,19 @@ let deepLinkListenerReady = false;
 async function completeNativeDeepLink(url: string) {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'gchautari:' || parsed.hostname !== 'auth') return;
+    if (parsed.protocol !== 'gchautari:') return;
+    if (parsed.hostname === 'add') {
+      const uname = String(
+        parsed.searchParams.get('u') || parsed.searchParams.get('username') || parsed.pathname.replace(/^\/+/, '') || ''
+      ).trim();
+      if (uname) {
+        window.dispatchEvent(
+          new CustomEvent('khelghar:deep-link', { detail: { action: 'add_friend', username: uname } })
+        );
+      }
+      return;
+    }
+    if (parsed.hostname !== 'auth') return;
     const code = parsed.searchParams.get('code');
     if (!code) return;
     await Browser.close().catch(() => {});

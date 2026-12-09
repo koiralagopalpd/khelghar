@@ -14,8 +14,19 @@ import {
   Minimize2,
   Maximize2,
   Lock,
+  MonitorUp,
+  MonitorOff,
+  Hand,
+  ShieldAlert,
+  PictureInPicture2,
+  Expand,
+  Shrink,
+  ArrowLeft,
+  Circle,
+  Square,
+  ShieldCheck,
 } from "lucide-react";
-import type { UserProfile } from "../types/game";
+import type { AppFeatures, UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
 import { triggerHaptic } from "../lib/haptics";
@@ -37,7 +48,19 @@ declare global {
       startCallService?: (peerName: string, isVideo: boolean) => void;
       stopCallService?: () => void;
       setActiveVideoCall?: (active: boolean) => void;
+      setActiveScreenShare?: (active: boolean) => void;
+      setImmersiveMode?: (enabled: boolean) => void;
       enterVideoPiP?: () => void;
+      requestScreenShare?: () => void;
+      stopScreenShare?: () => void;
+      isScreenSharing?: () => boolean;
+      isAccessibilityEnabled?: () => boolean;
+      openAccessibilitySettings?: () => void;
+      canDrawOverlays?: () => boolean;
+      openOverlaySettings?: () => void;
+      openAppSettings?: () => void;
+      setRemoteHelpActive?: (active: boolean, peerName: string) => void;
+      performRemoteGesture?: (jsonPayload: string) => boolean;
     };
     __gchautariPendingCallAction?: {
       callId?: string;
@@ -50,8 +73,22 @@ declare global {
 
 type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
+type SignalType =
+  | "offer"
+  | "answer"
+  | "ice"
+  | "restart"
+  | "end"
+  | "reject"
+  | "screen_state"
+  | "remote_req"
+  | "remote_accept"
+  | "remote_reject"
+  | "remote_stop"
+  | "remote_gesture";
+
 type Signal = {
-  type: "offer" | "answer" | "ice" | "restart" | "end" | "reject";
+  type: SignalType;
   callId: string;
   fromUid: string;
   toUid: string;
@@ -59,6 +96,18 @@ type Signal = {
   fromName?: string;
   payload?: any;
   reason?: string;
+};
+
+type RemoteRole = "none" | "requesting" | "controller" | "controlled";
+type RemoteGesturePayload = {
+  action: "tap" | "swipe" | "back" | "home" | "recents";
+  x?: number;
+  y?: number;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  durationMs?: number;
 };
 
 type CallInboxHandler = (packet: any) => void;
@@ -71,10 +120,8 @@ let callInboxHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let callInboxBusy = false;
 let callInboxConnectSeq = 0;
 
-// Bounded deduplication across WebSocket + HTTP poll fallback so re-queued offers never double-ring.
 const seenSignalKeys = new Set<string>();
 const endedCallIds = new Set<string>();
-// One active peer-to-peer call per signed-in tab, shared by every hidden friend listener.
 let activeCallFriendUid: string | null = null;
 
 function rememberSeenKey(key: string): boolean {
@@ -101,6 +148,9 @@ function signalDedupeKey(packet: any): string {
   if (packet?.signalType === "ice") {
     const cand = packet?.payload?.candidate || "";
     return `ice:${packet.callId}:${packet.fromUid}:${cand}`;
+  }
+  if (packet?.signalType === "remote_gesture") {
+    return `rg:${packet.callId}:${packet.createdAt || Date.now()}:${Math.random()}`;
   }
   return `sig:${packet.callId}:${packet.signalType}:${packet.fromUid}:${packet.reason || ""}`;
 }
@@ -132,7 +182,6 @@ async function pollCallInbox(userUid: string) {
       for (const packet of data.events) dispatchCallInboxPacket(userUid, packet);
     }
   } catch {
-    /* Retry only while the WebSocket is unavailable. */
   } finally {
     callInboxBusy = false;
   }
@@ -183,15 +232,12 @@ function startCallInboxTransport(userUid: string) {
       heartbeat();
       if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
       callInboxHeartbeatTimer = setInterval(heartbeat, 25000);
-      // Drain any signal queued while the WebSocket was offline or connecting.
       void pollCallInbox(userUid);
     };
     socket.onmessage = (event) => {
       try {
         dispatchCallInboxPacket(userUid, JSON.parse(String(event.data)));
-      } catch {
-        /* Ignore malformed frames. */
-      }
+      } catch {}
     };
     socket.onerror = () => {
       try {
@@ -310,18 +356,17 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
         autoGainControl: true,
         channelCount: 1,
       });
-    } catch {
-      /* Ignore unsupported applyConstraints on older Android WebViews. */
-    }
+    } catch {}
   }
   return stream;
 }
 
-export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfile; backgroundOnly?: boolean }> = ({
-  currentUser,
-  friend,
-  backgroundOnly = false,
-}) => {
+export const PrivateCall: React.FC<{
+  currentUser: UserProfile;
+  friend: UserProfile;
+  backgroundOnly?: boolean;
+  appFeatures?: AppFeatures | null;
+}> = ({ currentUser, friend, backgroundOnly = false, appFeatures }) => {
   const chatId = [currentUser.uid, friend.uid].sort().join("_");
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [mode, setMode] = useState<Mode>("audio");
@@ -336,10 +381,27 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
+  const [isImmersive, setIsImmersive] = useState(false);
+  const [inPiP, setInPiP] = useState(false);
+  const [hideControlsInImmersive, setHideControlsInImmersive] = useState(false);
 
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [peerScreenSharing, setPeerScreenSharing] = useState(false);
+
+  const [remoteRole, setRemoteRole] = useState<RemoteRole>("none");
+  const [pendingRemoteReq, setPendingRemoteReq] = useState<{ fromName: string } | null>(null);
+  const [legalAgreed, setLegalAgreed] = useState(false);
+  const [accessibilityOk, setAccessibilityOk] = useState(false);
+  const [overlayOk, setOverlayOk] = useState(false);
+  const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
+
+  const callContainerRef = useRef<HTMLDivElement | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
+  const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localRef = useRef<MediaStream | null>(null);
   const remoteRef = useRef<MediaStream | null>(null);
+  const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const displayStreamRef = useRef<MediaStream | null>(null);
   const callRef = useRef<{ id: string; mode: Mode; role: "caller" | "callee"; remoteUid: string; startedAt: number } | null>(null);
   const offerRef = useRef<RTCSessionDescriptionInit | null>(null);
   const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -356,10 +418,44 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   const callCancelledRef = useRef(false);
   const wasActiveAndroidRef = useRef(false);
   const acceptCallRef = useRef<(() => Promise<void>) | null>(null);
+  const remoteRoleRef = useRef<RemoteRole>("none");
+  remoteRoleRef.current = remoteRole;
+  const pointerDownRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+
   const iceServersRef = useRef<RTCIceServer[]>([
     { urls: "stun:stun.cloudflare.com:3478" },
     { urls: "stun:stun.l.google.com:19302" },
   ]);
+
+  const isAndroidNative = typeof window !== "undefined" && Boolean(window.GChautariAndroid?.isAccessibilityEnabled || window.GChautariAndroid?.requestScreenShare);
+  const remoteHelpEnabledByAdmin = appFeatures?.remoteHelpEnabled !== false && currentUser.remoteHelpAllowed !== false;
+  const screenShareEnabledByAdmin = appFeatures?.screenShareEnabled !== false;
+
+  const refreshNativeRemotePerms = () => {
+    try {
+      setAccessibilityOk(Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.()));
+      setOverlayOk(Boolean(window.GChautariAndroid?.canDrawOverlays?.()));
+    } catch {}
+  };
+
+  useEffect(() => {
+    const onPiPChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ inPiP?: boolean }>).detail;
+      setInPiP(Boolean(detail?.inPiP));
+    };
+    window.addEventListener("khelghar:pip-changed", onPiPChange);
+    return () => window.removeEventListener("khelghar:pip-changed", onPiPChange);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingRemoteReq && remoteRole === "none") return;
+    refreshNativeRemotePerms();
+    const onVis = () => {
+      if (document.visibilityState === "visible") refreshNativeRemotePerms();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [pendingRemoteReq, remoteRole]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
     if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
@@ -387,7 +483,6 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
   };
 
-  // Sync Android native audio routing, wake lock, foreground call service, video PiP flag, and incoming call UI.
   useEffect(() => {
     const active = phase !== "idle";
     try {
@@ -436,12 +531,12 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         window.GChautariAndroid?.setCallAudioMode?.(false, false);
         window.GChautariAndroid?.keepScreenOn?.(false);
         window.GChautariAndroid?.setActiveVideoCall?.(false);
+        window.GChautariAndroid?.setImmersiveMode?.(false);
         window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
   }, [phase, speakerOn, callerName, friend.displayName, friend.uid, chatId, mode]);
 
-  // Pleasant ringtone / ringback tone & incoming call vibration.
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
     if (
@@ -475,8 +570,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       first = context.createOscillator();
       second = context.createOscillator();
       if (phase === "incoming") {
-        first.frequency.value = 523.25; // C5
-        second.frequency.value = 659.25; // E5
+        first.frequency.value = 523.25;
+        second.frequency.value = 659.25;
       } else {
         first.frequency.value = 440;
         second.frequency.value = 480;
@@ -493,9 +588,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         const cycle = phase === "incoming" ? Date.now() % 2200 < 950 : Date.now() % 4000 < 1600;
         gain.gain.setTargetAtTime(cycle ? 0.06 : 0.0001, context.currentTime, 0.035);
       }, 100);
-    } catch {
-      /* Ignore WebAudio restriction before gesture. */
-    }
+    } catch {}
 
     return () => {
       if (vibTimer) clearInterval(vibTimer);
@@ -512,7 +605,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
   }, [phase]);
 
   const signal = async (packet: {
-    type: Signal["type"];
+    type: SignalType;
     callId: string;
     toUid: string;
     mode?: Mode;
@@ -539,6 +632,17 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     timeoutRef.current = null;
   };
 
+  const executeIncomingGesture = (payload: RemoteGesturePayload) => {
+    if (remoteRoleRef.current !== "controlled") return;
+    if (payload.x !== undefined && payload.y !== undefined) {
+      setTouchRipple({ x: payload.x, y: payload.y, key: Date.now() });
+      setTimeout(() => setTouchRipple(null), 500);
+    }
+    try {
+      window.GChautariAndroid?.performRemoteGesture?.(JSON.stringify(payload));
+    } catch {}
+  };
+
   const cleanup = () => {
     const endingCallId = callRef.current?.id;
     markCallEnded(endingCallId);
@@ -553,11 +657,33 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
     iceRestartAttemptsRef.current = 0;
+
+    try {
+      window.GChautariAndroid?.stopScreenShare?.();
+      window.GChautariAndroid?.setActiveScreenShare?.(false);
+      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
+      window.GChautariAndroid?.setImmersiveMode?.(false);
+    } catch {}
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    if (displayStreamRef.current) {
+      displayStreamRef.current.getTracks().forEach((t) => t.stop());
+      displayStreamRef.current = null;
+    }
+
+    if (dataChannelRef.current) {
+      try {
+        dataChannelRef.current.close();
+      } catch {}
+      dataChannelRef.current = null;
+    }
     if (peerRef.current) {
       peerRef.current.ontrack = null;
       peerRef.current.onicecandidate = null;
       peerRef.current.oniceconnectionstatechange = null;
       peerRef.current.onconnectionstatechange = null;
+      peerRef.current.ondatachannel = null;
       peerRef.current.close();
       peerRef.current = null;
     }
@@ -571,6 +697,14 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     setRemoteStream(null);
     setPhase("idle");
     setIsMinimized(false);
+    setIsImmersive(false);
+    setHideControlsInImmersive(false);
+    setInPiP(false);
+    setIsScreenSharing(false);
+    setPeerScreenSharing(false);
+    setRemoteRole("none");
+    setPendingRemoteReq(null);
+    setLegalAgreed(false);
     setMuted(false);
     setCameraOff(false);
     setSpeakerOn(false);
@@ -589,13 +723,38 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     } catch {}
   };
 
-  const makePeer = (callId: string, _callMode: Mode, remoteUid: string) => {
+  const attachDataChannel = (dc: RTCDataChannel) => {
+    dataChannelRef.current = dc;
+    dc.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(String(evt.data));
+        if (msg?.type === "remote_gesture" && msg.payload) {
+          executeIncomingGesture(msg.payload as RemoteGesturePayload);
+        }
+      } catch {}
+    };
+    dc.onclose = () => {
+      if (dataChannelRef.current === dc) dataChannelRef.current = null;
+    };
+  };
+
+  const makePeer = (callId: string, _callMode: Mode, remoteUid: string, isCaller: boolean) => {
     if (peerRef.current) return peerRef.current;
     const pc = new RTCPeerConnection({
       iceServers: iceServersRef.current,
       iceCandidatePoolSize: 4,
     });
     peerRef.current = pc;
+    if (isCaller) {
+      const dc = pc.createDataChannel("remote-control", { ordered: true });
+      attachDataChannel(dc);
+    } else {
+      pc.ondatachannel = (evt) => {
+        if (evt.channel.label === "remote-control") {
+          attachDataChannel(evt.channel);
+        }
+      };
+    }
     pc.onicecandidate = (event) => {
       const active = callRef.current;
       if (event.candidate && active && active.id === callId) {
@@ -669,9 +828,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         params.encodings[0].maxBitrate = 1_200_000;
         params.encodings[0].maxFramerate = 24;
         void sender.setParameters(params).catch(() => {});
-      } catch {
-        /* Ignore unsupported sender parameter controls. */
-      }
+      } catch {}
     }
     return pc;
   };
@@ -773,6 +930,29 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       const candidate = incoming.payload as RTCIceCandidateInit;
       if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
       else iceQueueRef.current.push(candidate);
+    } else if (incoming.type === "screen_state") {
+      setPeerScreenSharing(Boolean(incoming.payload?.sharing));
+    } else if (incoming.type === "remote_req") {
+      if (!remoteHelpEnabledByAdmin) {
+        void signal({ type: "remote_reject", callId: active.id, toUid: active.remoteUid, reason: "disabled" }).catch(() => {});
+        return;
+      }
+      refreshNativeRemotePerms();
+      setLegalAgreed(false);
+      setPendingRemoteReq({ fromName: incoming.fromName || friend.displayName });
+    } else if (incoming.type === "remote_accept") {
+      setRemoteRole("controller");
+      setNotice(`${friend.displayName} ले Remote Help स्वीकार गर्नुभयो! अब तपाईं स्क्रिनमा ट्याप/स्वाइप गर्न सक्नुहुन्छ।`);
+    } else if (incoming.type === "remote_reject") {
+      setRemoteRole("none");
+      setNotice(incoming.reason === "disabled" ? "Remote Help अनुमति उपलब्ध छैन।" : "साथीले Remote Help अस्वीकार गर्नुभयो।");
+    } else if (incoming.type === "remote_stop") {
+      setRemoteRole("none");
+      setPendingRemoteReq(null);
+      try { window.GChautariAndroid?.setRemoteHelpActive?.(false, ""); } catch {}
+      setNotice("Remote Help बन्द गरियो।");
+    } else if (incoming.type === "remote_gesture" && incoming.payload) {
+      executeIncomingGesture(incoming.payload as RemoteGesturePayload);
     } else if (incoming.type === "end" || incoming.type === "reject") {
       const message =
         incoming.reason === "busy"
@@ -803,14 +983,82 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
         void acceptCallRef.current?.();
       }
     };
+    const onNativeRemoteStop = () => {
+      const active = callRef.current;
+      setRemoteRole("none");
+      if (active) {
+        void signal({ type: "remote_stop", callId: active.id, toUid: active.remoteUid }).catch(() => {});
+      }
+      setNotice("तपाईंले Remote Help तुरुन्तै रोक्नुभयो।");
+    };
     window.addEventListener("khelghar:native-call-action", onNativeCallAction);
+    window.addEventListener("khelghar:remote-help-stopped", onNativeRemoteStop);
     return () => {
       window.removeEventListener("khelghar:native-call-action", onNativeCallAction);
+      window.removeEventListener("khelghar:remote-help-stopped", onNativeRemoteStop);
       unsubscribe();
       cleanup();
       if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
     };
   }, [currentUser.uid, friend.uid]);
+
+  // Native Android MediaProjection Screen Capture Listener
+  useEffect(() => {
+    const onNativeScreenState = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ sharing?: boolean; error?: string }>).detail;
+      if (detail?.error) {
+        setNotice(detail.error);
+        setIsScreenSharing(false);
+        return;
+      }
+      if (detail?.sharing === false) {
+        void stopScreenShare(true);
+      } else if (detail?.sharing === true) {
+        setIsScreenSharing(true);
+        const active = callRef.current;
+        if (active) {
+          void signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: true } }).catch(() => {});
+        }
+      }
+    };
+
+    const onNativeFrame = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ dataUrl?: string; width?: number; height?: number }>).detail;
+      if (!detail?.dataUrl || !peerRef.current) return;
+      if (!screenCanvasRef.current) {
+        screenCanvasRef.current = document.createElement("canvas");
+      }
+      const canvas = screenCanvasRef.current;
+      const w = Math.max(240, detail.width || 480);
+      const h = Math.max(240, detail.height || 854);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        const stream = (canvas as HTMLCanvasElement & { captureStream: (fps: number) => MediaStream }).captureStream(12);
+        const track = stream.getVideoTracks()[0];
+        const sender = peerRef.current.getSenders().find((s) => s.track?.kind === "video");
+        if (track && sender) {
+          displayStreamRef.current?.getTracks().forEach((t) => t.stop());
+          displayStreamRef.current = stream;
+          void sender.replaceTrack(track).catch(() => {});
+        }
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const img = new Image();
+      img.onload = () => {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      };
+      img.src = detail.dataUrl;
+    };
+
+    window.addEventListener("khelghar:native-screen-state", onNativeScreenState);
+    window.addEventListener("khelghar:native-screen-frame", onNativeFrame);
+    return () => {
+      window.removeEventListener("khelghar:native-screen-state", onNativeScreenState);
+      window.removeEventListener("khelghar:native-screen-frame", onNativeFrame);
+    };
+  }, []);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
@@ -834,9 +1082,8 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     if (localVideoRef.current && localStream) {
       localVideoRef.current.srcObject = localStream;
     }
-  }, [localStream, phase, isMinimized]);
+  }, [localStream, phase, isMinimized, inPiP]);
 
-  // Adapt outgoing video bitrate/resolution to live network stats while keeping voice prioritized.
   useEffect(() => {
     if (phase !== "connected") return;
     const pc = peerRef.current;
@@ -909,9 +1156,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       if (!live || document.visibilityState !== "visible" || sentinel) return;
       try {
         sentinel = await wakeLockApi.request("screen");
-      } catch {
-        /* Native bridge keepScreenOn handles Android APK screen wake. */
-      }
+      } catch {}
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") void acquire();
@@ -951,13 +1196,19 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       if (!response.ok) return;
       const data = await response.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
-    } catch {
-      /* STUN remains as fallback. */
-    }
+    } catch {}
   };
 
   const startCall = async (callMode: Mode) => {
     if (phase !== "idle" || dialingRef.current || callRef.current) return;
+    if (appFeatures?.callsEnabled === false) {
+      setNotice("कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
+      return;
+    }
+    if (callMode === "video" && appFeatures?.videoCallsEnabled === false) {
+      setNotice("भिडियो कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
+      return;
+    }
     if (activeCallFriendUid && activeCallFriendUid !== friend.uid) {
       setNotice("अर्कै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।");
       return;
@@ -981,7 +1232,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }
       localRef.current = stream;
       setLocalStream(stream);
-      const pc = makePeer(callId, callMode, friend.uid);
+      const pc = makePeer(callId, callMode, friend.uid, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await pc.setLocalDescription(offer);
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
@@ -1041,7 +1292,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       }
       localRef.current = stream;
       setLocalStream(stream);
-      const pc = makePeer(active.id, active.mode, active.remoteUid);
+      const pc = makePeer(active.id, active.mode, active.remoteUid, false);
       await pc.setRemoteDescription(offer);
       await flushIce();
       const answer = await pc.createAnswer();
@@ -1097,6 +1348,215 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
     }
     cleanup();
     setNotice("कल समाप्त भयो।");
+  };
+
+  const toggleImmersive = async () => {
+    triggerHaptic("light");
+    const next = !isImmersive;
+    setIsImmersive(next);
+    setHideControlsInImmersive(false);
+    try {
+      window.GChautariAndroid?.setImmersiveMode?.(next);
+      if (next && callContainerRef.current?.requestFullscreen && !document.fullscreenElement) {
+        await callContainerRef.current.requestFullscreen().catch(() => {});
+      } else if (!next && document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
+  };
+
+  const toggleScreenShare = async () => {
+    const active = callRef.current;
+    if (!active || phase !== "connected") return;
+    if (!screenShareEnabledByAdmin) {
+      setNotice("Screen Share सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
+      return;
+    }
+    triggerHaptic("medium");
+    if (isScreenSharing) {
+      await stopScreenShare(false);
+      return;
+    }
+    if (window.GChautariAndroid?.requestScreenShare) {
+      window.GChautariAndroid.requestScreenShare();
+      return;
+    }
+    const navMedia = navigator.mediaDevices as MediaDevices & { getDisplayMedia?: (c: MediaStreamConstraints) => Promise<MediaStream> };
+    if (!navMedia?.getDisplayMedia) {
+      setNotice("यो ब्राउजरमा Screen Share समर्थित छैन (Android APK वा Desktop Browser प्रयोग गर्नुहोस्)।");
+      return;
+    }
+    try {
+      const displayStream = await navMedia.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 24 } }, audio: false });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      const sender = peerRef.current?.getSenders().find((s) => s.track?.kind === "video");
+      if (!screenTrack || !sender) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        throw new Error("भिडियो च्यानल उपलब्ध छैन।");
+      }
+      displayStreamRef.current = displayStream;
+      screenTrack.onended = () => {
+        void stopScreenShare(false);
+      };
+      await sender.replaceTrack(screenTrack);
+      setIsScreenSharing(true);
+      await signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: true } }).catch(() => {});
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Screen Share सुरु गर्न सकिएन।");
+    }
+  };
+
+  const stopScreenShare = async (alreadyStoppedNative = false) => {
+    if (!alreadyStoppedNative) {
+      try {
+        window.GChautariAndroid?.stopScreenShare?.();
+        window.GChautariAndroid?.setActiveScreenShare?.(false);
+      } catch {}
+    }
+    if (displayStreamRef.current) {
+      displayStreamRef.current.getTracks().forEach((t) => t.stop());
+      displayStreamRef.current = null;
+    }
+    setIsScreenSharing(false);
+    const active = callRef.current;
+    if (active) {
+      void signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: false } }).catch(() => {});
+      if (active.mode === "video" && peerRef.current && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: isFrontCamera ? "user" : "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+          const newCamTrack = camStream.getVideoTracks()[0];
+          const sender = peerRef.current.getSenders().find((s) => s.track?.kind === "video");
+          if (newCamTrack && sender) {
+            newCamTrack.enabled = !cameraOff;
+            localRef.current?.getVideoTracks().forEach((t) => {
+              localRef.current?.removeTrack(t);
+              t.stop();
+            });
+            localRef.current?.addTrack(newCamTrack);
+            await sender.replaceTrack(newCamTrack);
+            if (localRef.current) setLocalStream(new MediaStream(localRef.current.getTracks()));
+          }
+        } catch {}
+      }
+    }
+  };
+
+  const requestRemoteHelp = async () => {
+    const active = callRef.current;
+    if (!active || phase !== "connected") return;
+    if (!remoteHelpEnabledByAdmin) {
+      setNotice("Remote Help सुविधा Admin द्वारा बन्द गरिएको छ।");
+      return;
+    }
+    triggerHaptic("medium");
+    if (remoteRole === "controller" || remoteRole === "requesting") {
+      await stopRemoteHelp();
+      return;
+    }
+    setRemoteRole("requesting");
+    try {
+      await signal({ type: "remote_req", callId: active.id, toUid: active.remoteUid });
+      setNotice(`${friend.displayName} सँग Remote Help अनुरोध पठाइयो…`);
+    } catch (e) {
+      setRemoteRole("none");
+      setNotice(e instanceof Error ? e.message : "Remote Help अनुरोध पठाउन सकिएन।");
+    }
+  };
+
+  const stopRemoteHelp = async () => {
+    triggerHaptic("heavy");
+    const active = callRef.current;
+    setRemoteRole("none");
+    setPendingRemoteReq(null);
+    try {
+      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
+    } catch {}
+    if (active) {
+      await signal({ type: "remote_stop", callId: active.id, toUid: active.remoteUid }).catch(() => {});
+    }
+  };
+
+  const acceptPendingRemoteHelp = async () => {
+    const active = callRef.current;
+    if (!active || !legalAgreed) return;
+    if (isAndroidNative && !window.GChautariAndroid?.isAccessibilityEnabled?.()) {
+      setNotice("पहिले तलको 'Accessibility अनुमति दिनुहोस्' बटनबाट G CHAUTARI Remote Help अन गर्नुहोस्।");
+      return;
+    }
+    triggerHaptic("success");
+    try {
+      window.GChautariAndroid?.setRemoteHelpActive?.(true, pendingRemoteReq?.fromName || friend.displayName);
+      setPendingRemoteReq(null);
+      setRemoteRole("controlled");
+      await signal({ type: "remote_accept", callId: active.id, toUid: active.remoteUid });
+      // Automatically start screen share on target phone if not already sharing so helper sees the whole phone!
+      if (!isScreenSharing && window.GChautariAndroid?.requestScreenShare) {
+        window.GChautariAndroid.requestScreenShare();
+      }
+      setNotice("Remote Help सक्रिय भयो — तपाईं जुनसुकै बेला रातो STOP बटन थिचेर रोक्न सक्नुहुन्छ।");
+    } catch (e) {
+      setRemoteRole("none");
+      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
+      setNotice(e instanceof Error ? e.message : "Remote Help सुरु गर्न सकिएन।");
+    }
+  };
+
+  const declinePendingRemoteHelp = async () => {
+    const active = callRef.current;
+    setPendingRemoteReq(null);
+    setLegalAgreed(false);
+    if (active) {
+      await signal({ type: "remote_reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
+    }
+  };
+
+  const sendRemoteGesture = (payload: RemoteGesturePayload) => {
+    const active = callRef.current;
+    if (!active || remoteRoleRef.current !== "controller") return;
+    if (payload.x !== undefined && payload.y !== undefined) {
+      setTouchRipple({ x: payload.x, y: payload.y, key: Date.now() });
+      setTimeout(() => setTouchRipple(null), 350);
+    }
+    const dc = dataChannelRef.current;
+    if (dc && dc.readyState === "open") {
+      try {
+        dc.send(JSON.stringify({ type: "remote_gesture", payload }));
+        return;
+      } catch {}
+    }
+    void signal({ type: "remote_gesture", callId: active.id, toUid: active.remoteUid, payload }).catch(() => {});
+  };
+
+  const getNormalizedVideoCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const vid = remoteVideoRef.current;
+    if (!vid) return null;
+    const rect = vid.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const vw = vid.videoWidth || rect.width;
+    const vh = vid.videoHeight || rect.height;
+    const containerRatio = rect.width / rect.height;
+    const videoRatio = vw / vh;
+    let renderW = rect.width;
+    let renderH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (peerScreenSharing || remoteRole === "controller") {
+      if (videoRatio > containerRatio) {
+        renderW = rect.width;
+        renderH = rect.width / videoRatio;
+        offsetY = (rect.height - renderH) / 2;
+      } else {
+        renderH = rect.height;
+        renderW = rect.height * videoRatio;
+        offsetX = (rect.width - renderW) / 2;
+      }
+    }
+    const nx = Math.max(0.005, Math.min(0.995, (clientX - rect.left - offsetX) / Math.max(1, renderW)));
+    const ny = Math.max(0.005, Math.min(0.995, (clientY - rect.top - offsetY) / Math.max(1, renderH)));
+    return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
   };
 
   const toggleSpeaker = async () => {
@@ -1238,22 +1698,29 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
       {phase !== "idle" &&
         createPortal(
           <div
+            ref={callContainerRef}
             className={
-              isMinimized
-                ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[15000] flex justify-center"
-                : "fixed inset-0 z-[15000] flex items-center justify-center bg-[#090E16]/95 sm:p-4"
+              inPiP
+                ? "fixed inset-0 z-[15000] bg-black"
+                : isMinimized
+                  ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[15000] flex justify-center"
+                  : "fixed inset-0 z-[15000] flex items-center justify-center bg-[#090E16]/95 " + (isImmersive ? "p-0" : "sm:p-4")
             }
           >
             <div
               className={
                 "pointer-events-auto relative flex w-full flex-col overflow-hidden bg-[#0E1621] shadow-2xl " +
-                (isMinimized
-                  ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
-                  : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(90dvh,760px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
+                (inPiP
+                  ? "h-full"
+                  : isMinimized
+                    ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
+                    : isImmersive
+                      ? "h-full"
+                      : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
               }
             >
-              {/* Minimized floating bar (WhatsApp-style ongoing call banner) */}
-              {isMinimized && (
+              {/* Minimized floating bar */}
+              {isMinimized && !inPiP && (
                 <div
                   role="button"
                   tabIndex={0}
@@ -1311,29 +1778,127 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 </div>
               )}
 
-              {/* Full Call Screen */}
-              <div className={isMinimized ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}>
-                {/* Top bar overlay */}
-                <div className="absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/35 to-transparent px-4 pb-6 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsMinimized(true)}
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md active:scale-95"
-                    aria-label="कल सानो बनाउनुहोस्"
-                    title="सानो बनाउनुहोस्"
-                  >
-                    <Minimize2 className="h-5 w-5" />
-                  </button>
-                  <div className="flex items-center gap-1.5 rounded-full bg-black/35 px-3 py-1 text-[11px] font-medium text-white/80 backdrop-blur-md">
-                    <Lock className="h-3 w-3 text-emerald-400" />
-                    <span>G Chautari सुरक्षित कल</span>
+              {/* Full / PiP Call Screen */}
+              <div className={isMinimized && !inPiP ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}>
+                {/* Top bar overlay (hidden in PiP or when immersive tapped away) */}
+                {!inPiP && !(isImmersive && hideControlsInImmersive) && (
+                  <div className="absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3 pb-6 pt-3">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsMinimized(true)}
+                        className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md active:scale-95"
+                        aria-label="कल सानो बनाउनुहोस्"
+                        title="सानो बनाउनुहोस्"
+                      >
+                        <Minimize2 className="h-4 w-4" />
+                      </button>
+                      {mode === "video" && window.GChautariAndroid?.enterVideoPiP && (
+                        <button
+                          type="button"
+                          onClick={() => window.GChautariAndroid?.enterVideoPiP?.()}
+                          className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md active:scale-95"
+                          aria-label="PiP मोड"
+                          title="Floating PiP"
+                        >
+                          <PictureInPicture2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/90 backdrop-blur-md">
+                      <Lock className="h-3 w-3 text-emerald-400" />
+                      <span>{peerScreenSharing ? "Screen Share हेरिँदैछ" : "G Chautari सुरक्षित कल"}</span>
+                    </div>
+
+                    {mode === "video" ? (
+                      <button
+                        type="button"
+                        onClick={() => void toggleImmersive()}
+                        className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md active:scale-95"
+                        aria-label={isImmersive ? "Fullscreen बन्द" : "Fullscreen"}
+                        title={isImmersive ? "Exit Fullscreen" : "Immersive Fullscreen"}
+                      >
+                        {isImmersive ? <Shrink className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
+                      </button>
+                    ) : (
+                      <div className="w-10" aria-hidden="true" />
+                    )}
                   </div>
-                  <div className="h-11 w-11" aria-hidden="true" />
-                </div>
+                )}
+
+                {/* Emergency Remote Help Stop Banner */}
+                {!inPiP && (remoteRole === "controlled" || remoteRole === "controller") && (
+                  <div className="absolute left-3 right-3 top-14 z-30 flex items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-100 shadow-lg backdrop-blur-md">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ShieldAlert className="h-4 w-4 shrink-0 text-rose-300" />
+                      <span className="truncate font-semibold">
+                        {remoteRole === "controlled"
+                          ? `${friend.displayName} ले तपाईंको फोन चलाउँदै हुनुहुन्छ`
+                          : `${friend.displayName} को फोन नियन्त्रण सक्रिय (स्क्रिन ट्याप/स्वाइप गर्नुहोस्)`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void stopRemoteHelp()}
+                      className="shrink-0 rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500"
+                    >
+                      रोक्नुहोस्
+                    </button>
+                  </div>
+                )}
 
                 {mode === "video" ? (
-                  <div className="relative min-h-0 flex-1 bg-black">
-                    <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-cover" />
+                  <div
+                    className="relative min-h-0 flex-1 bg-black"
+                    onClick={() => {
+                      if (isImmersive && remoteRole !== "controller") {
+                        setHideControlsInImmersive((v) => !v);
+                      }
+                    }}
+                    onPointerDown={(e) => {
+                      if (remoteRole !== "controller" || !remoteStream) return;
+                      pointerDownRef.current = { x: e.clientX, y: e.clientY, ts: Date.now() };
+                    }}
+                    onPointerUp={(e) => {
+                      if (remoteRole !== "controller" || !remoteStream || !pointerDownRef.current) return;
+                      const start = pointerDownRef.current;
+                      pointerDownRef.current = null;
+                      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+                      const endPt = getNormalizedVideoCoords(e.clientX, e.clientY);
+                      if (!endPt) return;
+                      if (dist < 14) {
+                        sendRemoteGesture({ action: "tap", x: endPt.x, y: endPt.y });
+                      } else {
+                        const startPt = getNormalizedVideoCoords(start.x, start.y);
+                        if (!startPt) return;
+                        sendRemoteGesture({
+                          action: "swipe",
+                          x1: startPt.x,
+                          y1: startPt.y,
+                          x2: endPt.x,
+                          y2: endPt.y,
+                          durationMs: Math.max(120, Math.min(550, Date.now() - start.ts)),
+                        });
+                      }
+                    }}
+                  >
+                    <video
+                      ref={remoteVideoRef}
+                      autoPlay
+                      playsInline
+                      className={
+                        "h-full w-full " +
+                        (peerScreenSharing || remoteRole === "controller" ? "object-contain bg-black" : "object-cover")
+                      }
+                    />
+                    {touchRipple && (
+                      <span
+                        key={touchRipple.key}
+                        className="pointer-events-none absolute z-30 h-10 w-10 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-emerald-400 bg-emerald-400/30"
+                        style={{ left: `${touchRipple.x * 100}%`, top: `${touchRipple.y * 100}%` }}
+                      />
+                    )}
                     {!remoteStream && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
                         <div className="relative flex items-center justify-center">
@@ -1357,20 +1922,19 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                         </div>
                       </div>
                     )}
-                    {/* Floating PiP Self Camera */}
-                    {localStream && (
+                    {localStream && !inPiP && !(isImmersive && hideControlsInImmersive) && (
                       <video
                         ref={localVideoRef}
                         autoPlay
                         muted
                         playsInline
                         className={
-                          "absolute bottom-4 right-4 z-10 h-36 w-24 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl " +
-                          (isFrontCamera ? "-scale-x-100" : "")
+                          "absolute bottom-4 right-4 z-10 h-32 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl " +
+                          (isFrontCamera && !isScreenSharing ? "-scale-x-100" : "")
                         }
                       />
                     )}
-                    {remoteStream && (
+                    {remoteStream && !inPiP && !(isImmersive && hideControlsInImmersive) && remoteRole === "none" && (
                       <div className="absolute left-4 top-16 z-10 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur-md tabular-nums">
                         {peerLabel} · {phaseLabel}
                       </div>
@@ -1404,7 +1968,7 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                 )}
 
                 <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-                {audioNeedsTap && mode === "audio" && remoteStream && (
+                {audioNeedsTap && mode === "audio" && remoteStream && !inPiP && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1419,110 +1983,285 @@ export const PrivateCall: React.FC<{ currentUser: UserProfile; friend: UserProfi
                   </button>
                 )}
 
-                {/* WhatsApp-style Bottom Controls */}
-                <div className="shrink-0 border-t border-white/10 bg-[#121B26]/95 px-4 pb-6 pt-5 backdrop-blur-xl">
-                  {phase === "incoming" ? (
-                    <div className="flex items-center justify-evenly gap-6">
-                      <div className="flex flex-col items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={rejectCall}
-                          className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 active:scale-95"
-                          aria-label="कल अस्वीकार गर्नुहोस्"
-                        >
-                          <PhoneOff className="h-6 w-6" />
-                        </button>
-                        <span className="text-xs font-medium text-rose-200">काट्नुहोस्</span>
-                      </div>
-                      <div className="flex flex-col items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void acceptCall()}
-                          className="flex h-16 w-16 animate-bounce items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-950/50 active:scale-95"
-                          aria-label={mode === "video" ? "भिडियो कल उठाउनुहोस्" : "आवाज कल उठाउनुहोस्"}
-                        >
-                          {mode === "video" ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
-                        </button>
-                        <span className="text-xs font-medium text-emerald-200">उठाउनुहोस्</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-evenly gap-2">
-                      <div className="flex flex-col items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void toggleSpeaker()}
-                          className={
-                            "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
-                            (speakerOn ? "bg-white text-[#0E1621]" : "bg-white/10")
-                          }
-                          aria-label="Speaker"
-                        >
-                          {speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-                        </button>
-                        <span className="text-[10px] text-white/70">Speaker</span>
-                      </div>
+                {/* Controller Virtual Android Navigation Bar */}
+                {!inPiP && remoteRole === "controller" && (
+                  <div className="flex items-center justify-around border-t border-emerald-400/20 bg-[#0C1520] px-4 py-2 text-xs text-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => sendRemoteGesture({ action: "back" })}
+                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Back
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendRemoteGesture({ action: "home" })}
+                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
+                    >
+                      <Circle className="h-3.5 w-3.5" /> Home
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendRemoteGesture({ action: "recents" })}
+                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
+                    >
+                      <Square className="h-3.5 w-3.5" /> Recents
+                    </button>
+                  </div>
+                )}
 
-                      <div className="flex flex-col items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={toggleMute}
-                          className={
-                            "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
-                            (muted ? "bg-white text-[#0E1621]" : "bg-white/10")
-                          }
-                          aria-label={muted ? "Unmute" : "Mute"}
-                        >
-                          {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                        </button>
-                        <span className="text-[10px] text-white/70">{muted ? "Muted" : "Mute"}</span>
-                      </div>
-
-                      {mode === "video" && localRef.current?.getVideoTracks().length ? (
-                        <div className="flex flex-col items-center gap-1">
+                {/* Bottom Controls */}
+                {!inPiP && !(isImmersive && hideControlsInImmersive) && (
+                  <div className="shrink-0 border-t border-white/10 bg-[#121B26]/95 px-3 pb-5 pt-3.5 backdrop-blur-xl">
+                    {phase === "incoming" ? (
+                      <div className="flex items-center justify-evenly gap-6 py-1">
+                        <div className="flex flex-col items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => void switchCamera()}
-                            className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white transition active:scale-95"
-                            aria-label="क्यामेरा बदल्नुहोस्"
+                            onClick={rejectCall}
+                            className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 active:scale-95"
+                            aria-label="कल अस्वीकार गर्नुहोस्"
                           >
-                            <SwitchCamera className="h-5 w-5" />
+                            <PhoneOff className="h-6 w-6" />
                           </button>
-                          <span className="text-[10px] text-white/70">Flip</span>
+                          <span className="text-xs font-medium text-rose-200">काट्नुहोस्</span>
                         </div>
-                      ) : null}
-
-                      {mode === "video" && (
-                        <div className="flex flex-col items-center gap-1">
+                        <div className="flex flex-col items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={toggleCamera}
-                            className={
-                              "flex h-12 w-12 items-center justify-center rounded-full text-white transition active:scale-95 " +
-                              (cameraOff ? "bg-white text-[#0E1621]" : "bg-white/10")
-                            }
-                            aria-label={cameraOff ? "Camera On" : "Camera Off"}
+                            onClick={() => void acceptCall()}
+                            className="flex h-16 w-16 animate-bounce items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-950/50 active:scale-95"
+                            aria-label={mode === "video" ? "भिडियो कल उठाउनुहोस्" : "आवाज कल उठाउनुहोस्"}
                           >
-                            {cameraOff ? <CameraOff className="h-5 w-5" /> : <Camera className="h-5 w-5" />}
+                            {mode === "video" ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
                           </button>
-                          <span className="text-[10px] text-white/70">{cameraOff ? "Cam Off" : "Video"}</span>
+                          <span className="text-xs font-medium text-emerald-200">उठाउनुहोस्</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {phase === "connected" && mode === "video" && (screenShareEnabledByAdmin || remoteHelpEnabledByAdmin) && (
+                          <div className="flex items-center justify-center gap-2">
+                            {screenShareEnabledByAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => void toggleScreenShare()}
+                                className={
+                                  "flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-95 " +
+                                  (isScreenSharing
+                                    ? "bg-amber-500 text-slate-950"
+                                    : "border border-white/15 bg-white/5 text-slate-100 hover:bg-white/10")
+                                }
+                              >
+                                {isScreenSharing ? <MonitorOff className="h-3.5 w-3.5" /> : <MonitorUp className="h-3.5 w-3.5" />}
+                                <span>{isScreenSharing ? "Share रोक्नुहोस्" : "Screen Share"}</span>
+                              </button>
+                            )}
+                            {remoteHelpEnabledByAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  remoteRole === "controlled"
+                                    ? void stopRemoteHelp()
+                                    : void requestRemoteHelp()
+                                }
+                                className={
+                                  "flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-95 " +
+                                  (remoteRole === "controller" || remoteRole === "controlled"
+                                    ? "bg-rose-600 text-white"
+                                    : remoteRole === "requesting"
+                                      ? "bg-sky-500 text-slate-950"
+                                      : "border border-emerald-400/25 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25")
+                                }
+                              >
+                                <Hand className="h-3.5 w-3.5" />
+                                <span>
+                                  {remoteRole === "controller" || remoteRole === "controlled"
+                                    ? "Remote रोक्नुहोस्"
+                                    : remoteRole === "requesting"
+                                      ? "अनुरोध रद्द"
+                                      : "Remote Help"}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-evenly gap-1.5">
+                          <div className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void toggleSpeaker()}
+                              className={
+                                "flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                                (speakerOn ? "bg-white text-[#0E1621]" : "bg-white/10")
+                              }
+                              aria-label="Speaker"
+                            >
+                              {speakerOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                            </button>
+                            <span className="text-[10px] text-white/70">Speaker</span>
+                          </div>
+
+                          <div className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={toggleMute}
+                              className={
+                                "flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                                (muted ? "bg-white text-[#0E1621]" : "bg-white/10")
+                              }
+                              aria-label={muted ? "Unmute" : "Mute"}
+                            >
+                              {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                            </button>
+                            <span className="text-[10px] text-white/70">{muted ? "Muted" : "Mute"}</span>
+                          </div>
+
+                          {mode === "video" && localRef.current?.getVideoTracks().length ? (
+                            <div className="flex flex-col items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void switchCamera()}
+                                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white transition active:scale-95"
+                                aria-label="क्यामेरा बदल्नुहोस्"
+                              >
+                                <SwitchCamera className="h-4 w-4" />
+                              </button>
+                              <span className="text-[10px] text-white/70">Flip</span>
+                            </div>
+                          ) : null}
+
+                          {mode === "video" && (
+                            <div className="flex flex-col items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={toggleCamera}
+                                className={
+                                  "flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-95 " +
+                                  (cameraOff ? "bg-white text-[#0E1621]" : "bg-white/10")
+                                }
+                                aria-label={cameraOff ? "Camera On" : "Camera Off"}
+                              >
+                                {cameraOff ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
+                              </button>
+                              <span className="text-[10px] text-white/70">{cameraOff ? "Cam Off" : "Video"}</span>
+                            </div>
+                          )}
+
+                          <div className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={hangUp}
+                              className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 transition active:scale-95"
+                              aria-label="कल काट्नुहोस्"
+                            >
+                              <PhoneOff className="h-5 w-5" />
+                            </button>
+                            <span className="text-[10px] text-rose-200">End</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Remote Help Legal Consent + Android System Control Modal */}
+                {pendingRemoteReq && (
+                  <div className="fixed inset-0 z-[15200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+                    <div className="w-full max-w-md rounded-3xl border border-amber-400/35 bg-[#121C29] p-5 text-white shadow-2xl">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+                          <ShieldCheck className="h-6 w-6" />
+                        </div>
+                        <div>
+                          <h3 className="text-base font-bold text-white">Remote Help अनुमति अनुरोध</h3>
+                          <p className="text-xs text-slate-300">{pendingRemoteReq.fromName} ले तपाईंको फोन चलाएर मद्दत गर्न चाहनुहुन्छ</p>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 space-y-2 rounded-2xl border border-white/10 bg-[#0D141F] p-3.5 text-xs leading-relaxed text-slate-300">
+                        <p className="font-semibold text-amber-200">कानुनी र सुरक्षा सूचना:</p>
+                        <ul className="list-disc space-y-1 pl-4">
+                          <li>यो स्वीकार गरेपछि साथीले तपाईंको स्क्रिन देख्न र पूरा Android फोन (अन्य एपहरू समेत) मा ट्याप/स्वाइप गर्न सक्नुहुन्छ।</li>
+                          <li>Remote Help चालु हुँदा बैंक एप, OTP वा गोप्य पासवर्ड नखोल्नुहोस्।</li>
+                          <li>तपाईंले जुनसुकै बेला माथिको रातो <strong>रोक्नुहोस् (STOP)</strong> बटन थिचेर नियन्त्रण तुरुन्त बन्द गर्न सक्नुहुन्छ।</li>
+                        </ul>
+                      </div>
+
+                      {isAndroidNative && (
+                        <div className="mt-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
+                            <span className={accessibilityOk ? "font-semibold text-emerald-300" : "text-amber-200"}>
+                              {accessibilityOk ? "✓ Accessibility नियन्त्रण सक्रिय छ" : "१. Accessibility सेवा अन गर्नुहोस्"}
+                            </span>
+                            {!accessibilityOk && (
+                              <button
+                                type="button"
+                                onClick={() => window.GChautariAndroid?.openAccessibilitySettings?.()}
+                                className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+                              >
+                                खोल्नुहोस्
+                              </button>
+                            )}
+                          </div>
+                          {!accessibilityOk && (
+                            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+                              <span>Android 13+ मा 'Restricted' देखिए App Settings ▸ माथि ⋮ ▸ Allow restricted settings थिच्नुहोस्</span>
+                              <button
+                                type="button"
+                                onClick={() => window.GChautariAndroid?.openAppSettings?.()}
+                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[10px] font-bold text-slate-950"
+                              >
+                                App Info
+                              </button>
+                            </div>
+                          )}
+                          {!overlayOk && (
+                            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
+                              <span className="text-slate-300">२. अन्य एपमाथि रातो STOP बटन (वैकल्पिक)</span>
+                              <button
+                                type="button"
+                                onClick={() => window.GChautariAndroid?.openOverlaySettings?.()}
+                                className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white"
+                              >
+                                अनुमति
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      <div className="flex flex-col items-center gap-1">
+                      <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-xs text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={legalAgreed}
+                          onChange={(e) => setLegalAgreed(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-white/30 bg-white/10 text-emerald-500"
+                        />
+                        <span>मैले माथिका सर्त पढेँ र स्वेच्छाले Remote Help अनुमति दिन सहमत छु।</span>
+                      </label>
+
+                      <div className="mt-5 flex items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={hangUp}
-                          className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-950/50 transition active:scale-95"
-                          aria-label="कल काट्नुहोस्"
+                          onClick={() => void declinePendingRemoteHelp()}
+                          className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
                         >
-                          <PhoneOff className="h-6 w-6" />
+                          अस्वीकार गर्नुहोस्
                         </button>
-                        <span className="text-[10px] text-rose-200">End</span>
+                        <button
+                          type="button"
+                          disabled={!legalAgreed}
+                          onClick={() => void acceptPendingRemoteHelp()}
+                          className="flex-1 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
+                        >
+                          स्वीकार र सुरु गर्नुहोस्
+                        </button>
                       </div>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>,
