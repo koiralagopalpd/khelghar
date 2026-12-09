@@ -3680,10 +3680,10 @@ if (fs.existsSync(resDir)) {
     path.join(valuesDir, 'colors.xml'),
     `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#0E141B</color>
-    <color name="colorPrimaryDark">#0E141B</color>
+    <color name="colorPrimary">#0A1420</color>
+    <color name="colorPrimaryDark">#0A1420</color>
     <color name="colorAccent">#10B981</color>
-    <color name="splash_bg">#0E141B</color>
+    <color name="splash_bg">#0A1420</color>
 </resources>
 `
   );

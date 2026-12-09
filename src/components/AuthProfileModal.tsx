@@ -367,7 +367,7 @@ export const AuthProfileModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
-      <div className="max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto rounded-2xl border border-emerald-400/25 bg-[#141E2B] p-5 shadow-2xl sm:p-6">
+      <div className="chautari-card max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto rounded-2xl p-5 sm:p-6">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-xl font-semibold text-white">
             {!authUser
@@ -424,7 +424,7 @@ export const AuthProfileModal: React.FC<Props> = ({
             </div>
 
             {/* Login Method Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#0E141B] p-1">
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-emerald-400/15 bg-[#09121C] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -433,8 +433,8 @@ export const AuthProfileModal: React.FC<Props> = ({
                   setInfoMsg('');
                   setUnauthorizedHost('');
                 }}
-                className={`cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors ${
-                  authTab === 'google' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
+                className={`cursor-pointer rounded-lg py-2 text-xs font-bold ${
+                  authTab === 'google' ? 'chautari-btn-primary text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
                 Google (Gmail)
@@ -447,8 +447,8 @@ export const AuthProfileModal: React.FC<Props> = ({
                   setInfoMsg('');
                   setUnauthorizedHost('');
                 }}
-                className={`cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors ${
-                  authTab === 'email' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
+                className={`cursor-pointer rounded-lg py-2 text-xs font-bold ${
+                  authTab === 'email' ? 'chautari-btn-primary text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
                 Email र Password
@@ -460,7 +460,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={loading}
-                className="w-full cursor-pointer rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:brightness-110 disabled:opacity-60"
+                className="chautari-btn-primary w-full cursor-pointer rounded-xl px-4 py-3 text-sm font-bold disabled:opacity-60"
               >
                 {loading ? 'जोडिँदैछ...' : 'Google बाट साइन-इन गर्नुहोस्'}
               </button>

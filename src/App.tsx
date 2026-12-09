@@ -214,8 +214,12 @@ function GameShell() {
       const rootStyle = document.documentElement.style;
       rootStyle.setProperty('--chautari-accent', wp?.accentColor || '#10B981');
       rootStyle.setProperty('--chautari-bubble-me', wp?.bubbleMe || '#0B5D4E');
-      rootStyle.setProperty('--chautari-bubble-peer', wp?.bubblePeer || '#1B2532');
-      rootStyle.setProperty('--chautari-wp-bg', wp?.bgCss || '#0E141B');
+      rootStyle.setProperty('--chautari-bubble-peer', wp?.bubblePeer || '#172536');
+      rootStyle.setProperty(
+        '--chautari-wp-bg',
+        wp?.bgCss ||
+          'radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.20) 0%, transparent 44%), radial-gradient(circle at 12% 88%, rgba(34, 211, 238, 0.14) 0%, transparent 46%), radial-gradient(circle at 52% 42%, rgba(249, 180, 53, 0.05) 0%, transparent 38%), linear-gradient(180deg, #0A1420 0%, #07101A 100%)'
+      );
     } catch {
       // Keep previous config gracefully on offline glitch
     }
@@ -1948,16 +1952,16 @@ function GameShell() {
 
   return (
     <div
-      className="gchautari-app-shell h-full w-full overflow-hidden bg-[#0E141B] text-slate-100 flex flex-col"
+      className="gchautari-app-shell chautari-canopy-bg h-full w-full overflow-hidden bg-[#0A1420] text-slate-100 flex flex-col"
     >
       {activeGame && (
         <>
       {/* Compact Game HUD Header */}
-      <header className="sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 border-b border-white/[0.07] bg-[#141E2B] flex items-center justify-between gap-3 shrink-0 z-50 shadow-[0_8px_30px_rgba(0,0,0,0.22)]">
+      <header className="chautari-topbar sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 flex items-center justify-between gap-3 shrink-0 z-50">
         <button
           type="button"
           onClick={handleExitGame}
-          className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap shrink-0"
+          className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap shrink-0 rounded-xl px-1.5 py-1 hover:bg-white/[0.04]"
         >
           <ChautariLogo size="sm" />
           <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-emerald-100">
@@ -1969,7 +1973,7 @@ function GameShell() {
           <button
             type="button"
             onClick={handleToggleMute}
-            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+            className="chautari-btn-icon h-10 w-10 rounded-xl text-slate-200 flex items-center justify-center cursor-pointer"
             title={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
           >
             {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1978,12 +1982,12 @@ function GameShell() {
           <button
             type="button"
             onClick={() => { setSelectedGameForSocial(null); setShowSocialDrawer(true); }}
-            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="chautari-btn-glass h-10 px-3.5 rounded-xl text-xs font-semibold text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <MessageSquare className="w-4 h-4 text-emerald-400" />
+            <MessageSquare className="w-4 h-4 text-emerald-300" />
             <span className="hidden sm:inline">साथी र च्याट</span>
             {pendingFriendCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px] font-bold">
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
                 {pendingFriendCount}
               </span>
             )}
@@ -1992,7 +1996,7 @@ function GameShell() {
           <button
             type="button"
             onClick={() => setShowAuthModal(true)}
-            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="chautari-btn-primary h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <User className="w-4 h-4" />
             <span>
@@ -2021,7 +2025,7 @@ function GameShell() {
 
       {/* Main Viewport: Either Active Game Board OR Chautari Hub */}
       {activeGame ? (
-        <main className="flex-1 min-h-0 flex items-center justify-center bg-[#0E141B] overflow-hidden relative">
+        <main className="flex-1 min-h-0 flex items-center justify-center bg-[#0A1420] overflow-hidden relative">
           {activeGame === 'pasa_ludo' && (
             <PasaLudoGame
               mode={playMode}

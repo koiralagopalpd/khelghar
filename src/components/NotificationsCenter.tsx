@@ -302,9 +302,9 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         }}
         aria-label="सूचनाहरू (Notifications)"
         title="Notifications"
-        className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/20 bg-white/5 text-emerald-100 hover:bg-white/10 active:bg-white/15"
+        className="chautari-btn-icon relative flex h-10 w-10 items-center justify-center rounded-full text-amber-300"
       >
-        <Bell className="h-5 w-5" />
+        <Bell className="h-4.5 w-4.5" />
         {unread > 0 && (
           <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white shadow">
             {unread > 99 ? '99+' : unread}
@@ -321,8 +321,8 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
               if (e.target === e.currentTarget) setOpen(false);
             }}
           >
-            <section className="animate-sheet-up flex h-[min(88dvh,680px)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-emerald-400/25 bg-[#121B26] text-white shadow-2xl sm:rounded-3xl">
-              <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#162130] px-4 py-3.5">
+            <section className="animate-sheet-up chautari-card flex h-[min(88dvh,680px)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl text-white sm:rounded-3xl">
+              <header className="chautari-topbar flex shrink-0 items-center justify-between gap-3 px-4 py-3.5">
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-white">सूचनाहरू (Notifications)</h2>
                   <p className="text-xs text-slate-400">

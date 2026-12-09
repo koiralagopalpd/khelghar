@@ -229,8 +229,8 @@ export const QrContactModal: React.FC<Props> = ({ open, onClose, currentUser, in
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <section className="animate-sheet-up flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-emerald-400/25 bg-[#121B26] text-white shadow-2xl sm:rounded-3xl">
-        <header className="flex items-center justify-between border-b border-white/10 bg-[#162130] px-4 py-3.5">
+      <section className="animate-sheet-up chautari-card flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl text-white sm:rounded-3xl">
+        <header className="chautari-topbar flex items-center justify-between px-4 py-3.5">
           <div className="flex items-center gap-2.5">
             <QrCode className="h-5 w-5 text-emerald-400" />
             <div>
@@ -241,14 +241,14 @@ export const QrContactModal: React.FC<Props> = ({ open, onClose, currentUser, in
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5 text-slate-300 hover:bg-white/10"
+            className="chautari-btn-icon flex h-9 w-9 items-center justify-center rounded-xl text-slate-200"
             aria-label="बन्द गर्नुहोस्"
           >
             <X className="h-5 w-5" />
           </button>
         </header>
 
-        <div className="flex border-b border-white/10 bg-[#0E1621] p-1.5">
+        <div className="flex gap-1.5 border-b border-emerald-400/15 bg-[#09121C] p-1.5">
           <button
             type="button"
             onClick={() => setTab('my_qr')}

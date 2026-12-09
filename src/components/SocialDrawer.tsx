@@ -1682,61 +1682,67 @@ export const SocialDrawer: React.FC<Props> = ({
         ))}
 
       {isOpen && (
-        <div className="gchautari-social-overlay fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0E141B]">
+        <div className="gchautari-social-overlay chautari-canopy-bg fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0A1420]">
           {!currentUser && (
-            <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#0E141B] text-white">
-              <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#141E2B] px-4 py-3.5 shadow-lg">
+            <main className="chautari-canopy-bg absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto text-white">
+              <header className="chautari-topbar flex items-center justify-between gap-3 px-4 py-3.5">
                 <div className="flex min-w-0 items-center gap-3">
                   <ChautariLogo size="lg" />
                   <div className="min-w-0">
-                    <h1 className="truncate text-base font-black tracking-wide">G CHAUTARI</h1>
-                    <p className="text-[10px] tracking-wider text-emerald-200/70">CONNECT · TALK · SHARE</p>
+                    <h1 className="truncate text-base font-black tracking-wide text-white">G CHAUTARI</h1>
+                    <p className="text-[10px] tracking-[0.18em] text-emerald-300/75">CONNECT · TALK · SHARE</p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={onRequireLogin}
-                  className="shrink-0 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg"
+                  className="chautari-btn-primary shrink-0 rounded-xl px-4 py-2.5 text-xs font-bold"
                 >
                   Login / Sign Up
                 </button>
               </header>
               <section className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-5 py-8">
                 <div className="mb-8 text-center">
-                  <ChautariLogo size="xl" className="mx-auto mb-5 shadow-2xl" />
-                  <p className="mb-2 text-xs font-semibold tracking-[0.24em] text-emerald-200/75">WELCOME TO</p>
-                  <h2 className="text-3xl font-black tracking-tight text-white">G Chautari</h2>
+                  <div className="relative mx-auto mb-5 w-fit">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-4 rounded-full bg-gradient-to-tr from-emerald-500/25 via-cyan-400/20 to-amber-400/20 blur-2xl"
+                    />
+                    <ChautariLogo size="xl" className="relative shadow-2xl ring-1 ring-emerald-300/30" />
+                  </div>
+                  <p className="mb-2 text-xs font-semibold tracking-[0.24em] text-emerald-300/80">WELCOME TO</p>
+                  <h2 className="font-display text-3xl font-black tracking-tight text-white">G Chautari</h2>
                   <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-slate-300">
                     साथीहरूसँग च्याट गर्नुहोस्, आवाज/भिडियो कल गर्नुहोस् र आफ्नो AI साथी G सँग गफ गर्नुहोस्।
                   </p>
                 </div>
                 <div className="grid grid-cols-3 gap-3">
-                  <div className="rounded-2xl border border-sky-300/15 bg-sky-500/10 px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg">
+                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
+                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 to-sky-600 text-white shadow-lg shadow-cyan-500/25">
                       <MessageSquare className="h-6 w-6" />
                     </span>
-                    <strong className="block text-sm">Chat</strong>
-                    <span className="mt-1 block text-[10px] text-sky-100/70">Private & Group</span>
+                    <strong className="block text-sm text-white">Chat</strong>
+                    <span className="mt-1 block text-[10px] text-cyan-200/75">Private &amp; Group</span>
                   </div>
-                  <div className="rounded-2xl border border-emerald-300/15 bg-emerald-500/10 px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-lg">
+                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
+                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-lg shadow-emerald-500/25">
                       <Phone className="h-6 w-6" />
                     </span>
-                    <strong className="block text-sm">Call</strong>
-                    <span className="mt-1 block text-[10px] text-emerald-100/70">Voice & Video</span>
+                    <strong className="block text-sm text-white">Call</strong>
+                    <span className="mt-1 block text-[10px] text-emerald-200/75">Voice &amp; Video</span>
                   </div>
-                  <div className="rounded-2xl border border-violet-300/15 bg-violet-500/10 px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-lg">
+                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
+                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-300 to-amber-500 text-slate-950 shadow-lg shadow-amber-500/25">
                       <Bot className="h-6 w-6" />
                     </span>
-                    <strong className="block text-sm">G</strong>
-                    <span className="mt-1 block text-[10px] text-violet-100/70">AI Companion</span>
+                    <strong className="block text-sm text-white">G</strong>
+                    <span className="mt-1 block text-[10px] text-amber-200/80">AI Companion</span>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={onRequireLogin}
-                  className="mt-8 w-full rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 py-4 text-sm font-bold text-white shadow-xl"
+                  className="chautari-btn-primary mt-8 w-full rounded-2xl py-4 text-sm font-bold tracking-wide"
                 >
                   सुरु गर्नुहोस् · Login / Create Account
                 </button>
@@ -1922,9 +1928,9 @@ export const SocialDrawer: React.FC<Props> = ({
               document.body
             )}
 
-          <div className="gchautari-social-panel flex h-full min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0E141B]">
+          <div className="gchautari-social-panel chautari-canopy-bg flex h-full min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0A1420]">
             {/* Messenger / WhatsApp Header */}
-            <header className="sticky top-0 z-30 flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#141E2B] px-3 py-2.5 shadow-[0_4px_16px_rgba(0,0,0,0.22)]">
+            <header className="chautari-topbar sticky top-0 z-30 flex w-full min-w-0 shrink-0 items-center justify-between gap-2 px-3 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 {tab === 'chat' && !childMode && (
                   <button
@@ -1934,7 +1940,7 @@ export const SocialDrawer: React.FC<Props> = ({
                       setTab('friends');
                     }}
                     aria-label="साथी सूचीमा फर्कनुहोस्"
-                    className="-ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-200 active:bg-white/10"
+                    className="chautari-btn-icon -ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-100"
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
@@ -1996,7 +2002,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         setQrInitialTab('my_qr');
                         setShowQrModal(true);
                       }}
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-emerald-300 hover:bg-white/15"
+                      className="chautari-btn-icon flex h-10 w-10 items-center justify-center rounded-full text-emerald-300"
                       aria-label="QR कोडबाट साथी थप्नुहोस्"
                       title="QR कोड"
                     >
@@ -2009,7 +2015,7 @@ export const SocialDrawer: React.FC<Props> = ({
                         setProductivityTab('saved');
                         setShowProductivityModal(true);
                       }}
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-cyan-300 hover:bg-white/15"
+                      className="chautari-btn-icon flex h-10 w-10 items-center justify-center rounded-full text-cyan-300"
                       aria-label="Saved Messages र Reminders"
                       title="Saved, Auto-Send & Events"
                     >
@@ -2239,38 +2245,40 @@ export const SocialDrawer: React.FC<Props> = ({
 
             {/* Chats / Group Rooms Segmented Switch */}
             {currentUser && tab !== 'chat' && (
-              <div className="grid grid-cols-2 gap-2 border-b border-white/[0.06] bg-[#121A24] px-3 py-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setTab('friends');
-                  }}
-                  className={`flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold transition ${
-                    tab === 'friends'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <MessageSquare className="h-4 w-4" />
-                  <span>Chats</span>
-                  {incomingRequests.length > 0 && (
-                    <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {incomingRequests.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    onOpenMultiplayer();
-                  }}
-                  className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/[0.04] text-xs font-semibold text-slate-200 transition hover:bg-white/[0.08]"
-                >
-                  <Users className="h-4 w-4 text-emerald-300" />
-                  <span>Group Rooms</span>
-                </button>
+              <div className="border-b border-emerald-400/10 bg-[#0D1724]/95 px-3 py-2">
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-emerald-400/15 bg-[#09121C] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setTab('friends');
+                    }}
+                    className={`flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-bold ${
+                      tab === 'friends'
+                        ? 'chautari-btn-primary text-white'
+                        : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4" />
+                    <span>Chats</span>
+                    {incomingRequests.length > 0 && (
+                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {incomingRequests.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      onOpenMultiplayer();
+                    }}
+                    className="chautari-btn-glass flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold text-slate-200"
+                  >
+                    <Users className="h-4 w-4 text-cyan-300" />
+                    <span>Group Rooms</span>
+                  </button>
+                </div>
               </div>
             )}
 

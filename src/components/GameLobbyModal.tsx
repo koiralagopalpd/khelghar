@@ -243,11 +243,11 @@ export const GameLobbyModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-[#0E141B]/95 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-emerald-500/25 bg-[#141E2B] p-3.5 shadow-2xl">
+    <div className="fixed inset-0 z-[70] bg-[#0A1420]/92 backdrop-blur-sm flex items-center justify-center p-3">
+      <div className="chautari-card w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl p-3.5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-bold text-emerald-100">Group Chat Room</h2>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-white/10 hover:text-white" aria-label="बन्द गर्नुहोस्">
+          <button type="button" onClick={onClose} className="chautari-btn-icon p-1.5 rounded-lg text-slate-300 hover:text-white" aria-label="बन्द गर्नुहोस्">
             <X className="w-4 h-4" />
           </button>
         </div>
