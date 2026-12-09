@@ -2569,10 +2569,10 @@ public class MainActivity extends BridgeActivity {
                 if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
                     activeScreenShare = true;
                     ScreenCaptureService.startCapture(getApplicationContext(), result.getResultCode(), result.getData());
-                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":true}");
+                    dispatchBooleanState("khelghar:native-screen-state", "sharing", true, null);
                 } else {
                     activeScreenShare = false;
-                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false,\"error\":\"Screen share permission denied\"}");
+                    dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share permission denied");
                 }
             }
         );
@@ -2593,12 +2593,17 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onStopped() {
                 activeScreenShare = false;
-                dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false}");
+                dispatchBooleanState("khelghar:native-screen-state", "sharing", false, null);
             }
         });
 
         RemoteHelpOverlayService.setStopListener(() -> {
-            dispatchNativeEvent("khelghar:remote-help-stopped", "{\"reason\":\"local_stop\"}");
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("reason", "local_stop");
+                dispatchNativeEvent("khelghar:remote-help-stopped", obj.toString());
+            } catch (Throwable ignored) {
+            }
         });
 
         IncomingCallHelper.ensureNotificationChannels(this);
@@ -2620,6 +2625,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         dispatchRouteIntent(getIntent());
+    }
+
+    private void dispatchBooleanState(String eventName, String key, boolean value, String errorMsg) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put(key, value);
+            if (errorMsg != null && !errorMsg.isEmpty()) {
+                obj.put("error", errorMsg);
+            }
+            dispatchNativeEvent(eventName, obj.toString());
+        } catch (Throwable ignored) {
+        }
     }
 
     private void dispatchNativeEvent(String eventName, String jsonDetail) {
@@ -2765,7 +2782,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
-        dispatchNativeEvent("khelghar:pip-changed", isInPictureInPictureMode ? "{\"inPiP\":true}" : "{\"inPiP\":false}");
+        dispatchBooleanState("khelghar:pip-changed", "inPiP", isInPictureInPictureMode, null);
     }
 
     @Override
@@ -3101,7 +3118,7 @@ public class MainActivity extends BridgeActivity {
                     if (mpm == null) return;
                     screenCaptureLauncher.launch(mpm.createScreenCaptureIntent());
                 } catch (Throwable ignored) {
-                    dispatchNativeEvent("khelghar:native-screen-state", "{\"sharing\":false,\"error\":\"Screen share उपलब्ध छैन\"}");
+                    dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share उपलब्ध छैन");
                 }
             });
         }
