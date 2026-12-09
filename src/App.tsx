@@ -70,6 +70,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProfileModal } from './components/AuthProfileModal';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
+import { ChautariLogo } from './components/ChautariLogo';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { SocialDrawer } from './components/SocialDrawer';
 import { GameLobbyModal, buildRoomInitialState } from './components/GameLobbyModal';
@@ -1958,11 +1959,7 @@ function GameShell() {
           onClick={handleExitGame}
           className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap shrink-0"
         >
-          <svg viewBox="0 0 36 36" className="w-8 h-8 shrink-0" aria-hidden="true">
-            <rect x="2" y="2" width="32" height="32" rx="8" fill="#0E141B" stroke="#10B981" strokeWidth="2" />
-            <path d="M18 7 L28 18 L18 29 L8 18 Z" fill="none" stroke="#22D3EE" strokeWidth="1.8" />
-            <circle cx="18" cy="18" r="4" fill="#10B981" />
-          </svg>
+          <ChautariLogo size="sm" />
           <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-emerald-100">
             G CHAUTARI
           </span>

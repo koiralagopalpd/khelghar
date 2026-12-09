@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
+import { ChautariLogo } from './ChautariLogo';
 import {
   ArrowLeft,
   Bookmark,
@@ -1686,9 +1687,7 @@ export const SocialDrawer: React.FC<Props> = ({
             <main className="absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto bg-[#0E141B] text-white">
               <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#141E2B] px-4 py-3.5 shadow-lg">
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/30 bg-gradient-to-br from-emerald-500/25 via-cyan-500/20 to-violet-500/30 text-xl font-black text-emerald-100 shadow-lg">
-                    G
-                  </div>
+                  <ChautariLogo size="lg" />
                   <div className="min-w-0">
                     <h1 className="truncate text-base font-black tracking-wide">G CHAUTARI</h1>
                     <p className="text-[10px] tracking-wider text-emerald-200/70">CONNECT · TALK · SHARE</p>
@@ -1704,9 +1703,7 @@ export const SocialDrawer: React.FC<Props> = ({
               </header>
               <section className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-5 py-8">
                 <div className="mb-8 text-center">
-                  <div className="mx-auto mb-5 flex h-24 w-24 items-center justify-center rounded-[2rem] border border-emerald-300/25 bg-gradient-to-br from-emerald-400/20 via-cyan-500/20 to-violet-500/25 text-5xl font-black text-emerald-100 shadow-2xl">
-                    G
-                  </div>
+                  <ChautariLogo size="xl" className="mx-auto mb-5 shadow-2xl" />
                   <p className="mb-2 text-xs font-semibold tracking-[0.24em] text-emerald-200/75">WELCOME TO</p>
                   <h2 className="text-3xl font-black tracking-tight text-white">G Chautari</h2>
                   <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-slate-300">
@@ -1943,9 +1940,7 @@ export const SocialDrawer: React.FC<Props> = ({
                   </button>
                 )}
                 {tab !== 'chat' ? (
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/25 bg-gradient-to-br from-emerald-500/25 via-cyan-500/20 to-violet-500/25 text-lg font-black text-emerald-100">
-                    G
-                  </div>
+                  <ChautariLogo size="md" />
                 ) : activeFriend ? (
                   <div className="relative shrink-0">
                     <AvatarBadge

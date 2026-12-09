@@ -3499,12 +3499,24 @@ if (fs.existsSync(resDir)) {
     `<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24"
+    android:viewportWidth="108"
+    android:viewportHeight="108"
     android:tint="#FFFFFF">
-    <path
-        android:fillColor="@android:color/white"
-        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,17.5c-3.04,0 -5.5,-2.46 -5.5,-5.5S8.96,6.5 12,6.5c1.48,0 2.75,0.58 3.69,1.52l-1.5,1.44C13.6,8.88 12.86,8.5 12,8.5c-1.93,0 -3.5,1.57 -3.5,3.5s1.57,3.5 3.5,3.5c1.56,0 2.75,-0.92 3.12,-2.25H12v-1.95h5.34c0.07,0.34 0.11,0.7 0.11,1.1C17.45,15.54 15.17,17.5 12,17.5z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="1.45"
+        android:scaleY="1.45">
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M75.1,52.0 H57.5 V58.5 H66.8 A14.0,14.0 0 1,1 65.2,49.2 L74.4,49.2 A22.5,22.5 0 0,0 70.2,41.0 C75.2,37.8 78.2,32.6 78.6,26.4 C72.8,27.4 68.5,31.2 66.2,37.8 A22.5,22.5 0 1,0 34.1,68.3 L29.5,79.0 L40.5,74.8 A22.5,22.5 0 0,0 75.5,56.0 A22.5,22.5 0 0,0 75.1,52.0 Z" />
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M65.6,35.8 C65.8,31.0 63.4,27.4 59.8,26.0 C60.0,30.2 62.2,34.0 65.6,35.8 Z" />
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M51.5,51.2 A4.3,4.3 0 1,0 51.5,59.8 A4.3,4.3 0 1,0 51.5,51.2 Z" />
+    </group>
 </vector>
 `
   );
@@ -3562,9 +3574,9 @@ if (fs.existsSync(resDir)) {
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#0E141B" android:pathData="M0,0h108v108h-108z" />
-    <path android:fillColor="#10B981" android:fillAlpha="0.32" android:pathData="M0,0L108,0L108,58Q54,82 0,48Z" />
-    <path android:fillColor="#0E7490" android:fillAlpha="0.28" android:pathData="M0,108L108,108L108,54Q54,76 0,92Z" />
+    <path android:fillColor="#0A1420" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#10B981" android:fillAlpha="0.14" android:pathData="M0,0L108,0L108,46Q54,68 0,38Z" />
+    <path android:fillColor="#0891B2" android:fillAlpha="0.14" android:pathData="M0,108L108,108L108,64Q54,82 0,94Z" />
 </vector>
 `
   );
@@ -3574,19 +3586,82 @@ if (fs.existsSync(resDir)) {
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#141E2B"
-        android:strokeColor="#10B981"
-        android:strokeWidth="2.5"
-        android:pathData="M54,22C71.67,22 86,36.33 86,54C86,71.67 71.67,86 54,86C36.33,86 22,71.67 22,54C22,36.33 36.33,22 54,22Z" />
-    <path
-        android:fillColor="#F8FAFC"
-        android:pathData="M66.2,52.2H54.5V58.8H60.8C59.8,63.2 56.1,66.1 51.3,66.1C45.3,66.1 40.9,61.4 40.9,54C40.9,46.6 45.4,41.9 51.5,41.9C55.4,41.9 58.3,43.5 60.2,46.1L65.4,41.6C62.1,37.3 57.3,35 51.4,35C41.1,35 33.4,42.8 33.4,54C33.4,65.2 41,73 51.2,73C61.5,73 68,65.9 68,55.2C68,54.1 67.6,52.2 66.2,52.2Z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <path
+            android:fillColor="#F59E0B"
+            android:fillAlpha="0.22"
+            android:pathData="M51.5,48.2 A7.3,7.3 0 1,0 51.5,62.8 A7.3,7.3 0 1,0 51.5,48.2 Z" />
+        <path
+            android:fillColor="#F9B435"
+            android:pathData="M51.5,51.2 A4.3,4.3 0 1,0 51.5,59.8 A4.3,4.3 0 1,0 51.5,51.2 Z" />
+        <path
+            android:fillColor="#18D0A8"
+            android:pathData="M75.1,52.0 H57.5 V58.5 H66.8 A14.0,14.0 0 1,1 65.2,49.2 L74.4,49.2 A22.5,22.5 0 0,0 70.2,41.0 C75.2,37.8 78.2,32.6 78.6,26.4 C72.8,27.4 68.5,31.2 66.2,37.8 A22.5,22.5 0 1,0 34.1,68.3 L29.5,79.0 L40.5,74.8 A22.5,22.5 0 0,0 75.5,56.0 A22.5,22.5 0 0,0 75.1,52.0 Z" />
+        <path
+            android:fillColor="#34D399"
+            android:pathData="M65.6,35.8 C65.8,31.0 63.4,27.4 59.8,26.0 C60.0,30.2 62.2,34.0 65.6,35.8 Z" />
+    </group>
+</vector>
+`;
+
+  const foregroundVectorV24 = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <path
+            android:fillColor="#F59E0B"
+            android:fillAlpha="0.24"
+            android:pathData="M51.5,48.2 A7.3,7.3 0 1,0 51.5,62.8 A7.3,7.3 0 1,0 51.5,48.2 Z" />
+        <path
+            android:fillColor="#F9B435"
+            android:pathData="M51.5,51.2 A4.3,4.3 0 1,0 51.5,59.8 A4.3,4.3 0 1,0 51.5,51.2 Z" />
+        <path
+            android:pathData="M75.1,52.0 H57.5 V58.5 H66.8 A14.0,14.0 0 1,1 65.2,49.2 L74.4,49.2 A22.5,22.5 0 0,0 70.2,41.0 C75.2,37.8 78.2,32.6 78.6,26.4 C72.8,27.4 68.5,31.2 66.2,37.8 A22.5,22.5 0 1,0 34.1,68.3 L29.5,79.0 L40.5,74.8 A22.5,22.5 0 0,0 75.5,56.0 A22.5,22.5 0 0,0 75.1,52.0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="29"
+                    android:startY="26"
+                    android:endX="78"
+                    android:endY="79"
+                    android:type="linear">
+                    <item android:offset="0" android:color="#34D399" />
+                    <item android:offset="0.52" android:color="#10B981" />
+                    <item android:offset="1" android:color="#22D3EE" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M65.6,35.8 C65.8,31.0 63.4,27.4 59.8,26.0 C60.0,30.2 62.2,34.0 65.6,35.8 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="59"
+                    android:startY="26"
+                    android:endX="66"
+                    android:endY="36"
+                    android:type="linear">
+                    <item android:offset="0" android:color="#6EE7B7" />
+                    <item android:offset="1" android:color="#10B981" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
 </vector>
 `;
   fs.writeFileSync(path.join(drawableDir, 'ic_launcher_foreground.xml'), foregroundVector);
-  fs.writeFileSync(path.join(drawableV24Dir, 'ic_launcher_foreground.xml'), foregroundVector);
+  fs.writeFileSync(path.join(drawableV24Dir, 'ic_launcher_foreground.xml'), foregroundVectorV24);
   fs.writeFileSync(path.join(drawableDir, 'ic_splash_logo.xml'), foregroundVector);
+  fs.writeFileSync(path.join(drawableV24Dir, 'ic_splash_logo.xml'), foregroundVectorV24);
 
   const splashLayerXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
