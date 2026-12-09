@@ -13,6 +13,7 @@ on:
       - 'capacitor.config.json'
       - 'worker/**'
       - 'scripts/**'
+      - 'helper-android/**'
       - 'vite.config.ts'
       - '.github/workflows/android-apk.yml'
 
@@ -189,7 +190,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare public auto-update manifest and APK asset
+      - name: Build Control Helper APK (signed with same keystore)
+        shell: bash
+        env:
+          RELEASE_READY: ${{ steps.signing.outputs.enabled }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          cp android/gradlew helper-android/gradlew
+          rm -rf helper-android/gradle
+          cp -r android/gradle helper-android/gradle
+          chmod +x helper-android/gradlew
+          cd helper-android
+          ./gradlew assembleDebug --stacktrace
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          if [ "${RELEASE_READY:-false}" = "true" ]; then
+            KEYSTORE_PATH="/tmp/gchautari-helper-release.jks"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+            trap 'rm -f "$KEYSTORE_PATH"' EXIT
+            ./gradlew assembleRelease --stacktrace \
+              -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
+            test -s app/build/outputs/apk/release/app-release.apk
+          fi
+
+      - name: Prepare public auto-update manifest and APK assets
         shell: bash
         env:
           RELEASE_READY: ${{ steps.signing.outputs.enabled }}
@@ -200,14 +232,18 @@ jobs:
           mkdir -p dist-apk
           if [ "${RELEASE_READY:-false}" = "true" ] && [ -s android/app/build/outputs/apk/release/app-release.apk ]; then
             cp android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-latest.apk
+            cp helper-android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-helper-latest.apk
             CHANNEL="release"
           else
             cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-latest.apk
+            cp helper-android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-helper-latest.apk
             CHANNEL="debug"
           fi
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           SIGNING_SHA256="$("$APKSIGNER" verify --print-certs dist-apk/g-chautari-latest.apk | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f' || true)"
-          echo "APK signing SHA-256: ${SIGNING_SHA256:-unknown}"
+          HELPER_SHA256="$("$APKSIGNER" verify --print-certs dist-apk/g-chautari-helper-latest.apk | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f' || true)"
+          echo "Main APK signing SHA-256: ${SIGNING_SHA256:-unknown}"
+          echo "Helper APK signing SHA-256: ${HELPER_SHA256:-unknown}"
           CHANNEL="$CHANNEL" SIGNING_SHA256="$SIGNING_SHA256" node -e '
             const fs = require("fs");
             const manifest = {
@@ -216,7 +252,8 @@ jobs:
               channel: process.env.CHANNEL || "debug",
               signingSha256: String(process.env.SIGNING_SHA256 || ""),
               downloadUrl: "https://github.com/${{ github.repository }}/releases/download/android-latest/g-chautari-latest.apk",
-              notes: "G CHAUTARI को नयाँ Android अपडेट उपलब्ध छ।",
+              helperDownloadUrl: "https://github.com/${{ github.repository }}/releases/download/android-latest/g-chautari-helper-latest.apk",
+              notes: "G CHAUTARI को नयाँ Play Protect-Safe अपडेट तयार छ।",
               updatedAt: new Date().toISOString()
             };
             fs.writeFileSync("dist-apk/update-manifest.json", JSON.stringify(manifest, null, 2));
@@ -230,10 +267,10 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest dist-apk/g-chautari-latest.apk dist-apk/update-manifest.json --clobber
-            gh release edit android-latest --title "G CHAUTARI Android v${VERSION_NAME}" --notes "Latest G CHAUTARI Android build (v${VERSION_NAME})."
+            gh release upload android-latest dist-apk/g-chautari-latest.apk dist-apk/g-chautari-helper-latest.apk dist-apk/update-manifest.json --clobber
+            gh release edit android-latest --title "G CHAUTARI Android v${VERSION_NAME}" --notes "Latest G CHAUTARI Android build (v${VERSION_NAME}) + optional Control Helper plugin."
           else
-            gh release create android-latest dist-apk/g-chautari-latest.apk dist-apk/update-manifest.json \
+            gh release create android-latest dist-apk/g-chautari-latest.apk dist-apk/g-chautari-helper-latest.apk dist-apk/update-manifest.json \
               --title "G CHAUTARI Android v${VERSION_NAME}" \
-              --notes "Latest G CHAUTARI Android build (v${VERSION_NAME})."
+              --notes "Latest G CHAUTARI Android build (v${VERSION_NAME}) + optional Control Helper plugin."
           fi

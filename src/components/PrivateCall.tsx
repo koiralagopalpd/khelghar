@@ -54,11 +54,15 @@ declare global {
       requestScreenShare?: () => void;
       stopScreenShare?: () => void;
       isScreenSharing?: () => boolean;
+      isHelperInstalled?: () => boolean;
       isAccessibilityEnabled?: () => boolean;
+      openHelperApp?: () => void;
+      openHelperAppSettings?: () => void;
       openAccessibilitySettings?: () => void;
       canDrawOverlays?: () => boolean;
       openOverlaySettings?: () => void;
       openAppSettings?: () => void;
+      startApkUpdate?: (downloadUrl: string) => void;
       setRemoteHelpActive?: (active: boolean, peerName: string) => void;
       performRemoteGesture?: (jsonPayload: string) => boolean;
     };
@@ -391,6 +395,7 @@ export const PrivateCall: React.FC<{
   const [remoteRole, setRemoteRole] = useState<RemoteRole>("none");
   const [pendingRemoteReq, setPendingRemoteReq] = useState<{ fromName: string } | null>(null);
   const [legalAgreed, setLegalAgreed] = useState(false);
+  const [helperInstalled, setHelperInstalled] = useState(false);
   const [accessibilityOk, setAccessibilityOk] = useState(false);
   const [overlayOk, setOverlayOk] = useState(false);
   const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -433,6 +438,7 @@ export const PrivateCall: React.FC<{
 
   const refreshNativeRemotePerms = () => {
     try {
+      setHelperInstalled(Boolean(window.GChautariAndroid?.isHelperInstalled?.()));
       setAccessibilityOk(Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.()));
       setOverlayOk(Boolean(window.GChautariAndroid?.canDrawOverlays?.()));
     } catch {}
@@ -1482,11 +1488,8 @@ export const PrivateCall: React.FC<{
   const acceptPendingRemoteHelp = async () => {
     const active = callRef.current;
     if (!active || !legalAgreed) return;
-    if (isAndroidNative && !window.GChautariAndroid?.isAccessibilityEnabled?.()) {
-      setNotice("पहिले तलको 'Accessibility अनुमति दिनुहोस्' बटनबाट G CHAUTARI Remote Help अन गर्नुहोस्।");
-      return;
-    }
     triggerHaptic("success");
+    const fullControl = Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.());
     try {
       window.GChautariAndroid?.setRemoteHelpActive?.(true, pendingRemoteReq?.fromName || friend.displayName);
       setPendingRemoteReq(null);
@@ -1496,7 +1499,11 @@ export const PrivateCall: React.FC<{
       if (!isScreenSharing && window.GChautariAndroid?.requestScreenShare) {
         window.GChautariAndroid.requestScreenShare();
       }
-      setNotice("Remote Help सक्रिय भयो — तपाईं जुनसुकै बेला रातो STOP बटन थिचेर रोक्न सक्नुहुन्छ।");
+      setNotice(
+        fullControl
+          ? "Full Remote Help सक्रिय भयो — जुनसुकै बेला रातो STOP बटन थिचेर रोक्न सक्नुहुन्छ।"
+          : "Live Pointer Guide सक्रिय भयो — साथीले देखाएको ठाउँमा तपाईंको स्क्रिनमा चिन्ह देखिनेछ।"
+      );
     } catch (e) {
       setRemoteRole("none");
       window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
@@ -2192,40 +2199,68 @@ export const PrivateCall: React.FC<{
                       {isAndroidNative && (
                         <div className="mt-3 space-y-2">
                           <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
-                            <span className={accessibilityOk ? "font-semibold text-emerald-300" : "text-amber-200"}>
-                              {accessibilityOk ? "✓ Accessibility नियन्त्रण सक्रिय छ" : "१. Accessibility सेवा अन गर्नुहोस्"}
+                            <span className={overlayOk ? "font-semibold text-emerald-300" : "text-amber-200"}>
+                              {overlayOk
+                                ? "✓ Live Pointer गाइड र STOP बटन सक्रिय छ"
+                                : "१. अन्य एपमाथि Pointer र STOP बटन (अनुमति)"}
                             </span>
-                            {!accessibilityOk && (
-                              <button
-                                type="button"
-                                onClick={() => window.GChautariAndroid?.openAccessibilitySettings?.()}
-                                className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
-                              >
-                                खोल्नुहोस्
-                              </button>
-                            )}
-                          </div>
-                          {!accessibilityOk && (
-                            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
-                              <span>Android 13+ मा 'Restricted' देखिए App Settings ▸ माथि ⋮ ▸ Allow restricted settings थिच्नुहोस्</span>
-                              <button
-                                type="button"
-                                onClick={() => window.GChautariAndroid?.openAppSettings?.()}
-                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[10px] font-bold text-slate-950"
-                              >
-                                App Info
-                              </button>
-                            </div>
-                          )}
-                          {!overlayOk && (
-                            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
-                              <span className="text-slate-300">२. अन्य एपमाथि रातो STOP बटन (वैकल्पिक)</span>
+                            {!overlayOk && (
                               <button
                                 type="button"
                                 onClick={() => window.GChautariAndroid?.openOverlaySettings?.()}
-                                className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white"
+                                className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
                               >
-                                अनुमति
+                                अन गर्नुहोस्
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
+                            <span className={accessibilityOk ? "font-semibold text-emerald-300" : "text-slate-300"}>
+                              {accessibilityOk
+                                ? "✓ पूरा टच कन्ट्रोल (Helper) सक्रिय छ"
+                                : helperInstalled
+                                  ? "२. वैकल्पिक: Helper Accessibility अन गर्नुहोस्"
+                                  : "२. वैकल्पिक: पूरा टच कन्ट्रोल (Helper प्लगइन)"}
+                            </span>
+                            {!accessibilityOk && (
+                              helperInstalled ? (
+                                <button
+                                  type="button"
+                                  onClick={() => window.GChautariAndroid?.openHelperApp?.()}
+                                  className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+                                >
+                                  खोल्नुहोस्
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const helperUrl = "https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/g-chautari-helper-latest.apk";
+                                    if (window.GChautariAndroid?.startApkUpdate) {
+                                      window.GChautariAndroid.startApkUpdate(helperUrl);
+                                      setNotice("G CHAUTARI Control Helper डाउनलोड हुँदैछ…");
+                                    } else {
+                                      window.open(helperUrl, "_blank", "noopener,noreferrer");
+                                    }
+                                  }}
+                                  className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+                                >
+                                  डाउनलोड
+                                </button>
+                              )
+                            )}
+                          </div>
+
+                          {helperInstalled && !accessibilityOk && (
+                            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+                              <span>Android 13+ मा 'Restricted' देखिए Helper App Settings ▸ माथि ⋮ ▸ Allow restricted settings थिच्नुहोस्</span>
+                              <button
+                                type="button"
+                                onClick={() => window.GChautariAndroid?.openHelperAppSettings?.()}
+                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[10px] font-bold text-slate-950"
+                              >
+                                App Info
                               </button>
                             </div>
                           )}

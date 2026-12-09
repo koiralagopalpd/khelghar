@@ -1,0 +1,30 @@
+apply plugin: 'com.android.application'
+
+def helperVersionCode = (System.getenv("ANDROID_VERSION_CODE") ?: "1").isInteger()
+    ? System.getenv("ANDROID_VERSION_CODE").toInteger()
+    : 1
+def helperVersionName = System.getenv("ANDROID_VERSION_NAME") ?: "1.0.1"
+
+android {
+    namespace "com.gchautari.helper"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.gchautari.helper"
+        minSdk 23
+        targetSdk 35
+        versionCode helperVersionCode
+        versionName helperVersionName
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}

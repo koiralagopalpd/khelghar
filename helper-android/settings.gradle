@@ -1,0 +1,2 @@
+rootProject.name = 'GChautariHelper'
+include ':app'

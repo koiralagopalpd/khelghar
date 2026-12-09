@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">G CHAUTARI Helper</string>
+    <string name="accessibility_service_label">G CHAUTARI Control Helper</string>
+    <string name="remote_accessibility_desc">G CHAUTARI को मुख्य एपमा स्पष्ट अनुमति दिएपछि मात्र साथीलाई फोन चलाउन सुरक्षित मद्दत गर्छ। यो प्लगइन इन्टरनेटबिना फोनभित्रै काम गर्छ।</string>
+</resources>
