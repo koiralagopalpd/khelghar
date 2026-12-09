@@ -221,6 +221,23 @@ jobs:
             test -s app/build/outputs/apk/release/app-release.apk
           fi
 
+      - name: Upload Helper debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: g-chautari-helper-android-debug
+          path: helper-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Helper signed release APK
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: g-chautari-helper-android-release
+          path: helper-android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Prepare public auto-update manifest and APK assets
         shell: bash
         env:
