@@ -41,6 +41,7 @@ export interface AppFeatures {
   gamesEnabled: boolean;
   registrationEnabled: boolean;
   defaultMaxGroupsPerUser?: number;
+  dailyWallpaperLimit?: number;
 }
 
 export interface SocialGroupRoom {
@@ -136,10 +137,18 @@ export interface WallpaperPreset {
   createdAt?: number;
 }
 
+export interface WallpaperQuota {
+  dailyLimit: number;
+  usedToday: number;
+  remainingToday: number;
+}
+
 export interface AppConfigResponse {
   features: AppFeatures;
   wallpapers: WallpaperPreset[];
   selectedWallpaper: WallpaperPreset | null;
+  roomWallpapers?: Record<string, string>;
+  wallpaperQuota?: WallpaperQuota;
   serverNow: number;
 }
 

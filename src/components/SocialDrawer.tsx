@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Flag,
   Gamepad2,
+  Image as ImageIcon,
   MapPin,
   MessageSquare,
   MoreVertical,
@@ -53,6 +54,7 @@ import {
   LocationSharePayload,
   UserProfile,
   WallpaperPreset,
+  WallpaperQuota,
 } from '../types/game';
 import {
   blockUser,
@@ -98,6 +100,7 @@ import { GOnboarding } from './GOnboarding';
 import { GVoiceChatBar, speakGText, stopGSpeech } from './GVoiceChatBar';
 import { QrContactModal } from './QrContactModal';
 import { ChatProductivityModal } from './ChatProductivityModal';
+import { WallpaperPickerModal } from './WallpaperPickerModal';
 import { apiUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 
 const KHELGHAR_CONTACT: UserProfile = {
@@ -435,6 +438,10 @@ interface Props {
   onStartAiGame: (gameType: GameType) => void;
   appFeatures?: AppFeatures | null;
   selectedWallpaper?: WallpaperPreset | null;
+  wallpapers?: WallpaperPreset[];
+  roomWallpapers?: Record<string, string>;
+  wallpaperQuota?: WallpaperQuota | null;
+  onSelectRoomWallpaper?: (wallpaperId: string, roomKey: string) => Promise<void>;
   pendingAddUsername?: string | null;
   onClearPendingAddUsername?: () => void;
   qrOpenSignal?: number;
@@ -459,6 +466,10 @@ export const SocialDrawer: React.FC<Props> = ({
   onStartAiGame,
   appFeatures = null,
   selectedWallpaper = null,
+  wallpapers = [],
+  roomWallpapers = {},
+  wallpaperQuota = null,
+  onSelectRoomWallpaper,
   pendingAddUsername = null,
   onClearPendingAddUsername,
   qrOpenSignal = 0,
@@ -512,6 +523,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showChatMenu, setShowChatMenu] = useState(false);
   const [showMusicBar, setShowMusicBar] = useState(false);
+  const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const chatMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const [deletingChat, setDeletingChat] = useState(false);
@@ -2134,6 +2146,19 @@ export const SocialDrawer: React.FC<Props> = ({
                               <Gamepad2 className="h-4 w-4" />
                               खेल अनुरोध
                             </button>
+                            {wallpapers.length > 0 && onSelectRoomWallpaper && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowChatMenu(false);
+                                  setShowWallpaperPicker(true);
+                                }}
+                                className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-cyan-200 hover:bg-cyan-500/15"
+                              >
+                                <ImageIcon className="h-4 w-4" />
+                                Wallpaper छान्नुहोस्
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={deletingChat}
@@ -2688,15 +2713,24 @@ export const SocialDrawer: React.FC<Props> = ({
                       )}
 
                       {/* Conversation Feed */}
+                      {(() => {
+                        const activeChatKey =
+                          currentUser && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid
+                            ? 'chat:' + [currentUser.uid, activeFriend.uid].sort().join('_')
+                            : '';
+                        const roomWpId = activeChatKey ? roomWallpapers[activeChatKey] || '' : '';
+                        const activeChatWallpaper =
+                          (roomWpId && wallpapers.find((w) => w.id === roomWpId)) || selectedWallpaper || null;
+                        return (
                       <div
                         ref={feedRef}
                         className="min-h-0 w-full min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl px-1.5 py-2"
                         style={
-                          activeFriend.uid !== KHELGHAR_CONTACT.uid && selectedWallpaper
+                          activeFriend.uid !== KHELGHAR_CONTACT.uid && activeChatWallpaper
                             ? {
-                                background: selectedWallpaper.imageUrl
-                                  ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(selectedWallpaper.imageUrl)}) center/cover no-repeat`
-                                  : selectedWallpaper.bgCss,
+                                background: activeChatWallpaper.imageUrl
+                                  ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(activeChatWallpaper.imageUrl)}) center/cover no-repeat`
+                                  : activeChatWallpaper.bgCss,
                               }
                             : undefined
                         }
@@ -2843,11 +2877,11 @@ export const SocialDrawer: React.FC<Props> = ({
                                           : 'rounded-bl-sm border border-white/[0.06] bg-[#1B2532] text-[#EDF2F7]'
                                     }`}
                                     style={
-                                      !isGMessage && selectedWallpaper
+                                      !isGMessage && activeChatWallpaper
                                         ? {
                                             backgroundColor: isMe
-                                              ? selectedWallpaper.bubbleMe
-                                              : selectedWallpaper.bubblePeer,
+                                              ? activeChatWallpaper.bubbleMe
+                                              : activeChatWallpaper.bubblePeer,
                                           }
                                         : undefined
                                     }
@@ -3100,6 +3134,8 @@ export const SocialDrawer: React.FC<Props> = ({
                         )}
                         <div ref={messagesEndRef} />
                       </div>
+                        );
+                      })()}
 
                       {activeFriend.uid === KHELGHAR_CONTACT.uid && gVoiceOpen && (
                         <GVoiceChatBar
@@ -3387,6 +3423,24 @@ export const SocialDrawer: React.FC<Props> = ({
           }}
         />
       )}
+
+      {currentUser && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && onSelectRoomWallpaper && (() => {
+        const activeChatKey = 'chat:' + [currentUser.uid, activeFriend.uid].sort().join('_');
+        const overrideId = roomWallpapers[activeChatKey] || '';
+        const currentWp = (overrideId && wallpapers.find((w) => w.id === overrideId)) || selectedWallpaper || null;
+        return (
+          <WallpaperPickerModal
+            isOpen={showWallpaperPicker}
+            onClose={() => setShowWallpaperPicker(false)}
+            title={`${activeFriend.displayName} सँगको Wallpaper`}
+            wallpapers={wallpapers}
+            activeWallpaperId={currentWp?.id || ''}
+            hasCustomRoomOverride={Boolean(overrideId)}
+            quota={wallpaperQuota}
+            onSelect={(wpId) => onSelectRoomWallpaper(wpId, activeChatKey)}
+          />
+        );
+      })()}
     </>
   );
 };

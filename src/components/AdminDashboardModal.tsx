@@ -342,6 +342,26 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                     />
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0D141F] px-3 py-2.5">
+                    <div>
+                      <div className="text-xs font-semibold">दैनिक Wallpaper परिवर्तन सीमा</div>
+                      <div className="text-[11px] text-slate-400">प्रयोगकर्ताले दैनिक कति पल्ट Wallpaper बदल्न पाउँछन् (० = बन्द)</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={features.dailyWallpaperLimit ?? 5}
+                      onChange={(e) =>
+                        setFeatures({
+                          ...features,
+                          dailyWallpaperLimit: Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))),
+                        })
+                      }
+                      className="w-20 rounded-lg border border-white/15 bg-[#15202E] px-2.5 py-1.5 text-center text-xs font-bold text-white"
+                    />
+                  </div>
+
                   <div className="divide-y divide-white/[0.06]">
                     {featureRows.map((row) => {
                       const active = Boolean(features[row.key]);
@@ -556,6 +576,38 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
 
           {tab === 'wallpapers' && (
             <div className="space-y-4">
+              {features && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-400/25 bg-cyan-500/10 p-3.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-cyan-100">दैनिक Wallpaper परिवर्तन सीमा</div>
+                    <div className="text-[11px] text-slate-300">प्रयोगकर्ताले च्याट/Group भित्र दिनमा कति पल्ट बदल्न पाउने (० = बन्द)</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={features.dailyWallpaperLimit ?? 5}
+                      onChange={(e) =>
+                        setFeatures({
+                          ...features,
+                          dailyWallpaperLimit: Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))),
+                        })
+                      }
+                      className="w-16 rounded-xl border border-white/15 bg-[#0D141F] px-2 py-1.5 text-center text-xs font-bold text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSaveSettings()}
+                      className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                    >
+                      सेभ
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <form onSubmit={handleCreateWallpaper} className="space-y-3 rounded-2xl border border-white/10 bg-[#15202E] p-3.5">
                 <div className="text-xs font-bold text-amber-300">प्रयोगकर्ताका लागि नयाँ Live Wallpaper बनाउनुहोस्</div>
                 <input

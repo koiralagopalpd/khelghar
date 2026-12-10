@@ -220,15 +220,15 @@ export const AppUpdateChecker: React.FC = () => {
       {modalOpen && manifest && (
         <div className="fixed inset-0 z-[15500] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <section className="animate-sheet-up chautari-card w-full max-w-md overflow-hidden rounded-t-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white sm:max-w-sm sm:rounded-3xl sm:pb-5">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
                   <Sparkles className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-white">नयाँ अपडेट उपलब्ध छ!</h2>
+                  <h2 className="text-base font-bold text-white">Update available</h2>
                   <p className="text-xs text-emerald-300">
-                    v{currentVersionName} ({currentVersionCode}) → v{manifest.versionName} ({manifest.versionCode})
+                    v{currentVersionName} → v{manifest.versionName}
                   </p>
                 </div>
               </div>
@@ -237,39 +237,17 @@ export const AppUpdateChecker: React.FC = () => {
                   type="button"
                   onClick={handleUpdateLater}
                   className="rounded-xl p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-                  aria-label="बन्द गर्नुहोस्"
+                  aria-label="Close"
                 >
                   <X className="h-4 w-4" />
                 </button>
               )}
             </div>
 
-            <p className="mt-3 text-xs leading-relaxed text-slate-300">
-              {manifest.notes || 'G CHAUTARI को नयाँ सुधार र सुविधासहितको अपडेट तयार छ।'}
-            </p>
-
-            {signatureMismatch && (
-              <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-100">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <span>
-                  पुरानो एप फरक साइन कुञ्जी (Signature) मा बनेको छ। माथिबाट इन्स्टल नहुने भएकाले पहिले{' '}
-                  <strong>Browser बाट APK डाउनलोड</strong> गर्नुहोस्, अनि पुरानो एप हटाएर (Uninstall) नयाँ APK
-                  इन्स्टल गर्नुहोस्। त्यसपछिका सबै अपडेट सिधै एपभित्रैबाट हुनेछन्।
-                </span>
-              </div>
-            )}
-
-            {!signatureMismatch && !installAllowed && (
-              <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <span>एपभित्रैबाट इन्स्टल गर्न पहिलोपटक "Install unknown apps" अनुमति अन गर्नुहोस्।</span>
-              </div>
-            )}
-
             {dlStatus.state === 'downloading' && (
               <div className="mt-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-emerald-200">
-                  <span>नयाँ APK डाउनलोड हुँदैछ…</span>
+                  <span>Downloading…</span>
                   <span className="font-bold tabular-nums">{dlStatus.progress}%</span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
@@ -281,32 +259,16 @@ export const AppUpdateChecker: React.FC = () => {
               </div>
             )}
 
-            {(dlStatus.state === 'ready' || dlStatus.state === 'installing') && (
-              <div className="mt-4 space-y-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2.5 text-xs text-emerald-100">
-                <p>
-                  डाउनलोड पूरा भयो! अब स्क्रिनमा आएको <strong>Update / Install</strong> बटन थिच्नुहोस्।
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void openBrowserDownload()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200 underline"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  <span>इन्स्टलमा error आए Browser बाट डाउनलोड गरी पुरानो हटाएर इन्स्टल गर्नुहोस्</span>
-                </button>
-              </div>
-            )}
-
             {dlStatus.state === 'error' && dlStatus.error && (
-              <div className="mt-4 space-y-2 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-3 py-2.5 text-xs text-rose-200">
-                <p>{dlStatus.error}</p>
+              <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                <span className="min-w-0 truncate">{dlStatus.error}</span>
                 <button
                   type="button"
                   onClick={() => void openBrowserDownload()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200 underline"
+                  className="inline-flex shrink-0 items-center gap-1 font-semibold text-amber-200 underline"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  <span>Browser बाट APK डाउनलोड गर्नुहोस्</span>
+                  <span>APK</span>
                 </button>
               </div>
             )}
@@ -318,7 +280,7 @@ export const AppUpdateChecker: React.FC = () => {
                 disabled={dlStatus.state === 'downloading'}
                 className="flex-1 rounded-2xl border border-white/15 bg-white/5 px-3 py-3 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-40"
               >
-                पछि गरौँला
+                Later
               </button>
 
               {signatureMismatch ? (
@@ -328,7 +290,7 @@ export const AppUpdateChecker: React.FC = () => {
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-amber-400 px-3 py-3 text-xs font-bold text-slate-950 hover:bg-amber-300"
                 >
                   <ExternalLink className="h-4 w-4" />
-                  Browser बाट डाउनलोड
+                  Download APK
                 </button>
               ) : dlStatus.state === 'ready' || dlStatus.state === 'installing' ? (
                 <button
@@ -339,7 +301,7 @@ export const AppUpdateChecker: React.FC = () => {
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-emerald-500 px-3 py-3 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                 >
                   <Download className="h-4 w-4" />
-                  Install खोल्नुहोस्
+                  Install
                 </button>
               ) : (
                 <button
@@ -351,14 +313,14 @@ export const AppUpdateChecker: React.FC = () => {
                   {dlStatus.state === 'downloading' ? (
                     <>
                       <RefreshCw className="h-4 w-4 animate-spin" />
-                      डाउनलोड हुँदैछ…
+                      Downloading…
                     </>
                   ) : !installAllowed ? (
-                    'अनुमति दिनुहोस्'
+                    'Allow Install'
                   ) : (
                     <>
                       <Download className="h-4 w-4" />
-                      अहिले अपडेट गर्नुहोस्
+                      Update Now
                     </>
                   )}
                 </button>

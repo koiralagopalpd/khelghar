@@ -250,7 +250,11 @@ export class GameRoomHub {
       const client = pair[0], server = pair[1];
       this.state.acceptWebSocket(server);
       (server as any).serializeAttachment({ uid, kind: "group" });
-      server.send(JSON.stringify({ type: "group:connected", at: Date.now() }));
+      const rawMusic = await this.state.storage.get<any>("musicState");
+      const freshMusic = rawMusic && rawMusic.action !== "pause" && (Date.now() - Number(rawMusic.serverAt || 0) < 3600000)
+        ? { ...rawMusic, snapshotOnly: true }
+        : null;
+      server.send(JSON.stringify({ type: "group:connected", musicState: freshMusic, at: Date.now() }));
       return new Response(null, { status: 101, webSocket: client } as any);
     }
     if (url.pathname === "/call/ws" && request.headers.get("Upgrade") === "websocket") {
@@ -330,6 +334,18 @@ export class GameRoomHub {
       }
       if (event?.type === "group:typing") {
         const packet = JSON.stringify({ type: "group:typing", senderUid: attachment.uid, typing: Boolean(event.typing), serverAt: Date.now() });
+        for (const peer of this.state.getWebSockets()) {
+          const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
+          if (peer !== socket && peerAtt?.kind === "group") { try { peer.send(packet); } catch {} }
+        }
+        return;
+      }
+      if (event?.type === "music:control") {
+        const allowed = ["play", "pause", "seek", "next", "prev", "track", "volume"];
+        if (!allowed.includes(String(event.action))) return;
+        const state = { ...event, senderUid: attachment.uid, serverAt: Date.now() };
+        await this.state.storage.put("musicState", state);
+        const packet = JSON.stringify(state);
         for (const peer of this.state.getWebSockets()) {
           const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
           if (peer !== socket && peerAtt?.kind === "group") { try { peer.send(packet); } catch {} }

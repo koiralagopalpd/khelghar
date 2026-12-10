@@ -237,6 +237,26 @@ function GameShell() {
     }
   }, []);
 
+  const handleSelectWallpaper = useCallback(
+    async (wallpaperId: string, roomKey?: string) => {
+      const res = await updateSelectedWallpaper(wallpaperId, roomKey);
+      if (!roomKey && profile) {
+        setProfile({ ...profile, selectedWallpaperId: wallpaperId });
+      }
+      setAppConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              roomWallpapers: res.roomWallpapers ?? prev.roomWallpapers,
+              wallpaperQuota: res.wallpaperQuota ?? prev.wallpaperQuota,
+            }
+          : prev
+      );
+      await loadAppConfig();
+    },
+    [profile, loadAppConfig]
+  );
+
   useEffect(() => {
     void loadAppConfig();
     const onVis = () => {
@@ -2463,11 +2483,8 @@ function GameShell() {
           authUser?.selectedWallpaperId ||
           'default-emerald'
         }
-        onSelectWallpaper={async (wallpaperId) => {
-          await updateSelectedWallpaper(wallpaperId);
-          if (profile) setProfile({ ...profile, selectedWallpaperId: wallpaperId });
-          await loadAppConfig();
-        }}
+        wallpaperQuota={appConfig?.wallpaperQuota || null}
+        onSelectWallpaper={(wallpaperId) => handleSelectWallpaper(wallpaperId)}
         isAdmin={isMasterAdmin}
         onOpenAdmin={() => setAdminModalOpen(true)}
         onOpenQr={() => {
@@ -2520,6 +2537,10 @@ function GameShell() {
         }}
         appFeatures={appConfig?.features || null}
         selectedWallpaper={appConfig?.selectedWallpaper || null}
+        wallpapers={appConfig?.wallpapers || []}
+        roomWallpapers={appConfig?.roomWallpapers || {}}
+        wallpaperQuota={appConfig?.wallpaperQuota || null}
+        onSelectRoomWallpaper={(wallpaperId, roomKey) => handleSelectWallpaper(wallpaperId, roomKey)}
         pendingAddUsername={pendingAddUsername}
         onClearPendingAddUsername={() => setPendingAddUsername(null)}
         qrOpenSignal={qrOpenSignal}
@@ -2652,6 +2673,11 @@ function GameShell() {
           currentUser={profile}
           friends={groupFriends}
           appFeatures={appConfig?.features || null}
+          wallpapers={appConfig?.wallpapers || []}
+          selectedWallpaper={appConfig?.selectedWallpaper || null}
+          roomWallpapers={appConfig?.roomWallpapers || {}}
+          wallpaperQuota={appConfig?.wallpaperQuota || null}
+          onSelectRoomWallpaper={(wallpaperId, roomKey) => handleSelectWallpaper(wallpaperId, roomKey)}
           onOpenGameRoom={(room) => {
             setActiveGroupId(null);
             void handleEnterRoom(room);

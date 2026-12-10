@@ -1,4 +1,4 @@
-import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, UserProfile, WallpaperPreset } from '../types/game';
+import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
@@ -364,8 +364,11 @@ export async function clearGChatHistory(mode:'child'|'adult'='child'):Promise<vo
 export async function fetchAppConfig():Promise<AppConfigResponse>{
  return api<AppConfigResponse>('/app/config');
 }
-export async function updateSelectedWallpaper(wallpaperId:string):Promise<void>{
- await api('/profile/wallpaper','PUT',{wallpaperId});
+export async function updateSelectedWallpaper(
+ wallpaperId:string,
+ roomKey?:string
+):Promise<{selectedWallpaperId:string;roomWallpapers:Record<string,string>;wallpaperQuota?:WallpaperQuota}>{
+ return api('/profile/wallpaper','PUT',roomKey?{wallpaperId,roomKey}:{wallpaperId});
 }
 export async function updateMyBirthday(birthday:string):Promise<void>{
  await api('/profile/birthday','PUT',{birthday});
@@ -542,4 +545,6 @@ export async function clearSocialGroupGame(groupId:string):Promise<{ok:boolean;g
  return api('/group-rooms/'+encodeURIComponent(groupId)+'/clear-game','POST',{});
 }
 
-
+export async function clearSocialGroupChat(groupId:string):Promise<{ok:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/clear-chat','POST',{});
+}

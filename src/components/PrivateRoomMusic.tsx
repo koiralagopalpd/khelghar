@@ -8,7 +8,7 @@ type MusicAction = 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'track';
 const PLAYLIST_URL = 'https://api.soundcloud.com/playlists/soundcloud%3Aplaylists%3A2338564695';
 const PLAYER_URL = 'https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/playlists/soundcloud%253Aplaylists%253A2338564695&color=%23ff5500&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false&visual=false';
 
-export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string }> = ({ chatId }) => {
+export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string; wsPath?: string }> = ({ chatId, wsPath }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const widgetRef = useRef<any>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -151,7 +151,8 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
 
     const connect = () => {
       if (!alive) return;
-      void buildAuthenticatedWsUrl('/ws/chat/' + encodeURIComponent(chatId)).then((wsUrl) => {
+      const targetPath = wsPath || '/ws/chat/' + encodeURIComponent(chatId);
+      void buildAuthenticatedWsUrl(targetPath).then((wsUrl) => {
         if (!alive) return;
         const socket = new WebSocket(wsUrl);
         socketRef.current = socket;
@@ -159,7 +160,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         socket.onmessage = (message) => {
           try {
             const packet = JSON.parse(String(message.data));
-            if (packet.type === 'connected' && packet.musicState) {
+            if ((packet.type === 'connected' || packet.type === 'group:connected') && packet.musicState) {
               applyRemote(packet.musicState, true);
             }
             if (packet.type === 'music:control') applyRemote(packet, false);
@@ -184,7 +185,7 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       readyRef.current = false;
       broadcastMusicState(false, false);
     };
-  }, [chatId]);
+  }, [chatId, wsPath]);
 
   useEffect(() => {
     const onCallState = (event: Event) => {

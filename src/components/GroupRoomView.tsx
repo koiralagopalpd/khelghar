@@ -6,9 +6,12 @@ import {
   Crown,
   Eye,
   Gamepad2,
+  Image as ImageIcon,
   LogOut,
   Mic,
   MicOff,
+  MoreVertical,
+  Music2,
   Play,
   Send,
   Trash2,
@@ -20,6 +23,7 @@ import {
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 import {
   cancelGroupInvite,
+  clearSocialGroupChat,
   clearSocialGroupGame,
   deleteSocialGroupRoom,
   getGroupRoomDetail,
@@ -33,8 +37,10 @@ import {
   startSocialGroupGame,
 } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
-import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile } from '../types/game';
+import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { buildRoomInitialState } from './GameLobbyModal';
+import { PrivateRoomMusic } from './PrivateRoomMusic';
+import { WallpaperPickerModal } from './WallpaperPickerModal';
 
 interface Props {
   groupId: string | null;
@@ -43,6 +49,11 @@ interface Props {
   friends: UserProfile[];
   onOpenGameRoom: (room: GameRoom) => void;
   appFeatures?: AppFeatures | null;
+  wallpapers?: WallpaperPreset[];
+  selectedWallpaper?: WallpaperPreset | null;
+  roomWallpapers?: Record<string, string>;
+  wallpaperQuota?: WallpaperQuota | null;
+  onSelectRoomWallpaper?: (wallpaperId: string, roomKey: string) => Promise<void>;
 }
 
 const QUICK_REPLIES = [
@@ -74,6 +85,11 @@ export const GroupRoomView: React.FC<Props> = ({
   friends,
   onOpenGameRoom,
   appFeatures,
+  wallpapers = [],
+  selectedWallpaper = null,
+  roomWallpapers = {},
+  wallpaperQuota = null,
+  onSelectRoomWallpaper,
 }) => {
   const [detail, setDetail] = useState<GroupRoomDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -83,8 +99,14 @@ export const GroupRoomView: React.FC<Props> = ({
 
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [invitingUid, setInvitingUid] = useState<string | null>(null);
-  const [confirmAction, setConfirmAction] = useState<'leave' | 'delete' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'leave' | 'delete' | 'clear_chat' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [showGroupMenu, setShowGroupMenu] = useState(false);
+  const [showMusicBar, setShowMusicBar] = useState(false);
+  const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
+  const groupMenuRef = useRef<HTMLDivElement | null>(null);
+  const groupMenuPortalRef = useRef<HTMLDivElement | null>(null);
 
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
@@ -132,8 +154,28 @@ export const GroupRoomView: React.FC<Props> = ({
     setErr('');
     setStatusMsg('');
     setMyMicOn(false);
+    setShowGroupMenu(false);
+    setShowMusicBar(false);
+    setShowGamePicker(false);
+    setShowWallpaperPicker(false);
     void refreshDetail(false);
   }, [groupId, refreshDetail]);
+
+  useEffect(() => {
+    if (!showGroupMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        groupMenuRef.current?.contains(target) ||
+        groupMenuPortalRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowGroupMenu(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [showGroupMenu]);
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -331,6 +373,11 @@ export const GroupRoomView: React.FC<Props> = ({
                 if (prev.messages.some((m) => m.id === msg.id)) return prev;
                 return { ...prev, messages: [...prev.messages, msg] };
               });
+              return;
+            }
+            if (data.type === 'group:chat-cleared') {
+              setDetail((prev) => (prev ? { ...prev, messages: [] } : prev));
+              setStatusMsg('Group च्याट मेटाइयो।');
               return;
             }
             if (data.type === 'group:mic-state') {
@@ -574,6 +621,13 @@ export const GroupRoomView: React.FC<Props> = ({
     : null;
   const amPlayerInActiveGame = Boolean(activeGameRoom?.playerUids.includes(currentUser.uid));
 
+  const groupRoomKey = 'group:' + groupId;
+  const roomWallpaperOverrideId = roomWallpapers[groupRoomKey] || '';
+  const activeGroupWallpaper =
+    (roomWallpaperOverrideId && wallpapers.find((w) => w.id === roomWallpaperOverrideId)) ||
+    selectedWallpaper ||
+    null;
+
   return createPortal(
     <div className="fixed inset-0 z-[10600] flex flex-col bg-[#0A1420] text-white">
       {/* Hidden audio sinks for remote active speakers */}
@@ -620,24 +674,134 @@ export const GroupRoomView: React.FC<Props> = ({
 
           <button
             type="button"
-            onClick={() => setConfirmAction('leave')}
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-            aria-label="Group छोड्नुहोस्"
-            title="Group छोड्नुहोस्"
+            onClick={() => setShowMusicBar((v) => !v)}
+            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+              showMusicBar ? 'bg-orange-600/80 text-white' : 'bg-white/5 text-slate-200 hover:bg-white/10'
+            }`}
+            aria-label="संगीत खोल्नुहोस्"
+            title="संगीत"
           >
-            <LogOut className="h-4 w-4" />
+            <Music2 className="h-4 w-4" />
           </button>
-          {isHost && (
+
+          <div ref={groupMenuRef} className="relative">
             <button
               type="button"
-              onClick={() => setConfirmAction('delete')}
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
-              aria-label="रुम मेटाउनुहोस्"
-              title="रुम मेटाउनुहोस्"
+              onClick={() => setShowGroupMenu((v) => !v)}
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-slate-200 hover:bg-white/10"
+              aria-label="Group विकल्प"
+              aria-expanded={showGroupMenu}
             >
-              <Trash2 className="h-4 w-4" />
+              <MoreVertical className="h-5 w-5" />
             </button>
-          )}
+            {showGroupMenu &&
+              createPortal(
+                <div
+                  ref={groupMenuPortalRef}
+                  className="fixed right-3 top-[4.25rem] z-[10750] w-60 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setShowMusicBar((v) => !v);
+                    }}
+                    className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-orange-200 hover:bg-orange-500/15"
+                  >
+                    <Music2 className="h-4 w-4" />
+                    {showMusicBar ? 'संगीत बन्द गर्नुहोस्' : 'संगीत बजाउनुहोस्'}
+                  </button>
+
+                  {isHost && (
+                    <button
+                      type="button"
+                      disabled={appFeatures?.gamesEnabled === false}
+                      onClick={() => {
+                        setShowGroupMenu(false);
+                        if (members.length < 2) {
+                          setErr('खेल खेल्न कम्तीमा १ साथीलाई रुममा बोलाउनुहोस्।');
+                          return;
+                        }
+                        setShowGamePicker(true);
+                      }}
+                      className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50"
+                    >
+                      <Gamepad2 className="h-4 w-4" />
+                      खेल छान्नुहोस्
+                    </button>
+                  )}
+
+                  {wallpapers.length > 0 && onSelectRoomWallpaper && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGroupMenu(false);
+                        setShowWallpaperPicker(true);
+                      }}
+                      className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-cyan-200 hover:bg-cyan-500/15"
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                      Wallpaper छान्नुहोस्
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setShowInviteModal(true);
+                    }}
+                    className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 hover:bg-white/10"
+                  >
+                    <Users className="h-4 w-4" />
+                    {isHost ? 'साथी थप्नुहोस् / हटाउनुहोस्' : 'सदस्य सूची हेर्नुहोस्'}
+                  </button>
+
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGroupMenu(false);
+                        setConfirmAction('clear_chat');
+                      }}
+                      className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/15"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      च्याट मेटाउनुहोस्
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-white/10" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
+                      setConfirmAction('leave');
+                    }}
+                    className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-rose-200 hover:bg-rose-500/15"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Group छोड्नुहोस्
+                  </button>
+
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGroupMenu(false);
+                        setConfirmAction('delete');
+                      }}
+                      className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-rose-300 hover:bg-rose-600/25"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      रुम मेटाउनुहोस्
+                    </button>
+                  )}
+                </div>,
+                document.body
+              )}
+          </div>
         </div>
       </header>
 
@@ -764,9 +928,19 @@ export const GroupRoomView: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Active Game Banner OR Host Game Launcher */}
-            <div className="shrink-0 border-b border-white/10 bg-[#0B1522] px-3 py-2.5">
-              {activeGameRoom ? (
+            {/* Synchronized Group Music Bar */}
+            <div className={showMusicBar ? 'shrink-0 px-3 pt-2' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
+              <PrivateRoomMusic
+                key={groupId}
+                chatId={groupId}
+                currentUserUid={currentUser.uid}
+                wsPath={'/ws/group/' + encodeURIComponent(groupId)}
+              />
+            </div>
+
+            {/* Active Game Banner OR Quick Game Trigger */}
+            {activeGameRoom && (
+              <div className="shrink-0 border-b border-white/10 bg-[#0B1522] px-3 py-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-600/20 to-cyan-600/15 p-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-xs font-bold text-emerald-100">
@@ -802,102 +976,25 @@ export const GroupRoomView: React.FC<Props> = ({
                     )}
                   </div>
                 </div>
-              ) : isHost ? (
-                <div>
-                  <button
-                    type="button"
-                    disabled={appFeatures?.gamesEnabled === false || members.length < 2}
-                    onClick={() => setShowGamePicker((v) => !v)}
-                    className="flex w-full items-center justify-between rounded-xl border border-emerald-400/25 bg-[#121F30] px-3.5 py-2.5 text-xs font-bold text-emerald-100 disabled:opacity-50"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Gamepad2 className="h-4 w-4 text-emerald-300" />
-                      {members.length < 2
-                        ? 'खेल खेल्न कम्तीमा १ साथीलाई रुममा बोलाउनुहोस्'
-                        : 'समूहमा खेल छानेर खेल्नुहोस् (बाँकी दर्शक बन्नेछन्)'}
-                    </span>
-                    <span className="text-[11px] text-emerald-300">{showGamePicker ? 'बन्द' : 'छान्नुहोस्'}</span>
-                  </button>
+              </div>
+            )}
 
-                  {showGamePicker && members.length >= 2 && (
-                    <div className="mt-2 space-y-2.5 rounded-2xl border border-white/10 bg-[#121F30] p-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        {GROUP_GAMES.map((g) => (
-                          <button
-                            key={g.id}
-                            type="button"
-                            onClick={() => setSelectedGameType(g.id)}
-                            className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${
-                              selectedGameType === g.id
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {g.titleNe} ({g.playersLabel})
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px] text-slate-300">
-                          <span>खेलाडी छान्नुहोस् ({selectedPlayers.length} छानियो):</span>
-                          <span className="text-cyan-300">
-                            दर्शक बन्ने: {Math.max(0, members.length - selectedPlayers.length)} जना
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {members.map((m) => {
-                            const checked = selectedPlayers.includes(m.uid);
-                            return (
-                              <button
-                                key={m.uid}
-                                type="button"
-                                onClick={() => {
-                                  const maxP = Math.max(...selectedGameMeta.playerCounts);
-                                  setSelectedPlayers((prev) => {
-                                    if (prev.includes(m.uid)) return prev.filter((x) => x !== m.uid);
-                                    if (prev.length >= maxP) return prev;
-                                    return [...prev, m.uid];
-                                  });
-                                }}
-                                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${
-                                  checked
-                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                                    : 'border-white/10 bg-white/5 text-slate-400'
-                                }`}
-                              >
-                                {checked && <Check className="h-3 w-3 text-emerald-300" />}
-                                <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={startingGame || !selectedGameMeta.playerCounts.includes(selectedPlayers.length)}
-                        onClick={() => void handleStartGame()}
-                        className="chautari-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold disabled:opacity-50"
-                      >
-                        <Play className="h-4 w-4" />
-                        {startingGame ? 'खेल खुल्दैछ…' : `${selectedGameMeta.titleNe} सुरु गर्नुहोस्`}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#121F30] px-3 py-2 text-[11px] text-slate-300">
-                  <span>Host ले खेल सुरु गरेपछि यहाँबाट खेल्न वा प्रत्यक्ष दर्शक बन्न मिल्छ।</span>
-                </div>
-              )}
-            </div>
-
-            {/* Chat Feed */}
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+            {/* Chat Feed with Per-Group Wallpaper */}
+            <div
+              className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3"
+              style={
+                activeGroupWallpaper
+                  ? {
+                      background: activeGroupWallpaper.imageUrl
+                        ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(activeGroupWallpaper.imageUrl)}) center/cover no-repeat`
+                        : activeGroupWallpaper.bgCss,
+                    }
+                  : undefined
+              }
+            >
               {detail?.messages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-400">
-                  <Users className="mb-2 h-7 w-7 text-slate-500" />
+                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-300/80">
+                  <Users className="mb-2 h-7 w-7 text-slate-400" />
                   Group भित्र गफगाफ सुरु गर्नुहोस् वा माइक ON गरी Live बोल्नुहोस्।
                 </div>
               ) : (
@@ -906,15 +1003,24 @@ export const GroupRoomView: React.FC<Props> = ({
                   return (
                     <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3 py-2 ${
-                          isMe ? 'bg-emerald-700/80 text-white' : 'bg-[#172536] text-slate-100'
+                        className={`max-w-[82%] rounded-2xl px-3 py-2 shadow-sm ${
+                          isMe ? 'bg-[#0B5D4E] text-white' : 'border border-white/[0.06] bg-[#172536] text-slate-100'
                         }`}
+                        style={
+                          activeGroupWallpaper
+                            ? {
+                                backgroundColor: isMe
+                                  ? activeGroupWallpaper.bubbleMe
+                                  : activeGroupWallpaper.bubblePeer,
+                              }
+                            : undefined
+                        }
                       >
                         {!isMe && (
                           <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
                         )}
                         <p className="break-words text-xs leading-relaxed">{m.text}</p>
-                        <div className="mt-0.5 text-right text-[9px] text-white/55">
+                        <div className="mt-0.5 text-right text-[9px] text-white/65">
                           {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </div>
                       </div>
@@ -969,7 +1075,7 @@ export const GroupRoomView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Invite Friends Modal */}
+      {/* Member Management & Invite Friends Modal */}
       {showInviteModal && (
         <div
           className="fixed inset-0 z-[10700] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
@@ -977,11 +1083,15 @@ export const GroupRoomView: React.FC<Props> = ({
             if (e.target === e.currentTarget) setShowInviteModal(false);
           }}
         >
-          <div className="animate-sheet-up flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-[#121D2B] sm:rounded-3xl">
+          <div className="animate-sheet-up flex max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-[#121D2B] sm:rounded-3xl">
             <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <div>
-                <h3 className="text-sm font-bold text-white">साथीलाई Group मा बोलाउनुहोस्</h3>
-                <p className="text-[11px] text-slate-400">निमन्त्रणा १ मिनेटसम्म मान्य रहनेछ</p>
+                <h3 className="text-sm font-bold text-white">
+                  {isHost ? 'सदस्य र साथी व्यवस्थापन' : 'Group सदस्यहरू'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {members.length}/{maxSlots} सदस्य · निमन्त्रणा १ मिनेटसम्म मान्य
+                </p>
               </div>
               <button
                 type="button"
@@ -991,52 +1101,252 @@ export const GroupRoomView: React.FC<Props> = ({
                 <X className="h-4 w-4" />
               </button>
             </header>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
-              {availableFriends.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-400">
-                  बोलाउन मिल्ने थप साथी उपलब्ध छैनन्।
-                </p>
-              ) : (
-                availableFriends.map((f) => {
-                  const online = isUserOnline(f, nowTick);
-                  return (
-                    <div
-                      key={f.uid}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <div
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                          style={{ backgroundColor: f.avatarColor || '#059669' }}
-                        >
-                          {f.displayName.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-white">{f.displayName}</div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                            <span>@{f.username}</span>
-                            {online && <span className="text-emerald-300">· Online</span>}
-                          </div>
-                        </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
+              {/* Current Members & Kick */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300/80">
+                  हालका सदस्य ({members.length}/{maxSlots})
+                </div>
+                {members.map((m) => (
+                  <div
+                    key={m.uid}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                        style={{ backgroundColor: m.avatarColor || '#059669' }}
+                      >
+                        {m.displayName.slice(0, 1).toUpperCase()}
                       </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-white">
+                            {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
+                          </span>
+                          {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+                        </div>
+                        <div className="text-[10px] text-slate-400">@{m.username}</div>
+                      </div>
+                    </div>
+                    {isHost && m.uid !== currentUser.uid && (
                       <button
                         type="button"
-                        disabled={invitingUid === f.uid}
-                        onClick={() => void handleInviteFriend(f.uid)}
-                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        onClick={async () => {
+                          try {
+                            const res = await kickGroupMember(groupId, m.uid);
+                            setDetail(res);
+                          } catch (e) {
+                            setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
+                          }
+                        }}
+                        className="flex items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
                       >
-                        {invitingUid === f.uid ? 'पठाउँदै…' : 'बोलाउनुहोस्'}
+                        <UserMinus className="h-3.5 w-3.5" />
+                        हटाउनुहोस्
                       </button>
-                    </div>
-                  );
-                })
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Pending Invites */}
+              {activeInvites.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300/80">
+                    प्रतीक्षारत निमन्त्रणा
+                  </div>
+                  {activeInvites.map((inv) => {
+                    const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
+                    return (
+                      <div
+                        key={inv.id}
+                        className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-amber-100">
+                            {inv.toDisplayName || inv.toUsername || 'साथी'}
+                          </div>
+                          <div className="text-[10px] text-amber-300">सिट होल्ड ({sec}s बाँकी)</div>
+                        </div>
+                        {isHost && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await cancelGroupInvite(groupId, inv.id);
+                                setDetail(res);
+                              } catch {}
+                            }}
+                            className="rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-rose-500/25"
+                          >
+                            रद्द
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Add / Invite Friend */}
+              {isHost && occupiedSlots < maxSlots && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/80">
+                    नयाँ साथी बोलाउनुहोस्
+                  </div>
+                  {availableFriends.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-slate-400">
+                      बोलाउन मिल्ने थप साथी उपलब्ध छैनन्।
+                    </p>
+                  ) : (
+                    availableFriends.map((f) => {
+                      const online = isUserOnline(f, nowTick);
+                      return (
+                        <div
+                          key={f.uid}
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                              style={{ backgroundColor: f.avatarColor || '#059669' }}
+                            >
+                              {f.displayName.slice(0, 1).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-bold text-white">{f.displayName}</div>
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                                <span>@{f.username}</span>
+                                {online && <span className="text-emerald-300">· Online</span>}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={invitingUid === f.uid}
+                            onClick={() => void handleInviteFriend(f.uid)}
+                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {invitingUid === f.uid ? 'पठाउँदै…' : 'बोलाउनुहोस्'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Confirm Leave / Delete Modal */}
+      {/* Group Game Picker Sheet (Opened via Menu) */}
+      {showGamePicker && isHost && (
+        <div
+          className="fixed inset-0 z-[10700] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setShowGamePicker(false);
+          }}
+        >
+          <div className="animate-sheet-up flex max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-[#121D2B] pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:pb-4">
+            <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="h-4.5 w-4.5 text-emerald-300" />
+                <h3 className="text-sm font-bold text-white">समूह खेल छान्नुहोस्</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGamePicker(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-slate-300"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+              <div className="grid grid-cols-2 gap-2">
+                {GROUP_GAMES.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setSelectedGameType(g.id)}
+                    className={`rounded-xl border p-2.5 text-left text-xs font-bold transition ${
+                      selectedGameType === g.id
+                        ? 'border-emerald-400 bg-emerald-600/30 text-white'
+                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <div>{g.titleNe}</div>
+                    <div className="mt-0.5 text-[10px] font-normal text-slate-400">{g.playersLabel}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1.5 rounded-2xl border border-white/10 bg-[#0E1824] p-3">
+                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                  <span>खेलाडी ({selectedPlayers.length} छानियो):</span>
+                  <span className="text-cyan-300">
+                    दर्शक: {Math.max(0, members.length - selectedPlayers.length)} जना
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {members.map((m) => {
+                    const checked = selectedPlayers.includes(m.uid);
+                    return (
+                      <button
+                        key={m.uid}
+                        type="button"
+                        onClick={() => {
+                          const maxP = Math.max(...selectedGameMeta.playerCounts);
+                          setSelectedPlayers((prev) => {
+                            if (prev.includes(m.uid)) return prev.filter((x) => x !== m.uid);
+                            if (prev.length >= maxP) return prev;
+                            return [...prev, m.uid];
+                          });
+                        }}
+                        className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${
+                          checked
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                            : 'border-white/10 bg-white/5 text-slate-400'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3 text-emerald-300" />}
+                        <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={startingGame || !selectedGameMeta.playerCounts.includes(selectedPlayers.length)}
+                onClick={() => void handleStartGame()}
+                className="chautari-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-3 text-xs font-bold disabled:opacity-50"
+              >
+                <Play className="h-4 w-4" />
+                {startingGame ? 'खेल खुल्दैछ…' : `${selectedGameMeta.titleNe} सुरु गर्नुहोस्`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Group Room Wallpaper Picker */}
+      {onSelectRoomWallpaper && (
+        <WallpaperPickerModal
+          isOpen={showWallpaperPicker}
+          onClose={() => setShowWallpaperPicker(false)}
+          title="Group को Wallpaper छान्नुहोस्"
+          wallpapers={wallpapers}
+          activeWallpaperId={activeGroupWallpaper?.id || ''}
+          hasCustomRoomOverride={Boolean(roomWallpaperOverrideId)}
+          quota={wallpaperQuota}
+          onSelect={(wpId) => onSelectRoomWallpaper(wpId, groupRoomKey)}
+        />
+      )}
+
+      {/* Confirm Leave / Delete / Clear Chat Modal */}
       {confirmAction && (
         <div
           className="fixed inset-0 z-[10700] flex items-center justify-center bg-black/75 p-4"
@@ -1048,12 +1358,16 @@ export const GroupRoomView: React.FC<Props> = ({
             <h3 className="text-sm font-bold text-white">
               {confirmAction === 'delete'
                 ? 'यो Group Room स्थायी रूपमा मेटाउने हो?'
-                : 'यो Group Room बाट बाहिर निस्कने हो?'}
+                : confirmAction === 'clear_chat'
+                  ? 'Group का सबै च्याट सन्देश मेटाउने हो?'
+                  : 'यो Group Room बाट बाहिर निस्कने हो?'}
             </h3>
             <p className="text-xs text-slate-300">
               {confirmAction === 'delete'
                 ? 'मेटाएपछि सबै सदस्यका लागि यो रुम बन्द हुनेछ।'
-                : 'तपाईं निस्किएपछि सिट खाली हुनेछ र Host ले अर्को साथी बोलाउन पाउनुहुनेछ।'}
+                : confirmAction === 'clear_chat'
+                  ? 'मेटाएपछि यस Group भित्रका सबै पुराना सन्देश हट्नेछन्।'
+                  : 'तपाईं निस्किएपछि सिट खाली हुनेछ र Host ले अर्को साथी बोलाउन पाउनुहुनेछ।'}
             </p>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
@@ -1070,10 +1384,20 @@ export const GroupRoomView: React.FC<Props> = ({
                 onClick={async () => {
                   setActionBusy(true);
                   try {
-                    if (confirmAction === 'delete') await deleteSocialGroupRoom(groupId);
-                    else await leaveSocialGroupRoom(groupId);
-                    setConfirmAction(null);
-                    onClose();
+                    if (confirmAction === 'delete') {
+                      await deleteSocialGroupRoom(groupId);
+                      setConfirmAction(null);
+                      onClose();
+                    } else if (confirmAction === 'clear_chat') {
+                      await clearSocialGroupChat(groupId);
+                      setDetail((prev) => (prev ? { ...prev, messages: [] } : prev));
+                      setConfirmAction(null);
+                      setStatusMsg('Group च्याट मेटाइयो।');
+                    } else {
+                      await leaveSocialGroupRoom(groupId);
+                      setConfirmAction(null);
+                      onClose();
+                    }
                   } catch (e) {
                     setErr(e instanceof Error ? e.message : 'कारबाही सफल भएन।');
                     setConfirmAction(null);
@@ -1083,7 +1407,11 @@ export const GroupRoomView: React.FC<Props> = ({
                 }}
                 className="rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
               >
-                {actionBusy ? 'प्रक्रियामा…' : confirmAction === 'delete' ? 'मेटाउनुहोस्' : 'निस्कनुहोस्'}
+                {actionBusy
+                  ? 'प्रक्रियामा…'
+                  : confirmAction === 'delete' || confirmAction === 'clear_chat'
+                    ? 'मेटाउनुहोस्'
+                    : 'निस्कनुहोस्'}
               </button>
             </div>
           </div>

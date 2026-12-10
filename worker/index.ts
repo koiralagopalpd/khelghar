@@ -225,14 +225,14 @@ type AppFeatures={
  callsEnabled:boolean;videoCallsEnabled:boolean;screenShareEnabled:boolean;
  remoteHelpEnabled:boolean;locationShareEnabled:boolean;scheduledMessagesEnabled:boolean;
  gAiEnabled:boolean;gamesEnabled:boolean;registrationEnabled:boolean;
- defaultMaxGroupsPerUser:number;
+ defaultMaxGroupsPerUser:number;dailyWallpaperLimit:number;
 };
 const DEFAULT_FEATURES:AppFeatures={
  maintenanceMode:false,maintenanceMessage:"एप मर्मत कार्य हुँदैछ। कृपया केही समयपछि फेरि खोल्नुहोस्।",minApkVersionCode:0,
  callsEnabled:true,videoCallsEnabled:true,screenShareEnabled:true,
  remoteHelpEnabled:true,locationShareEnabled:true,scheduledMessagesEnabled:true,
  gAiEnabled:true,gamesEnabled:true,registrationEnabled:true,
- defaultMaxGroupsPerUser:1
+ defaultMaxGroupsPerUser:1,dailyWallpaperLimit:5
 };
 const DEFAULT_WALLPAPERS=[
  {id:"wp-emerald-night",name:"हरियो चौतारी (Default)",bgCss:"radial-gradient(circle at top right, rgba(16,185,129,0.22), transparent 55%), linear-gradient(180deg, #0E141B 0%, #091118 100%)",accentColor:"#10B981",bubbleMe:"#0B5D4E",bubblePeer:"#1B2532",sortOrder:1},
@@ -262,6 +262,9 @@ async function ensureSuperFeaturesSchema(db:D1Database){
   await db.prepare("CREATE INDEX IF NOT EXISTS friend_events_due_idx ON friend_events(notified_at,remind_at)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS live_locations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, lat REAL NOT NULL, lng REAL NOT NULL, accuracy REAL NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '', is_live INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, stopped_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS live_locations_chat_idx ON live_locations(chat_id,updated_at DESC)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS user_room_wallpapers (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, room_key TEXT NOT NULL, wallpaper_id TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, room_key))").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS user_room_wallpapers_wp_idx ON user_room_wallpapers(wallpaper_id)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS wallpaper_daily_usage (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, usage_date TEXT NOT NULL, change_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, usage_date))").run();
   const existingWp=await db.prepare("SELECT COUNT(*) AS c FROM wallpapers").first<any>();
   if(Number(existingWp?.c||0)===0){
    const now=Date.now();
@@ -285,6 +288,24 @@ async function getAppFeatures(db:D1Database):Promise<AppFeatures>{
  const row=await db.prepare("SELECT setting_value AS val FROM app_settings WHERE setting_key='features'").first<any>();
  if(!row?.val)return{...DEFAULT_FEATURES};
  try{return{...DEFAULT_FEATURES,...JSON.parse(String(row.val))};}catch{return{...DEFAULT_FEATURES};}
+}
+function getNepalDateKey(now=Date.now()){
+ return new Date(now+20700000).toISOString().slice(0,10);
+}
+async function getUserWallpaperState(db:D1Database,uid:string,dailyLimitRaw:number){
+ const dailyLimit=Math.max(0,Math.min(50,Math.round(Number(dailyLimitRaw??DEFAULT_FEATURES.dailyWallpaperLimit))));
+ const todayKey=getNepalDateKey();
+ const [roomRows,usageRow]=await Promise.all([
+  db.prepare("SELECT room_key AS roomKey,wallpaper_id AS wallpaperId FROM user_room_wallpapers WHERE uid=?").bind(uid).all<any>(),
+  db.prepare("SELECT change_count AS changeCount FROM wallpaper_daily_usage WHERE uid=? AND usage_date=?").bind(uid,todayKey).first<any>()
+ ]);
+ const roomWallpapers:Record<string,string>={};
+ for(const r of roomRows.results||[]){
+  if(r?.roomKey&&r?.wallpaperId)roomWallpapers[String(r.roomKey)]=String(r.wallpaperId);
+ }
+ const usedToday=Number(usageRow?.changeCount||0);
+ const remainingToday=Math.max(0,dailyLimit-usedToday);
+ return{todayKey,roomWallpapers,wallpaperQuota:{dailyLimit,usedToday,remainingToday}};
 }
 async function getSchedulerSecret(db:D1Database):Promise<string>{
  await ensureSuperFeaturesSchema(db);
@@ -466,11 +487,20 @@ export default {
       ]);
       const wallpapers=wpRows.results||[];
       const selectedWallpaper=maybeUser?.selectedWallpaperId ? wallpapers.find((w:any)=>w.id===maybeUser.selectedWallpaperId)||null : wallpapers[0]||null;
-      if(maybeUser&&Date.now()-lastSchedulerCheckAt>30000){
-        lastSchedulerCheckAt=Date.now();
-        void processDueScheduledJobs(env).catch(()=>{});
+      let roomWallpapers:Record<string,string>={};
+      let wallpaperQuota={dailyLimit:Math.max(0,Math.min(50,Number(features.dailyWallpaperLimit??DEFAULT_FEATURES.dailyWallpaperLimit))),usedToday:0,remainingToday:Math.max(0,Math.min(50,Number(features.dailyWallpaperLimit??DEFAULT_FEATURES.dailyWallpaperLimit)))};
+      if(maybeUser){
+        const wpState=await getUserWallpaperState(env.DB,maybeUser.uid,features.dailyWallpaperLimit).catch(()=>null);
+        if(wpState){
+          roomWallpapers=wpState.roomWallpapers;
+          wallpaperQuota=wpState.wallpaperQuota;
+        }
+        if(Date.now()-lastSchedulerCheckAt>30000){
+          lastSchedulerCheckAt=Date.now();
+          void processDueScheduledJobs(env).catch(()=>{});
+        }
       }
-      return json({features,wallpapers,selectedWallpaper,serverNow:Date.now()});
+      return json({features,wallpapers,selectedWallpaper,roomWallpapers,wallpaperQuota,serverNow:Date.now()});
     }
     if(path.startsWith("/api/wallpapers/image/")&&req.method==="GET"){
       if(!env.CHAT_MEDIA)return new Response("Unavailable",{status:404});
@@ -1437,18 +1467,51 @@ export default {
       return json({error:"Unsupported operation",table,method:req.method},405);
     }
     if(path==="/api/wallpapers"&&req.method==="GET"){
-      const rows=await env.DB.prepare("SELECT id,name,image_url AS imageUrl,bg_css AS bgCss,accent_color AS accentColor,bubble_me AS bubbleMe,bubble_peer AS bubblePeer,sort_order AS sortOrder FROM wallpapers WHERE is_active=1 ORDER BY sort_order ASC,created_at DESC LIMIT 40").all<any>();
-      return json({items:rows.results||[],selectedWallpaperId:user.selectedWallpaperId||""});
+      const [rows,wpState]=await Promise.all([
+        env.DB.prepare("SELECT id,name,image_url AS imageUrl,bg_css AS bgCss,accent_color AS accentColor,bubble_me AS bubbleMe,bubble_peer AS bubblePeer,sort_order AS sortOrder FROM wallpapers WHERE is_active=1 ORDER BY sort_order ASC,created_at DESC LIMIT 40").all<any>(),
+        getUserWallpaperState(env.DB,user.uid,appFeatures.dailyWallpaperLimit)
+      ]);
+      return json({items:rows.results||[],selectedWallpaperId:user.selectedWallpaperId||"",roomWallpapers:wpState.roomWallpapers,wallpaperQuota:wpState.wallpaperQuota});
     }
     if(path==="/api/profile/wallpaper"&&req.method==="PUT"){
       const b=await req.json().catch(()=>({})) as any;
       const wallpaperId=String(b.wallpaperId||"").trim().slice(0,80);
+      const roomKey=String(b.roomKey||"").trim().slice(0,140);
+      if(roomKey&&!/^(chat|group):[A-Za-z0-9_-]{3,120}$/.test(roomKey)){
+        return json({error:"अमान्य कोठा पहिचान।"},400);
+      }
       if(wallpaperId){
-        const exists=await env.DB.prepare("SELECT id,name,image_url AS imageUrl,bg_css AS bgCss,accent_color AS accentColor,bubble_me AS bubbleMe,bubble_peer AS bubblePeer,sort_order AS sortOrder FROM wallpapers WHERE id=? AND is_active=1").bind(wallpaperId).first<any>();
+        const exists=await env.DB.prepare("SELECT id FROM wallpapers WHERE id=? AND is_active=1").bind(wallpaperId).first<any>();
         if(!exists)return json({error:"चयन गरिएको Wallpaper उपलब्ध छैन।"},404);
       }
-      await env.DB.prepare("UPDATE users SET selected_wallpaper_id=?,updated_at=? WHERE uid=?").bind(wallpaperId,Date.now(),user.uid).run();
-      return json({ok:true,selectedWallpaperId:wallpaperId});
+      const wpState=await getUserWallpaperState(env.DB,user.uid,appFeatures.dailyWallpaperLimit);
+      const currentForTarget=roomKey ? (wpState.roomWallpapers[roomKey]||"") : String(user.selectedWallpaperId||"");
+      if(currentForTarget===wallpaperId){
+        return json({ok:true,unchanged:true,selectedWallpaperId:String(user.selectedWallpaperId||""),roomWallpapers:wpState.roomWallpapers,wallpaperQuota:wpState.wallpaperQuota});
+      }
+      const limit=wpState.wallpaperQuota.dailyLimit;
+      if(limit<=0){
+        return json({error:"Admin ले हाल Wallpaper परिवर्तन अस्थायी रूपमा बन्द गर्नुभएको छ।",wallpaperQuota:wpState.wallpaperQuota},403);
+      }
+      if(wpState.wallpaperQuota.usedToday>=limit){
+        return json({error:`आजको दैनिक Wallpaper परिवर्तन सीमा (${wpState.wallpaperQuota.usedToday}/${limit}) पूरा भयो। भोलि फेरि परिवर्तन गर्न मिल्नेछ।`,wallpaperQuota:wpState.wallpaperQuota},429);
+      }
+      const now=Date.now();
+      const statements:any[]=[
+        env.DB.prepare("INSERT INTO wallpaper_daily_usage(uid,usage_date,change_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(uid,usage_date) DO UPDATE SET change_count=change_count+1,updated_at=excluded.updated_at").bind(user.uid,wpState.todayKey,now)
+      ];
+      if(roomKey){
+        if(wallpaperId){
+          statements.push(env.DB.prepare("INSERT INTO user_room_wallpapers(uid,room_key,wallpaper_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid,room_key) DO UPDATE SET wallpaper_id=excluded.wallpaper_id,updated_at=excluded.updated_at").bind(user.uid,roomKey,wallpaperId,now));
+        }else{
+          statements.push(env.DB.prepare("DELETE FROM user_room_wallpapers WHERE uid=? AND room_key=?").bind(user.uid,roomKey));
+        }
+      }else{
+        statements.push(env.DB.prepare("UPDATE users SET selected_wallpaper_id=?,updated_at=? WHERE uid=?").bind(wallpaperId,now,user.uid));
+      }
+      await env.DB.batch(statements);
+      const updatedState=await getUserWallpaperState(env.DB,user.uid,appFeatures.dailyWallpaperLimit);
+      return json({ok:true,selectedWallpaperId:roomKey?String(user.selectedWallpaperId||""):wallpaperId,roomWallpapers:updatedState.roomWallpapers,wallpaperQuota:updatedState.wallpaperQuota});
     }
     if(path==="/api/profile/birthday"&&req.method==="PUT"){
       const b=await req.json().catch(()=>({})) as any;
@@ -1643,7 +1706,8 @@ export default {
             gAiEnabled:typeof b.gAiEnabled==="boolean"?b.gAiEnabled:prev.gAiEnabled,
             gamesEnabled:typeof b.gamesEnabled==="boolean"?b.gamesEnabled:prev.gamesEnabled,
             registrationEnabled:typeof b.registrationEnabled==="boolean"?b.registrationEnabled:prev.registrationEnabled,
-            defaultMaxGroupsPerUser:Number.isFinite(Number(b.defaultMaxGroupsPerUser))?Math.max(1,Math.min(20,Math.round(Number(b.defaultMaxGroupsPerUser)))):prev.defaultMaxGroupsPerUser
+            defaultMaxGroupsPerUser:Number.isFinite(Number(b.defaultMaxGroupsPerUser))?Math.max(1,Math.min(20,Math.round(Number(b.defaultMaxGroupsPerUser)))):prev.defaultMaxGroupsPerUser,
+            dailyWallpaperLimit:Number.isFinite(Number(b.dailyWallpaperLimit))?Math.max(0,Math.min(50,Math.round(Number(b.dailyWallpaperLimit)))):prev.dailyWallpaperLimit
           };
           await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('features',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify(next),Date.now()).run();
           return json({ok:true,features:next});
@@ -1730,6 +1794,7 @@ export default {
           if(existing?.imageKey&&env.CHAT_MEDIA)await env.CHAT_MEDIA.delete(existing.imageKey).catch(()=>{});
           await env.DB.prepare("DELETE FROM wallpapers WHERE id=?").bind(wpId).run();
           await env.DB.prepare("UPDATE users SET selected_wallpaper_id='' WHERE selected_wallpaper_id=?").bind(wpId).run();
+          await env.DB.prepare("DELETE FROM user_room_wallpapers WHERE wallpaper_id=?").bind(wpId).run();
           return json({ok:true});
         }
       }
@@ -2047,6 +2112,15 @@ export default {
         const snapAfter=await loadGroupSnapshot(groupId);
         if(snapAfter)await broadcastGroup(groupId,{type:"group:state",...snapAfter});
         return json({ok:true,group:snapAfter});
+      }
+      if(gAction==="clear-chat"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"Group च्याट मेटाउने अधिकार Host सँग मात्र छ।"},403);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM group_room_messages WHERE group_id=?").bind(groupId),
+          env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId)
+        ]);
+        await broadcastGroup(groupId,{type:"group:chat-cleared",groupId});
+        return json({ok:true});
       }
       return json({error:"Group room route not found"},404);
     }
