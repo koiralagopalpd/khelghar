@@ -1,4 +1,4 @@
-import type { AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, UserProfile, WallpaperPreset } from '../types/game';
+import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, UserProfile, WallpaperPreset } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 export type Unsubscribe = () => void;
@@ -294,7 +294,7 @@ export async function updateRoomControl(p:{room:GameRoom;control:RoomControlMeta
 export async function leaveGameRoom(room:GameRoom,uid:string){const latest=(await getRoomById(room.id))||room;if(latest.hostUid===uid&&latest.status==='waiting'){await deleteGameRoom(latest.id);return;}if(latest.status==='waiting'&&latest.playerUids.includes(uid)){const next={...latest,playerUids:latest.playerUids.filter(x=>x!==uid),players:latest.players.filter(x=>x.uid!==uid).map((x,i)=>({...x,seatIndex:i})),updatedAt:Date.now()};await api('/room-hub/'+encodeURIComponent(room.id),'PUT',next);roomCache.set(room.id,next);await api('/data/rooms/'+encodeURIComponent(room.id),'PATCH',next);}}
 export type GroupRoomChatMessage={id:string;roomId:string;senderUid:string;senderName:string;text:string;createdAt:number};
 export async function sendGroupRoomChat(roomId:string,text:string):Promise<void>{const value=text.trim().slice(0,240);if(!value)return;await api('/room-hub/'+encodeURIComponent(roomId)+'/broadcast','POST',{text:value});}
-export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;return !!room&&(room.playerUids.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;void buildAuthenticatedWsUrl('/ws/'+encodeURIComponent(id)).then((wsUrl)=>{if(!live)return;const ws=new WebSocket(wsUrl);socket=ws;ws.onopen=()=>{ws.send(JSON.stringify({type:'room:get'}));};ws.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}}catch{}};ws.onclose=()=>{if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},5000);};ws.onerror=()=>ws.close();});};void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);socket?.close();};}
+export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;const spectators:string[]=Array.isArray((room?.gameState as any)?._spectatorUids)?(room?.gameState as any)._spectatorUids:[];return !!room&&(room.playerUids.includes(uid)||spectators.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;void buildAuthenticatedWsUrl('/ws/'+encodeURIComponent(id)).then((wsUrl)=>{if(!live)return;const ws=new WebSocket(wsUrl);socket=ws;ws.onopen=()=>{ws.send(JSON.stringify({type:'room:get'}));};ws.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}}catch{}};ws.onclose=()=>{if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},5000);};ws.onerror=()=>ws.close();});};void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);socket?.close();};}
 export function subscribeMyActiveRooms(uid:string,cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>x.playerUids.includes(uid)&&(x.status==='playing'||x.status==='waiting')&&(x.gameState as any)?._roomControl?.phase!=='dismissed').sort((a,b)=>toMillis(b.updatedAt)-toMillis(a.updatedAt)));},undefined,5000);}
 export function subscribePublicWaitingRooms(cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>x.isPublic&&x.status==='waiting').sort((a,b)=>toMillis(b.createdAt)-toMillis(a.createdAt)).slice(0,15));},undefined,60000);}
 export async function recordMatchResult(p:{uid:string;gameType:GameType;won:boolean;roomId?:string}):Promise<number>{const id=p.roomId?p.roomId+'_'+p.uid:crypto.randomUUID();if(p.roomId)await new Promise(resolve=>setTimeout(resolve,350));let lastError:unknown;for(let attempt=0;attempt<(p.roomId?5:1);attempt++){try{const r=await api<{points:number}>('/data/scoreClaims','POST',{claim:{id,uid:p.uid,roomId:p.roomId||'',gameType:p.gameType,won:p.won}});return r.points;}catch(error){lastError=error;if(!p.roomId||attempt===4)break;await new Promise(resolve=>setTimeout(resolve,300));}}throw lastError instanceof Error?lastError:new Error('Score could not be saved');}
@@ -468,6 +468,78 @@ export async function adminDeleteReport(id:string):Promise<void>{
 }
 export async function adminBroadcastNotification(title:string,body:string):Promise<{delivered:number}>{
  return api('/admin/broadcast','POST',{title,body});
+}
+
+export async function adminListGroupQuotas():Promise<{items:AdminGroupQuotaItem[];defaultMaxGroupsPerUser:number}>{
+ return api('/admin/group-quotas');
+}
+
+export async function adminUpdateGroupQuota(uid:string,patch:{customMaxGroups:number|null;requestStatus:'none'|'approved'|'rejected'}):Promise<{ok:boolean}>{
+ return api('/admin/group-quotas/'+encodeURIComponent(uid),'PATCH',patch);
+}
+
+export interface GroupRoomDetailResponse{
+ room:SocialGroupRoom;
+ members:GroupRoomMember[];
+ invites:GroupRoomInvite[];
+ messages:GroupRoomMsg[];
+ activeGameRoom:GameRoom|null;
+}
+
+export async function listGroupRooms():Promise<{rooms:SocialGroupRoom[];incomingInvites:GroupRoomInvite[];quota:GroupQuotaInfo}>{
+ return api('/group-rooms');
+}
+
+export async function createSocialGroupRoom(name:string):Promise<GroupRoomDetailResponse&{quota:GroupQuotaInfo}>{
+ return api('/group-rooms','POST',{name});
+}
+
+export async function requestExtraGroupQuota(requestedExtraGroups=1,note=''):Promise<{ok:boolean;quota:GroupQuotaInfo}>{
+ return api('/group-rooms/quota-request','POST',{requestedExtraGroups,note});
+}
+
+export async function getGroupRoomDetail(groupId:string):Promise<GroupRoomDetailResponse>{
+ return api('/group-rooms/'+encodeURIComponent(groupId));
+}
+
+export async function inviteToGroupRoom(groupId:string,targetUid:string):Promise<GroupRoomDetailResponse&{ok:boolean;inviteId:string;expiresAt:number}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/invite','POST',{targetUid});
+}
+
+export async function cancelGroupInvite(groupId:string,inviteId:string):Promise<GroupRoomDetailResponse&{ok:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/cancel-invite','POST',{inviteId});
+}
+
+export async function respondGroupInvite(groupId:string,inviteId:string,accept:boolean):Promise<Partial<GroupRoomDetailResponse>&{ok:boolean;accepted:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/respond','POST',{inviteId,accept});
+}
+
+export async function leaveSocialGroupRoom(groupId:string):Promise<{ok:boolean;deleted?:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/leave','POST',{});
+}
+
+export async function kickGroupMember(groupId:string,targetUid:string):Promise<GroupRoomDetailResponse&{ok:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/kick','POST',{targetUid});
+}
+
+export async function deleteSocialGroupRoom(groupId:string):Promise<{ok:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId),'DELETE');
+}
+
+export async function sendSocialGroupChat(groupId:string,text:string,kind:'text'|'quick'='text'):Promise<{ok:boolean;message:GroupRoomMsg}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/chat','POST',{text,kind});
+}
+
+export async function setSocialGroupMic(groupId:string,micOn:boolean):Promise<{ok:boolean;micOn:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/mic','POST',{micOn});
+}
+
+export async function startSocialGroupGame(groupId:string,input:{gameType:GameType;playerUids:string[];gameState:Record<string,unknown>}):Promise<{ok:boolean;room:GameRoom;group:GroupRoomDetailResponse}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/start-game','POST',input);
+}
+
+export async function clearSocialGroupGame(groupId:string):Promise<{ok:boolean;group:GroupRoomDetailResponse}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/clear-game','POST',{});
 }
 
 

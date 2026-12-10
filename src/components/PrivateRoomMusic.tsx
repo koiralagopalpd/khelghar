@@ -18,11 +18,20 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   const pendingRef = useRef<any>(null);
   const lastTrackRef = useRef<number>(-1);
   const playingRef = useRef(false);
-  const resumeAfterCallRef = useRef(false);
+  const resumeOnMissedRef = useRef(false);
+  const inCallRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(65);
   const [connection, setConnection] = useState('जोडिँदै…');
+
+  const broadcastMusicState = (isReady: boolean, isPlaying: boolean) => {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('khelghar:music-state', { detail: { ready: isReady, playing: isPlaying } })
+      );
+    } catch {}
+  };
 
   useEffect(() => {
     let alive = true;
@@ -31,14 +40,31 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
     const iframe = iframeRef.current;
     if (!iframe) return;
 
-    const applyRemote = (event: any) => {
-      if (!widgetRef.current || !readyRef.current || !event) { pendingRef.current = event; return; }
+    const applyRemote = (event: any, snapshotOnly = false) => {
+      if (!widgetRef.current || !readyRef.current || !event) {
+        if (!snapshotOnly) pendingRef.current = event;
+        return;
+      }
       const w = widgetRef.current;
       applyingRemoteRef.current = true;
       ignoreUntilRef.current = Date.now() + 1800;
       const done = () => window.setTimeout(() => { applyingRemoteRef.current = false; }, 1900);
       const position = Math.max(0, Number(event.positionMs) || 0);
       const action = event.action as MusicAction;
+      if (snapshotOnly) {
+        // Sync position/track index silently without auto-starting audio on reconnect
+        if (typeof event.trackIndex === 'number') {
+          w.skip(Math.max(0, Number(event.trackIndex) || 0));
+          window.setTimeout(() => {
+            if (position > 0) w.seekTo(position);
+            done();
+          }, 500);
+          return;
+        }
+        if (position > 0) w.seekTo(position);
+        done();
+        return;
+      }
       if (action === 'next') { w.next(); done(); return; }
       if (action === 'prev') { w.prev(); done(); return; }
       if (action === 'track') {
@@ -71,19 +97,22 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         if (!alive) return;
         readyRef.current = true;
         setReady(true);
+        broadcastMusicState(true, playingRef.current);
         setConnection('जोडियो');
         widget.setVolume(65);
-        if (pendingRef.current) { const pending = pendingRef.current; pendingRef.current = null; applyRemote(pending); }
+        if (pendingRef.current) { const pending = pendingRef.current; pendingRef.current = null; applyRemote(pending, false); }
       });
       widget.bind(events.PLAY, () => {
         playingRef.current = true;
         setPlaying(true);
+        broadcastMusicState(readyRef.current, true);
         if (applyingRemoteRef.current || Date.now() < ignoreUntilRef.current) return;
         widget.getPosition((position: number) => send('play', { positionMs: position }));
       });
       widget.bind(events.PAUSE, () => {
         playingRef.current = false;
         setPlaying(false);
+        broadcastMusicState(readyRef.current, false);
         if (!applyingRemoteRef.current && Date.now() >= ignoreUntilRef.current) send('pause');
       });
       widget.bind(events.SEEK, (data: any) => {
@@ -130,8 +159,10 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
         socket.onmessage = (message) => {
           try {
             const packet = JSON.parse(String(message.data));
-            if (packet.type === 'connected' && packet.musicState) applyRemote(packet.musicState);
-            if (packet.type === 'music:control') applyRemote(packet);
+            if (packet.type === 'connected' && packet.musicState) {
+              applyRemote(packet.musicState, true);
+            }
+            if (packet.type === 'music:control') applyRemote(packet, false);
           } catch {}
         };
         socket.onclose = () => {
@@ -151,25 +182,67 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       if (widget) { try { widget.unbind(); } catch {} }
       widgetRef.current = null;
       readyRef.current = false;
+      broadcastMusicState(false, false);
     };
   }, [chatId]);
 
-
   useEffect(() => {
     const onCallState = (event: Event) => {
-      const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active);
+      const detail = (event as CustomEvent<{ active?: boolean; connected?: boolean }>).detail || {};
+      const active = Boolean(detail.active);
+      const connected = Boolean(detail.connected);
       const widget = widgetRef.current;
-      if (!widget || !readyRef.current) return;
+
       if (active) {
-        resumeAfterCallRef.current = playingRef.current;
-        if (playingRef.current) widget.pause();
-      } else if (resumeAfterCallRef.current) {
-        resumeAfterCallRef.current = false;
-        widget.play();
+        if (!inCallRef.current) {
+          inCallRef.current = true;
+          // Only remember music state on initial ringing (never connected)
+          resumeOnMissedRef.current = !connected && playingRef.current;
+          if (widget && readyRef.current && playingRef.current) {
+            widget.pause();
+          }
+        }
+        if (connected) {
+          // Call answered -> do NOT auto-resume music when the call eventually ends
+          resumeOnMissedRef.current = false;
+        }
+      } else {
+        const shouldResumeMissed = inCallRef.current && resumeOnMissedRef.current;
+        inCallRef.current = false;
+        resumeOnMissedRef.current = false;
+        if (shouldResumeMissed && widget && readyRef.current) {
+          widget.play();
+        }
       }
     };
-    window.addEventListener("khelghar:call-state", onCallState);
-    return () => window.removeEventListener("khelghar:call-state", onCallState);
+
+    const onMusicCommand = (event: Event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+      const widget = widgetRef.current;
+      if (!widget || !readyRef.current) return;
+      resumeOnMissedRef.current = false;
+      if (action === 'toggle') {
+        if (playingRef.current) widget.pause();
+        else widget.play();
+      } else if (action === 'prev') {
+        widget.prev();
+      } else if (action === 'next') {
+        widget.next();
+      }
+    };
+
+    const onMusicQuery = () => {
+      broadcastMusicState(readyRef.current, playingRef.current);
+    };
+
+    window.addEventListener('khelghar:call-state', onCallState);
+    window.addEventListener('khelghar:music-command', onMusicCommand);
+    window.addEventListener('khelghar:music-query', onMusicQuery);
+    return () => {
+      window.removeEventListener('khelghar:call-state', onCallState);
+      window.removeEventListener('khelghar:music-command', onMusicCommand);
+      window.removeEventListener('khelghar:music-query', onMusicQuery);
+    };
   }, []);
 
   const changeVolume = (value: number) => {
@@ -184,9 +257,9 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
       <Music2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
       <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-emerald-100">G Chautari Music</span>
       <span className="max-w-[40px] shrink-0 truncate text-[8px] text-slate-400">{ready ? 'जोडियो' : 'लोड…'}</span>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.prev()} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipBack className="h-3.5 w-3.5" /></button>
-      <button type="button" disabled={!ready} onClick={() => { if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-emerald-600/30 text-emerald-100 disabled:opacity-40 cursor-pointer">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
-      <button type="button" disabled={!ready} onClick={() => widgetRef.current?.next()} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipForward className="h-3.5 w-3.5" /></button>
+      <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; widgetRef.current?.prev(); }} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipBack className="h-3.5 w-3.5" /></button>
+      <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-emerald-600/30 text-emerald-100 disabled:opacity-40 cursor-pointer">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
+      <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; widgetRef.current?.next(); }} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipForward className="h-3.5 w-3.5" /></button>
       <Volume2 className="h-3 w-3 shrink-0 text-slate-300" />
       <input aria-label="संगीतको आवाज" type="range" min="0" max="100" step="1" value={volume} disabled={!ready} onChange={(event) => changeVolume(Number(event.target.value))} className="h-1 w-12 shrink-0 accent-emerald-500 disabled:opacity-40" />
       <iframe ref={iframeRef} title="Khelghar shared SoundCloud playlist audio" src={PLAYER_URL} width="1" height="1" scrolling="no" frameBorder="0" allow="autoplay" tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute -left-[2px] top-0 h-px w-px opacity-0" />

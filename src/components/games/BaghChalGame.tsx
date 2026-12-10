@@ -296,13 +296,15 @@ export const BaghChalGame: React.FC<Props> = ({
     return localState;
   }, [mode, room, localState]);
 
+  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
     const found = room.players.find((p) => p.uid === currentUser.uid);
-    return found ? found.seatIndex : 0;
+    return found ? found.seatIndex : -1;
   }, [mode, room, currentUser]);
 
-  const myOnlineSide: 'G' | 'T' = mySeat === 0 ? 'G' : 'T';
+  const myOnlineSide: 'G' | 'T' = mySeat === 1 ? 'T' : 'G';
   const mySide: 'G' | 'T' = mode === 'online' ? myOnlineSide : aiPlayerSide;
 
   const roomControlPhase = (
@@ -310,13 +312,13 @@ export const BaghChalGame: React.FC<Props> = ({
   )?._roomControl?.phase;
 
   const canActNow = useMemo(() => {
-    if (state.winner) return false;
+    if (isSpectator || state.winner) return false;
     if (mode === 'online') {
       if (roomControlPhase && roomControlPhase !== 'active') return false;
-      return room?.status === 'playing' && state.turn === myOnlineSide;
+      return mySeat >= 0 && room?.status === 'playing' && state.turn === myOnlineSide;
     }
     return state.turn === aiPlayerSide;
-  }, [state.winner, state.turn, mode, room, myOnlineSide, aiPlayerSide, roomControlPhase]);
+  }, [isSpectator, state.winner, state.turn, mode, room, mySeat, myOnlineSide, aiPlayerSide, roomControlPhase]);
 
   const goatPlayerName = useMemo(() => {
     if (mode === 'online' && room) return room.players.find((p) => p.seatIndex === 0)?.displayName || 'बाख्रा';
@@ -332,7 +334,7 @@ export const BaghChalGame: React.FC<Props> = ({
     if (state.winner) {
       soundFX.playWin();
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-      if (currentUser && !scoreSaved) {
+      if (currentUser && !scoreSaved && !isSpectator) {
         setScoreSaved(true);
         const didWin = state.winner === mySide;
         recordMatchResult({
@@ -345,7 +347,7 @@ export const BaghChalGame: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [state.winner, currentUser, scoreSaved, mySide, room?.id, onScoreSaved]);
+  }, [state.winner, currentUser, scoreSaved, isSpectator, mySide, room?.id, onScoreSaved]);
 
   const commitState = async (next: BaghChalState) => {
     setSelectedIdx(null);

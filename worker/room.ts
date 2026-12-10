@@ -154,8 +154,13 @@ export class GameRoomHub {
           if (existing.status === "playing" && room.status === "waiting") return new Response("A started room cannot return to waiting",{status:409});
           const oldBoard={...(existing.gameState||{})}, newBoard={...(room.gameState||{})};
           const oldInvite=oldBoard._invite ?? null, newInvite=newBoard._invite ?? null;
+          const oldSpectators=oldBoard._spectatorUids ?? null, newSpectators=newBoard._spectatorUids ?? null;
           delete oldBoard._roomControl; delete newBoard._roomControl;
           delete oldBoard._invite; delete newBoard._invite;
+          delete oldBoard._spectatorUids; delete newBoard._spectatorUids;
+          if(oldSpectators&&JSON.stringify(oldSpectators)!==JSON.stringify(newSpectators)){
+            room.gameState._spectatorUids=oldSpectators;
+          }
           const inviteChanged=JSON.stringify(oldInvite)!==JSON.stringify(newInvite);
           if (inviteChanged) {
             if (existing.status !== "waiting" || !oldIds.includes(actor)) return new Response("Only a room member may invite friends while waiting",{status:403});
@@ -208,16 +213,45 @@ export class GameRoomHub {
           }
         }
         await this.state.storage.put("room", room);
+        const spectators:string[] = Array.isArray(room.gameState?._spectatorUids) ? room.gameState._spectatorUids : [];
+        const allowedViewers = new Set([...newIds, ...spectators]);
         const packet = JSON.stringify({type:"room:state",room:normalizeAiPlayerName(room),serverAt:Date.now()});
         for (const peer of this.state.getWebSockets()) {
           const peerUid=((peer as any).deserializeAttachment() as {uid?:string}|null)?.uid;
-          if(!peerUid||!newIds.includes(peerUid)){try{peer.close(1008,"room membership ended");}catch{}continue;}
+          if(!peerUid||!allowedViewers.has(peerUid)){try{peer.close(1008,"room membership ended");}catch{}continue;}
           try { peer.send(packet); } catch {}
         }
         return Response.json({ok:true,room});
       }
       if (request.method === "DELETE") { await this.state.storage.delete("room"); const packet=JSON.stringify({type:"room:state",room:null,serverAt:Date.now()}); for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} } return Response.json({ok:true}); }
       return new Response("Method not allowed",{status:405});
+    }
+    if (url.pathname === "/group/broadcast" && request.method === "POST") {
+      const event = await request.json().catch(() => null) as any;
+      if (!event || typeof event.type !== "string") return new Response("Invalid group event", {status: 400});
+      const closeUid = typeof event.closeUid === "string" ? event.closeUid : "";
+      const payload = { ...event };
+      delete payload.closeUid;
+      const packet = JSON.stringify({ ...payload, serverAt: Date.now() });
+      for (const peer of this.state.getWebSockets()) {
+        const att = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
+        if (att?.kind !== "group") continue;
+        try { peer.send(packet); } catch {}
+        if (event.type === "group:deleted" || (closeUid && att.uid === closeUid)) {
+          try { peer.close(1008, "group membership ended"); } catch {}
+        }
+      }
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === "/group/ws" && request.headers.get("Upgrade") === "websocket") {
+      const uid = url.searchParams.get("uid") || "";
+      if (!uid) return new Response("Forbidden", {status: 403});
+      const pair = new WebSocketPair();
+      const client = pair[0], server = pair[1];
+      this.state.acceptWebSocket(server);
+      (server as any).serializeAttachment({ uid, kind: "group" });
+      server.send(JSON.stringify({ type: "group:connected", at: Date.now() }));
+      return new Response(null, { status: 101, webSocket: client } as any);
     }
     if (url.pathname === "/call/ws" && request.headers.get("Upgrade") === "websocket") {
       const pair = new WebSocketPair();
@@ -241,29 +275,67 @@ export class GameRoomHub {
       const client = pair[0], server = pair[1];
       this.state.acceptWebSocket(server);
       (server as any).serializeAttachment({uid, kind:"chat"});
-      const musicState = await this.state.storage.get<any>("musicState");
-      server.send(JSON.stringify({type:"connected",room:null,musicState:musicState ?? null,at:Date.now()}));
+      // Do not replay stale music play actions on reconnect so calls never resume music unexpectedly
+      const rawMusic = await this.state.storage.get<any>("musicState");
+      const freshMusic = rawMusic && rawMusic.action !== "pause" && (Date.now() - Number(rawMusic.serverAt || 0) < 3600000)
+        ? { ...rawMusic, snapshotOnly: true }
+        : null;
+      server.send(JSON.stringify({type:"connected",room:null,musicState:freshMusic,at:Date.now()}));
       return new Response(null,{status:101,webSocket:client} as any);
     }
     if (url.pathname !== "/ws" || request.headers.get("Upgrade") !== "websocket") return new Response("Not found", {status:404});
     const uid=url.searchParams.get("uid")||"";
     const room = await this.state.storage.get<any>("room");
-    if(!uid||!room||!Array.isArray(room.playerUids)||!room.playerUids.includes(uid))return new Response("Forbidden",{status:403});
+    const isPlayer = Boolean(room && Array.isArray(room.playerUids) && room.playerUids.includes(uid));
+    const isSpectator = Boolean(room && Array.isArray(room.gameState?._spectatorUids) && room.gameState._spectatorUids.includes(uid));
+    if(!uid||!room||(!isPlayer&&!isSpectator))return new Response("Forbidden",{status:403});
     const pair = new WebSocketPair();
     const client = pair[0], server = pair[1];
     this.state.acceptWebSocket(server);
-    (server as any).serializeAttachment({uid, kind:"room"});
-    const musicState = await this.state.storage.get<any>("musicState");
-    server.send(JSON.stringify({type:"connected",room:normalizeAiPlayerName(room),musicState:musicState ?? null,at:Date.now()}));
+    (server as any).serializeAttachment({uid, kind:"room", spectator: !isPlayer});
+    server.send(JSON.stringify({type:"connected",room:normalizeAiPlayerName(room),musicState:null,at:Date.now()}));
     return new Response(null,{status:101,webSocket:client} as any);
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string" || message.length > 65536) return;
     let event: any;
     try { event = JSON.parse(message); } catch { return; }
-    const attachment=(socket as any).deserializeAttachment() as {uid?:string;kind?:string}|null;
+    const attachment=(socket as any).deserializeAttachment() as {uid?:string;kind?:string;spectator?:boolean}|null;
     if (event?.type === "call:heartbeat") {
       if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
+      return;
+    }
+    if (attachment?.kind === "group") {
+      if (!attachment.uid) { try { socket.close(1008, "auth required"); } catch {} return; }
+      if (event?.type === "group:rtc-signal") {
+        const toUid = String(event.toUid || "");
+        const signalType = String(event.signalType || "");
+        if (!["offer","answer","ice","bye"].includes(signalType)) return;
+        const packet = JSON.stringify({
+          type: "group:rtc-signal",
+          fromUid: attachment.uid,
+          toUid,
+          signalType,
+          payload: event.payload || null,
+          serverAt: Date.now(),
+        });
+        for (const peer of this.state.getWebSockets()) {
+          if (peer === socket) continue;
+          const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
+          if (peerAtt?.kind !== "group") continue;
+          if (toUid && peerAtt.uid !== toUid) continue;
+          try { peer.send(packet); } catch {}
+        }
+        return;
+      }
+      if (event?.type === "group:typing") {
+        const packet = JSON.stringify({ type: "group:typing", senderUid: attachment.uid, typing: Boolean(event.typing), serverAt: Date.now() });
+        for (const peer of this.state.getWebSockets()) {
+          const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
+          if (peer !== socket && peerAtt?.kind === "group") { try { peer.send(packet); } catch {} }
+        }
+        return;
+      }
       return;
     }
     if (attachment?.kind === "chat") {
@@ -289,11 +361,14 @@ export class GameRoomHub {
       return;
     }
     const roomNow=await this.state.storage.get<any>("room");
-    if(!attachment?.uid||!roomNow?.playerUids?.includes(attachment.uid)){try{socket.close(1008,"room membership required");}catch{}return;}
+    const isPlayer=Boolean(attachment?.uid && roomNow?.playerUids?.includes(attachment.uid));
+    const isSpectator=Boolean(attachment?.uid && Array.isArray(roomNow?.gameState?._spectatorUids) && roomNow.gameState._spectatorUids.includes(attachment.uid));
+    if(!attachment?.uid||(!isPlayer&&!isSpectator)){try{socket.close(1008,"room membership required");}catch{}return;}
     if (event?.type === "room:get") {
       try { socket.send(JSON.stringify({type:"room:state",room:normalizeAiPlayerName(roomNow),serverAt:Date.now()})); } catch {}
       return;
     }
+    if (attachment.spectator) return;
     if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
     if (event.type === "music:control") {
       const allowed = ["play","pause","seek","next","prev","track","volume"];

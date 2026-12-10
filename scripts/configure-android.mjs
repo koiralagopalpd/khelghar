@@ -2829,6 +2829,8 @@ public class MainActivity extends BridgeActivity {
             } else {
                 emitLocationResult(false, null, "Location अनुमति अस्वीकृत गरियो।");
             }
+        } else if (requestCode == NOTIFICATION_PERMISSION_CODE) {
+            dispatchBooleanState("khelghar:permission-updated", "notificationGranted", Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED, null);
         }
     }
 
@@ -3039,6 +3041,29 @@ public class MainActivity extends BridgeActivity {
                         startActivity(fallback);
                     } catch (Throwable ignored2) {
                     }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hasNotificationPermission() {
+            try {
+                if (Build.VERSION.SDK_INT < 33) return true;
+                return ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+            } catch (Throwable ignored) {
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_CODE);
+                    }
+                } catch (Throwable ignored) {
                 }
             });
         }

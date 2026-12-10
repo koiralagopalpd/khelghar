@@ -415,13 +415,15 @@ export const CarromGame: React.FC<Props> = ({
     return [currentUser?.displayName || 'तपाईं', 'चौतारी AI'];
   }, [mode, room, currentUser, playerCount]);
 
+  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
-    return room.players.find((p) => p.uid === currentUser.uid)?.seatIndex ?? 0;
+    return room.players.find((p) => p.uid === currentUser.uid)?.seatIndex ?? -1;
   }, [mode, room, currentUser]);
 
   // Rotation so my own baseline ALWAYS appears at the bottom!
-  const mySide = seatToSide(mySeat, playerCount);
+  const mySide = seatToSide(Math.max(0, mySeat), playerCount);
   const viewTurns = mySide;
 
   const activeSide = seatToSide(state.turnSeat, playerCount);
@@ -437,13 +439,13 @@ export const CarromGame: React.FC<Props> = ({
   roomControlPhaseRef.current = roomControlPhase;
 
   const canShoot = useMemo(() => {
-    if (isSimulating || state.winnerSeat !== null) return false;
+    if (isSpectator || isSimulating || state.winnerSeat !== null) return false;
     if (mode === 'online') {
       if (roomControlPhase && roomControlPhase !== 'active') return false;
-      return room?.status === 'playing' && mySeat === state.turnSeat;
+      return mySeat >= 0 && room?.status === 'playing' && mySeat === state.turnSeat;
     }
     return state.turnSeat === 0;
-  }, [isSimulating, state.winnerSeat, state.turnSeat, mode, room, mySeat, roomControlPhase]);
+  }, [isSpectator, isSimulating, state.winnerSeat, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   const simBodiesRef = useRef<
     {
@@ -473,9 +475,9 @@ export const CarromGame: React.FC<Props> = ({
     if (state.winnerSeat !== null) {
       soundFX.playWin();
       confetti({ particleCount: 95, spread: 75, origin: { y: 0.6 } });
-      if (currentUser && !scoreSaved) {
+      if (currentUser && !scoreSaved && !isSpectator) {
         setScoreSaved(true);
-        const didWin = state.winnerSeat % 2 === mySeat % 2;
+        const didWin = state.winnerSeat % 2 === Math.max(0, mySeat) % 2;
         recordMatchResult({
           uid: currentUser.uid,
           gameType: 'carrom',
@@ -486,7 +488,7 @@ export const CarromGame: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [state.winnerSeat, currentUser, scoreSaved, mySeat, room?.id, onScoreSaved]);
+  }, [state.winnerSeat, currentUser, scoreSaved, isSpectator, mySeat, room?.id, onScoreSaved]);
 
   const latestStateRef = useRef(state);
   latestStateRef.current = state;

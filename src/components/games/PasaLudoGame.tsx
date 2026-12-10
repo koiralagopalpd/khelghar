@@ -231,14 +231,18 @@ export const PasaLudoGame: React.FC<Props> = ({
       : [currentUser?.displayName || 'तपाईं', 'AI पहाड', 'AI हिमाल', 'AI तराई'];
   }, [mode, room, state.playerCount, currentUser]);
 
+  const isSpectator = Boolean(
+    mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid)
+  );
+
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
     const found = room.players.find((p) => p.uid === currentUser.uid);
-    return found ? found.seatIndex : 0;
+    return found ? found.seatIndex : -1;
   }, [mode, room, currentUser]);
 
   // Rotate board so my home yard is ALWAYS at Bottom-Left (color slot 3)
-  const myColorIdx = state.colorIndices[mySeat] ?? 0;
+  const myColorIdx = state.colorIndices[Math.max(0, mySeat)] ?? 0;
   const viewTurns = (3 - myColorIdx + 4) % 4;
 
   const roomControlPhase = (
@@ -246,20 +250,20 @@ export const PasaLudoGame: React.FC<Props> = ({
   )?._roomControl?.phase;
 
   const canActNow = useMemo(() => {
-    if (state.phase === 'finished') return false;
+    if (isSpectator || state.phase === 'finished') return false;
     if (mode === 'online') {
       if (roomControlPhase && roomControlPhase !== 'active') return false;
-      return room?.status === 'playing' && mySeat === state.turnSeat;
+      return room?.status === 'playing' && mySeat >= 0 && mySeat === state.turnSeat;
     }
     return state.turnSeat === 0;
-  }, [state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
+  }, [isSpectator, state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   useEffect(() => {
     if (state.phase === 'finished' && state.winnerSeat !== null) {
       soundFX.playWin();
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
 
-      if (currentUser && !scoreSavedForMatch) {
+      if (currentUser && !isSpectator && !scoreSavedForMatch) {
         setScoreSavedForMatch(true);
         const didWin = mode === 'online' ? state.winnerSeat === mySeat : state.winnerSeat === 0;
         recordMatchResult({
@@ -272,7 +276,7 @@ export const PasaLudoGame: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [state.phase, state.winnerSeat, currentUser, scoreSavedForMatch, mode, mySeat, room?.id, onScoreSaved]);
+  }, [state.phase, state.winnerSeat, currentUser, isSpectator, scoreSavedForMatch, mode, mySeat, room?.id, onScoreSaved]);
 
   const commitNextState = async (next: PasaLudoState) => {
     if (mode === 'online' && room) {

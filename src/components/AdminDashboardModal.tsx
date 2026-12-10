@@ -15,17 +15,19 @@ import {
   Ban,
   Hand,
 } from 'lucide-react';
-import type { AppFeatures, WallpaperPreset } from '../types/game';
+import type { AdminGroupQuotaItem, AppFeatures, WallpaperPreset } from '../types/game';
 import {
   adminBroadcastNotification,
   adminCreateWallpaper,
   adminDeleteReport,
   adminDeleteWallpaper,
   adminGetOverview,
+  adminListGroupQuotas,
   adminListReports,
   adminListUsers,
   adminListWallpapers,
   adminToggleWallpaper,
+  adminUpdateGroupQuota,
   adminUpdateSettings,
   adminUpdateUser,
   adminUploadWallpaperImage,
@@ -36,7 +38,7 @@ import {
 import { apiUrl } from '../lib/cloudflareAuth';
 import { triggerHaptic } from '../lib/haptics';
 
-type AdminTab = 'controls' | 'users' | 'wallpapers' | 'reports' | 'broadcast';
+type AdminTab = 'controls' | 'groups' | 'users' | 'wallpapers' | 'reports' | 'broadcast';
 
 type Props = {
   open: boolean;
@@ -61,6 +63,9 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
   const [userSearch, setUserSearch] = useState('');
   const [wallpapers, setWallpapers] = useState<WallpaperPreset[]>([]);
   const [reports, setReports] = useState<AdminReportItem[]>([]);
+  const [groupQuotas, setGroupQuotas] = useState<AdminGroupQuotaItem[]>([]);
+  const [defaultQuota, setDefaultQuota] = useState(1);
+  const [quotaEdits, setQuotaEdits] = useState<Record<string, string>>({});
 
   const [wpName, setWpName] = useState('');
   const [wpBgCss, setWpBgCss] = useState(PRESET_GRADIENTS[0].bg);
@@ -85,6 +90,16 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
         const res = await adminGetOverview();
         setStats(res.stats);
         setFeatures(res.features);
+      } else if (activeTab === 'groups') {
+        const res = await adminListGroupQuotas();
+        setGroupQuotas(res.items || []);
+        setDefaultQuota(res.defaultMaxGroupsPerUser || 1);
+        const map: Record<string, string> = {};
+        for (const item of res.items || []) {
+          const fallback = (res.defaultMaxGroupsPerUser || 1) + (item.requestStatus === 'pending' ? item.requestedExtraGroups : 0);
+          map[item.uid] = String(item.customMaxGroups ?? fallback);
+        }
+        setQuotaEdits(map);
       } else if (activeTab === 'users') {
         setUsers(await adminListUsers(userSearch));
       } else if (activeTab === 'wallpapers') {
@@ -221,6 +236,7 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
         <nav className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/10 bg-[#0D141F] p-1.5 text-xs font-bold">
           {[
             { id: 'controls', label: 'कन्ट्रोल', Icon: Sliders },
+            { id: 'groups', label: 'Group कोटा', Icon: Users },
             { id: 'users', label: 'प्रयोगकर्ता', Icon: Users },
             { id: 'wallpapers', label: 'Wallpaper', Icon: ImageIcon },
             { id: 'reports', label: 'उजुरी', Icon: Flag },
@@ -306,6 +322,26 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                     />
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0D141F] px-3 py-2.5">
+                    <div>
+                      <div className="text-xs font-semibold">Default Group Room सीमा (प्रति प्रयोगकर्ता)</div>
+                      <div className="text-[11px] text-slate-400">अनुमति बिना हरेक प्रयोगकर्ताले बनाउन पाउने Group संख्या</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={features.defaultMaxGroupsPerUser ?? 1}
+                      onChange={(e) =>
+                        setFeatures({
+                          ...features,
+                          defaultMaxGroupsPerUser: Math.max(1, Math.min(10, Math.round(Number(e.target.value) || 1))),
+                        })
+                      }
+                      className="w-20 rounded-lg border border-white/15 bg-[#15202E] px-2.5 py-1.5 text-center text-xs font-bold text-white"
+                    />
+                  </div>
+
                   <div className="divide-y divide-white/[0.06]">
                     {featureRows.map((row) => {
                       const active = Boolean(features[row.key]);
@@ -339,6 +375,109 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {tab === 'groups' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between rounded-2xl border border-cyan-400/20 bg-cyan-500/10 px-3.5 py-2.5 text-xs">
+                <span className="text-cyan-100">हालको Default सीमा: <strong>{defaultQuota} Group</strong> / प्रयोगकर्ता</span>
+                <button
+                  type="button"
+                  onClick={() => void loadTabData('groups')}
+                  className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15"
+                >
+                  ताजा गर्नुहोस्
+                </button>
+              </div>
+              <div className="space-y-2">
+                {groupQuotas.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-400">कुनै प्रयोगकर्ता भेटिएनन्।</p>
+                ) : (
+                  groupQuotas.map((item) => {
+                    const effectiveMax = item.customMaxGroups ?? defaultQuota;
+                    const editVal = quotaEdits[item.uid] ?? String(effectiveMax);
+                    const isPending = item.requestStatus === 'pending';
+                    return (
+                      <div
+                        key={item.uid}
+                        className={`rounded-2xl border p-3 ${
+                          isPending ? 'border-amber-400/40 bg-amber-500/10' : 'border-white/10 bg-[#15202E]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-xs font-bold text-white">{item.displayName || '(नाम छैन)'}</span>
+                              {item.username && <span className="text-[11px] text-emerald-300">@{item.username}</span>}
+                              {isPending && (
+                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                                  थप +{item.requestedExtraGroups} माग
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              बनाएको: {item.createdCount} · वर्तमान सीमा: {effectiveMax}
+                            </div>
+                            {item.requestNote && (
+                              <p className="mt-1 rounded-lg bg-black/25 px-2.5 py-1.5 text-[11px] text-amber-100">
+                                “{item.requestNote}”
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={1}
+                              max={30}
+                              value={editVal}
+                              onChange={(e) => setQuotaEdits((prev) => ({ ...prev, [item.uid]: e.target.value }))}
+                              className="w-16 rounded-xl border border-white/15 bg-[#0D141F] px-2 py-1.5 text-center text-xs font-bold text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const parsed = Math.max(1, Math.min(30, Math.round(Number(editVal) || defaultQuota)));
+                                try {
+                                  await adminUpdateGroupQuota(item.uid, { customMaxGroups: parsed, requestStatus: 'approved' });
+                                  triggerHaptic('success');
+                                  setMsg(`✓ ${item.displayName} को सीमा ${parsed} गरियो।`);
+                                  await loadTabData('groups');
+                                } catch (e) {
+                                  setErr(e instanceof Error ? e.message : 'अपडेट असफल भयो।');
+                                }
+                              }}
+                              className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"
+                            >
+                              स्वीकृत
+                            </button>
+                            {isPending && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await adminUpdateGroupQuota(item.uid, {
+                                      customMaxGroups: item.customMaxGroups,
+                                      requestStatus: 'rejected',
+                                    });
+                                    setMsg(`${item.displayName} को अनुरोध अस्वीकृत गरियो।`);
+                                    await loadTabData('groups');
+                                  } catch (e) {
+                                    setErr(e instanceof Error ? e.message : 'अपडेट असफल भयो।');
+                                  }
+                                }}
+                                className="rounded-xl bg-rose-600/85 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500"
+                              >
+                                अस्वीकार
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
 

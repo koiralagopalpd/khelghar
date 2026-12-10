@@ -40,6 +40,86 @@ export interface AppFeatures {
   gAiEnabled: boolean;
   gamesEnabled: boolean;
   registrationEnabled: boolean;
+  defaultMaxGroupsPerUser?: number;
+}
+
+export interface SocialGroupRoom {
+  id: string;
+  name: string;
+  hostUid: string;
+  hostName?: string;
+  maxMembers: number;
+  activeGameRoomId: string;
+  memberCount?: number;
+  pendingInviteCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GroupRoomMember {
+  uid: string;
+  role: 'host' | 'member';
+  micOn: boolean;
+  joinedAt: number;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  lastSeenAt?: number;
+}
+
+export interface GroupRoomInvite {
+  id: string;
+  groupId: string;
+  fromUid: string;
+  toUid: string;
+  status?: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+  expiresAt: number;
+  createdAt: number;
+  groupName?: string;
+  fromName?: string;
+  fromUsername?: string;
+  toUsername?: string;
+  toDisplayName?: string;
+  toAvatarColor?: string;
+  toAvatarUrl?: string;
+  memberCount?: number;
+  maxMembers?: number;
+}
+
+export interface GroupRoomMsg {
+  id: string;
+  groupId: string;
+  senderUid: string;
+  senderName: string;
+  text: string;
+  kind: 'text' | 'quick';
+  createdAt: number;
+}
+
+export interface GroupQuotaInfo {
+  defaultMaxGroups: number;
+  maxGroups: number;
+  customMaxGroups: number | null;
+  createdCount: number;
+  requestedExtraGroups: number;
+  requestNote: string;
+  requestStatus: 'none' | 'pending' | 'approved' | 'rejected';
+  requestedAt: number | null;
+}
+
+export interface AdminGroupQuotaItem {
+  uid: string;
+  email: string;
+  username: string | null;
+  displayName: string;
+  avatarColor: string;
+  customMaxGroups: number | null;
+  requestedExtraGroups: number;
+  requestNote: string;
+  requestStatus: 'none' | 'pending' | 'approved' | 'rejected';
+  requestedAt: number | null;
+  createdCount: number;
 }
 
 export interface WallpaperPreset {

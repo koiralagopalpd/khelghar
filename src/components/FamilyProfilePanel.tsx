@@ -1,7 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Users, UserPlus, Lock, Trash2 } from 'lucide-react';
+import { Users, UserPlus, Lock, Trash2, Plus, Edit3, Check, X } from 'lucide-react';
 import type { FriendRequest } from '../types/game';
 import { cloudflareRequest as api } from '../lib/cloudflareAuth';
+
+function parseBullets(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return String(raw)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[•*-]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean);
+}
+
+function serializeBullets(items: string[]): string {
+  return items
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => `• ${item}`)
+    .join('\n');
+}
 
 type Member = {
   id: string;
@@ -39,8 +55,11 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
   const [childPin, setChildPin] = useState('');
   const [minutes, setMinutes] = useState('30');
   const [extra] = useState('15');
-  const [sharedKnowledge, setSharedKnowledge] = useState('');
-  const [familyRules, setFamilyRules] = useState('');
+  const [knowledgeBullets, setKnowledgeBullets] = useState<string[]>([]);
+  const [ruleBullets, setRuleBullets] = useState<string[]>([]);
+  const [newKnowledgeInput, setNewKnowledgeInput] = useState('');
+  const [newRuleInput, setNewRuleInput] = useState('');
+  const [editingBullet, setEditingBullet] = useState<{ kind: 'knowledge' | 'rule'; index: number; value: string } | null>(null);
   const [confirmDeleteChildId, setConfirmDeleteChildId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -52,8 +71,8 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
     const mine =
       (f.families || []).find((x: Family) => x.members.some((m: Member) => m.uid === uid && m.role === 'parent')) ||
       (f.families || [])[0];
-    setSharedKnowledge(mine?.sharedKnowledge || '');
-    setFamilyRules(mine?.familyRules || '');
+    setKnowledgeBullets(parseBullets(mine?.sharedKnowledge));
+    setRuleBullets(parseBullets(mine?.familyRules));
     setFriends(
       (fr.items || []).filter((x: FriendRequest) => x.status === 'accepted' && (x.fromUid === uid || x.toUid === uid))
     );
@@ -387,32 +406,260 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
             </button>
           </div>
 
-          <div className="space-y-2 rounded-lg bg-black/20 p-3">
+          <div className="space-y-3 rounded-lg bg-black/20 p-3">
             <div className="text-xs font-semibold text-emerald-100">G को साझा पारिवारिक ज्ञान</div>
-            <p className="text-[10px] text-[#A89682]">
-              परिवारका मूल्य, नियम, एकअर्काबारे उपयोगी जानकारी र बच्चालाई सिकाउनुपर्ने कुरा यहाँ लेख्नुहोस्। यो परिवारका सबै सदस्यका लागि एउटै साझा सन्दर्भ हो।
+            <p className="text-[10px] leading-relaxed text-[#A89682]">
+              परिवारका मूल्य, नियम र बच्चालाई सिकाउनुपर्ने कुरा बुँदागत रूपमा थप्नुहोस्, सच्याउनुहोस् वा हटाउनुहोस्।
             </p>
-            <textarea
-              value={sharedKnowledge}
-              onChange={(e) => setSharedKnowledge(e.target.value)}
-              rows={3}
-              maxLength={4000}
-              placeholder="हाम्रो परिवारबारे G ले जान्नुपर्ने साझा कुरा…"
-              className="w-full rounded-lg border border-white/15 bg-black/40 p-2 text-xs text-white"
-            />
-            <textarea
-              value={familyRules}
-              onChange={(e) => setFamilyRules(e.target.value)}
-              rows={3}
-              maxLength={3000}
-              placeholder="परिवारका नियम र बच्चालाई सम्झाउनुपर्ने मूल्य…"
-              className="w-full rounded-lg border border-white/15 bg-black/40 p-2 text-xs text-white"
-            />
+
+            {/* Shared Knowledge Bullets */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-emerald-200">साझा जानकारी बुँदाहरू</div>
+              {knowledgeBullets.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 px-2.5 py-2 text-[11px] text-slate-400">
+                  अहिलेसम्म कुनै बुँदा थपिएको छैन।
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {knowledgeBullets.map((item, idx) => {
+                    const isEditing = editingBullet?.kind === 'knowledge' && editingBullet.index === idx;
+                    return (
+                      <li key={`k-${idx}`} className="flex items-start gap-2 rounded-lg border border-white/10 bg-black/35 px-2.5 py-2 text-xs text-white">
+                        <span className="mt-0.5 text-emerald-300">•</span>
+                        {isEditing ? (
+                          <div className="flex flex-1 items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editingBullet.value}
+                              onChange={(e) => setEditingBullet({ ...editingBullet, value: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const clean = editingBullet.value.trim();
+                                  if (clean) setKnowledgeBullets((prev) => prev.map((v, i) => (i === idx ? clean : v)));
+                                  setEditingBullet(null);
+                                }
+                              }}
+                              className="min-w-0 flex-1 rounded-md border border-emerald-400/50 bg-[#0E141B] px-2 py-1 text-xs text-white focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const clean = editingBullet.value.trim();
+                                if (clean) setKnowledgeBullets((prev) => prev.map((v, i) => (i === idx ? clean : v)));
+                                setEditingBullet(null);
+                              }}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-600 text-white"
+                              aria-label="बुँदा सेभ गर्नुहोस्"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBullet(null)}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/10 text-slate-300"
+                              aria-label="रद्द गर्नुहोस्"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="min-w-0 flex-1 break-words leading-relaxed">{item}</span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBullet({ kind: 'knowledge', index: idx, value: item })}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/5 text-emerald-300 hover:bg-white/10"
+                              aria-label="बुँदा सच्याउनुहोस्"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setKnowledgeBullets((prev) => prev.filter((_, i) => i !== idx))}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/5 text-rose-300 hover:bg-rose-500/20"
+                              aria-label="बुँदा हटाउनुहोस्"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newKnowledgeInput}
+                  maxLength={240}
+                  onChange={(e) => setNewKnowledgeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = newKnowledgeInput.trim();
+                      if (clean) {
+                        setKnowledgeBullets((prev) => [...prev, clean]);
+                        setNewKnowledgeInput('');
+                      }
+                    }
+                  }}
+                  placeholder="+ नयाँ पारिवारिक जानकारी बुँदा…"
+                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/40 px-2.5 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newKnowledgeInput.trim()}
+                  onClick={() => {
+                    const clean = newKnowledgeInput.trim();
+                    if (!clean) return;
+                    setKnowledgeBullets((prev) => [...prev, clean]);
+                    setNewKnowledgeInput('');
+                  }}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-xs font-semibold text-white disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>थप्नुहोस्</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Family Rules Bullets */}
+            <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+              <div className="text-[11px] font-medium text-amber-200">परिवारका नियम र मूल्य बुँदाहरू</div>
+              {ruleBullets.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 px-2.5 py-2 text-[11px] text-slate-400">
+                  अहिलेसम्म कुनै नियम बुँदा थपिएको छैन।
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {ruleBullets.map((item, idx) => {
+                    const isEditing = editingBullet?.kind === 'rule' && editingBullet.index === idx;
+                    return (
+                      <li key={`r-${idx}`} className="flex items-start gap-2 rounded-lg border border-white/10 bg-black/35 px-2.5 py-2 text-xs text-white">
+                        <span className="mt-0.5 text-amber-300">•</span>
+                        {isEditing ? (
+                          <div className="flex flex-1 items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editingBullet.value}
+                              onChange={(e) => setEditingBullet({ ...editingBullet, value: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const clean = editingBullet.value.trim();
+                                  if (clean) setRuleBullets((prev) => prev.map((v, i) => (i === idx ? clean : v)));
+                                  setEditingBullet(null);
+                                }
+                              }}
+                              className="min-w-0 flex-1 rounded-md border border-amber-400/50 bg-[#0E141B] px-2 py-1 text-xs text-white focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const clean = editingBullet.value.trim();
+                                if (clean) setRuleBullets((prev) => prev.map((v, i) => (i === idx ? clean : v)));
+                                setEditingBullet(null);
+                              }}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-600 text-white"
+                              aria-label="नियम सेभ गर्नुहोस्"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBullet(null)}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/10 text-slate-300"
+                              aria-label="रद्द गर्नुहोस्"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="min-w-0 flex-1 break-words leading-relaxed">{item}</span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBullet({ kind: 'rule', index: idx, value: item })}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/5 text-amber-300 hover:bg-white/10"
+                              aria-label="नियम सच्याउनुहोस्"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRuleBullets((prev) => prev.filter((_, i) => i !== idx))}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/5 text-rose-300 hover:bg-rose-500/20"
+                              aria-label="नियम हटाउनुहोस्"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newRuleInput}
+                  maxLength={240}
+                  onChange={(e) => setNewRuleInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = newRuleInput.trim();
+                      if (clean) {
+                        setRuleBullets((prev) => [...prev, clean]);
+                        setNewRuleInput('');
+                      }
+                    }
+                  }}
+                  placeholder="+ नयाँ नियम वा मूल्य बुँदा…"
+                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/40 px-2.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newRuleInput.trim()}
+                  onClick={() => {
+                    const clean = newRuleInput.trim();
+                    if (!clean) return;
+                    setRuleBullets((prev) => [...prev, clean]);
+                    setNewRuleInput('');
+                  }}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-xs font-semibold text-white disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>थप्नुहोस्</span>
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
               disabled={busy}
-              onClick={() => void run('save_g_context', { familyId: family.id, sharedKnowledge, familyRules })}
-              className="w-full rounded-lg bg-emerald-700 py-2 text-xs font-semibold text-white"
+              onClick={() => {
+                const nextKnowledge = newKnowledgeInput.trim()
+                  ? [...knowledgeBullets, newKnowledgeInput.trim()]
+                  : knowledgeBullets;
+                const nextRules = newRuleInput.trim() ? [...ruleBullets, newRuleInput.trim()] : ruleBullets;
+                setKnowledgeBullets(nextKnowledge);
+                setRuleBullets(nextRules);
+                setNewKnowledgeInput('');
+                setNewRuleInput('');
+                setEditingBullet(null);
+                void run('save_g_context', {
+                  familyId: family.id,
+                  sharedKnowledge: serializeBullets(nextKnowledge),
+                  familyRules: serializeBullets(nextRules),
+                });
+              }}
+              className="w-full rounded-lg bg-emerald-700 py-2.5 text-xs font-semibold text-white disabled:opacity-40"
             >
               G को साझा ज्ञान सुरक्षित गर्नुहोस्
             </button>

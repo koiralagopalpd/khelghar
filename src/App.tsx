@@ -3,9 +3,9 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { CloudflareUser, onCloudflareAuthStateChanged, signOutCloudflare } from './lib/cloudflareAuth';
 import {
-  Bot,
   Check,
   Clock,
+  Eye,
   Gamepad2,
   LogOut,
   MessageSquare,
@@ -24,6 +24,7 @@ import {
   deleteWaitingRoom,
   fetchAppConfig,
   fetchRecentThreadMessages,
+  getFriendsProfiles,
   getPairId,
   getRoomById,
   getServerNowMs,
@@ -31,6 +32,7 @@ import {
   isUserOnline,
   joinGameRoomByCode,
   leaveGameRoom,
+  listGroupRooms,
   sendChatMessage,
   sendInGameChatBurst,
   sendGroupRoomChat,
@@ -44,7 +46,6 @@ import {
   subscribeUserProfile,
   toMillis,
   touchUserPresence,
-  updateMyBirthday,
   updateRoomControl,
   updateGameRoom,
   updateSelectedWallpaper,
@@ -80,6 +81,8 @@ import { BaghChalGame } from './components/games/BaghChalGame';
 import { CarromGame } from './components/games/CarromGame';
 import { TayalChalGame } from './components/games/TayalChalGame';
 import { JourneyGame } from './components/games/JourneyGame';
+import { GroupRoomsHub } from './components/GroupRoomsHub';
+import { GroupRoomView } from './components/GroupRoomView';
 
 function getRoomControl(room: GameRoom | null | undefined): RoomControlMeta | null {
   if (!room?.gameState || typeof room.gameState !== 'object') return null;
@@ -176,7 +179,16 @@ function GameShell() {
   const [groupRoomMessages, setGroupRoomMessages] = useState<Array<{id:string;senderUid:string;senderName:string;text:string;createdAt:number}>>([]);
   const [showGroupRoomChat, setShowGroupRoomChat] = useState(false);
   const [groupRoomChatDraft, setGroupRoomChatDraft] = useState('');
+  const [showGroupHub, setShowGroupHub] = useState(false);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [groupFriends, setGroupFriends] = useState<UserProfile[]>([]);
+  const [groupInviteCount, setGroupInviteCount] = useState(0);
+  const pendingAuthContinueRef = useRef(false);
   const groupChatLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isSpectator = Boolean(
+    playMode === 'online' && activeRoom && profile && !activeRoom.playerUids.includes(profile.uid)
+  );
 
   const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
   const lastSeenThreadAtRef = useRef<Record<string, number>>({});
@@ -237,9 +249,9 @@ function GameShell() {
   useEffect(() => {
     const url = new URL(window.location.href);
     if (url.searchParams.get('auth') === 'continue') {
-      // Google OAuth has completed. Keep the user on the app and open the
-      // next required account step instead of returning to the landing screen.
-      setShowAuthModal(true);
+      // Google OAuth returned: wait for auth/profile hydration before deciding
+      // whether setup is incomplete so returning users do not see Settings every login.
+      pendingAuthContinueRef.current = true;
       url.searchParams.delete('auth');
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     }
@@ -318,6 +330,8 @@ function GameShell() {
     showAuthModal: false,
     showLobbyModal: false,
     showExitChoiceModal: false,
+    showGroupHub: false,
+    activeGroupId: null as string | null,
     activeGame: null as GameType | null,
     showSocialDrawer: false,
     hasProfile: false,
@@ -327,10 +341,20 @@ function GameShell() {
     showAuthModal,
     showLobbyModal,
     showExitChoiceModal,
+    showGroupHub,
+    activeGroupId,
     activeGame,
     showSocialDrawer,
     hasProfile: Boolean(profile),
     exitGame: () => {
+      if (isSpectator) {
+        setShowExitChoiceModal(false);
+        setActiveGame(null);
+        setActiveRoom(null);
+        setShowSocialDrawer(true);
+        clearActiveSession();
+        return;
+      }
       if (playMode === 'online' && activeRoom && activeRoom.status === 'playing') {
         if (activeControl?.phase !== 'exit_pending') setShowExitChoiceModal(true);
         return;
@@ -350,6 +374,14 @@ function GameShell() {
       const state = nativeBackStateRef.current;
       if (state.showAuthModal && state.hasProfile) {
         setShowAuthModal(false);
+        return;
+      }
+      if (state.activeGroupId) {
+        setActiveGroupId(null);
+        return;
+      }
+      if (state.showGroupHub) {
+        setShowGroupHub(false);
         return;
       }
       if (state.showLobbyModal) {
@@ -596,16 +628,50 @@ function GameShell() {
     return () => unsub();
   }, []);
 
+  // Sync friends & incoming group room invite badge
+  useEffect(() => {
+    if (!profile?.uid) {
+      setGroupFriends([]);
+      setGroupInviteCount(0);
+      return;
+    }
+    void getFriendsProfiles(friendRequests, profile.uid).then(setGroupFriends).catch(() => {});
+  }, [profile?.uid, friendRequests]);
+
+  useEffect(() => {
+    if (!profile?.uid) return;
+    const pollInvites = () => {
+      void listGroupRooms()
+        .then((res) => {
+          const now = Date.now();
+          setGroupInviteCount((res.incomingInvites || []).filter((i) => i.expiresAt > now).length);
+        })
+        .catch(() => {});
+    };
+    pollInvites();
+    const timer = setInterval(pollInvites, 20_000);
+    return () => clearInterval(timer);
+  }, [profile?.uid]);
+
   // Cloudflare data listeners (only attached when authenticated & email verified)
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (!authReady) return;
+    if (!authUser) {
+      if (pendingAuthContinueRef.current) {
+        pendingAuthContinueRef.current = false;
+        setShowAuthModal(true);
+      }
+      return;
+    }
     if (!authUser.emailVerified) {
+      pendingAuthContinueRef.current = false;
       setShowAuthModal(true);
       return;
     }
     // Existing and newly-created Google accounts must complete the same
     // DOB + Terms + Privacy step before entering the authenticated app.
     if (!authUser.dateOfBirth || authUser.termsVersion !== '2026-12-05' || !authUser.termsAcceptedAt) {
+      pendingAuthContinueRef.current = false;
       setShowAuthModal(true);
       return;
     }
@@ -615,7 +681,10 @@ function GameShell() {
       setProfile(prof);
       if (!prof && !promptedOnce) {
         promptedOnce = true;
+        pendingAuthContinueRef.current = false;
         setShowAuthModal(true);
+      } else if (prof) {
+        pendingAuthContinueRef.current = false;
       }
     });
     const unsubFriends = subscribeFriendRequests(authUser.uid, setFriendRequests);
@@ -626,7 +695,10 @@ function GameShell() {
       getRoomById(pendingRoomId)
         .then((rm) => {
           setPendingRoomId(null);
-          if (rm && rm.status === 'playing' && rm.playerUids.includes(authUser.uid)) {
+          const spectators = Array.isArray((rm?.gameState as Record<string, unknown> | undefined)?._spectatorUids)
+            ? ((rm?.gameState as Record<string, unknown>)._spectatorUids as string[])
+            : [];
+          if (rm && rm.status === 'playing' && (rm.playerUids.includes(authUser.uid) || spectators.includes(authUser.uid))) {
             const ctrl = getRoomControl(rm);
             if (ctrl?.phase && ctrl.phase !== 'active') {
               clearActiveSession();
@@ -1769,6 +1841,14 @@ function GameShell() {
   };
 
   const handleExitGame = () => {
+    if (isSpectator) {
+      setShowExitChoiceModal(false);
+      setActiveGame(null);
+      setActiveRoom(null);
+      setShowSocialDrawer(true);
+      clearActiveSession();
+      return;
+    }
     if (playMode === 'online' && activeRoom && activeRoom.status === 'playing') {
       if (activeControl?.phase === 'exit_pending') return;
       setShowExitChoiceModal(true);
@@ -2026,6 +2106,19 @@ function GameShell() {
       {/* Main Viewport: Either Active Game Board OR Chautari Hub */}
       {activeGame ? (
         <main className="flex-1 min-h-0 flex items-center justify-center bg-[#0A1420] overflow-hidden relative">
+          {isSpectator && (
+            <div className="pointer-events-auto absolute left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-cyan-400/40 bg-[#101C2A]/95 px-3 py-1.5 shadow-xl backdrop-blur-sm">
+              <Eye className="h-3.5 w-3.5 text-cyan-300" />
+              <span className="whitespace-nowrap text-[11px] font-bold text-cyan-100">दर्शक मोड · प्रत्यक्ष हेर्दै</span>
+              <button
+                type="button"
+                onClick={handleExitGame}
+                className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-white/20"
+              >
+                बाहिर निस्कनुहोस्
+              </button>
+            </div>
+          )}
           {activeGame === 'pasa_ludo' && (
             <PasaLudoGame
               mode={playMode}
@@ -2381,12 +2474,6 @@ function GameShell() {
           setShowSocialDrawer(true);
           setQrOpenSignal((s) => s + 1);
         }}
-        birthday={profile?.birthday || authUser?.birthday || ''}
-        onSaveBirthday={async (bday) => {
-          await updateMyBirthday(bday);
-          if (profile) setProfile({ ...profile, birthday: bday });
-          setAuthRefreshTick((t) => t + 1);
-        }}
       />
 
       <AdminDashboardModal
@@ -2412,6 +2499,8 @@ function GameShell() {
         }}
         onEnterRoom={handleEnterRoom}
         onOpenMultiplayer={() => setShowLobbyModal(true)}
+        onOpenGroupRooms={() => setShowGroupHub(true)}
+        groupInviteCount={groupInviteCount}
         selectedGame={selectedGameForSocial ?? activeGame}
         activeRoom={activeRoom}
         onStartAiGame={(gameType) => {
@@ -2544,6 +2633,31 @@ function GameShell() {
         onReopenRoom={handleRequestReplayPausedRoom}
         onDismissRoom={handleDismissOrCancelRoom}
       />
+
+      <GroupRoomsHub
+        isOpen={showGroupHub}
+        onClose={() => setShowGroupHub(false)}
+        currentUser={profile}
+        onOpenGroupRoom={(gid) => {
+          setShowGroupHub(false);
+          setActiveGroupId(gid);
+        }}
+        onInviteCountChange={setGroupInviteCount}
+      />
+
+      {profile && activeGroupId && (
+        <GroupRoomView
+          groupId={activeGroupId}
+          onClose={() => setActiveGroupId(null)}
+          currentUser={profile}
+          friends={groupFriends}
+          appFeatures={appConfig?.features || null}
+          onOpenGameRoom={(room) => {
+            setActiveGroupId(null);
+            void handleEnterRoom(room);
+          }}
+        />
+      )}
     </div>
   );
 }

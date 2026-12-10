@@ -60,6 +60,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
   const [pushState, setPushState] = useState<'idle'|'working'|'enabled'|'denied'|'unsupported'|'native'|'error'>('idle');
+  const [notifOk, setNotifOk] = useState(true);
   const [batteryOk, setBatteryOk] = useState(true);
   const [fullScreenOk, setFullScreenOk] = useState(true);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -67,9 +68,17 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
 
   const refreshNativeHealth = useCallback(() => {
-    if (!isNativePlatform()) return;
+    if (!isNativePlatform()) {
+      if ('Notification' in window) {
+        setNotifOk(Notification.permission === 'granted');
+      }
+      return;
+    }
     try {
       const bridge = (window as any).GChautariAndroid;
+      if (typeof bridge?.hasNotificationPermission === 'function') {
+        setNotifOk(Boolean(bridge.hasNotificationPermission()));
+      }
       if (typeof bridge?.isIgnoringBatteryOptimizations === 'function') {
         setBatteryOk(Boolean(bridge.isIgnoringBatteryOptimizations()));
       }
@@ -109,11 +118,14 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       }
       schedule();
     };
+    const onPermUpdated = () => refreshNativeHealth();
     schedule();
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('khelghar:permission-updated', onPermUpdated);
     return () => {
       if (timer) clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('khelghar:permission-updated', onPermUpdated);
     };
   }, [refresh, refreshNativeHealth, currentUser?.uid]);
 
@@ -122,12 +134,18 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     if (!isNativePlatform()) {
       if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
         setPushState('unsupported');
+        setNotifOk(true);
         return;
       }
       if (Notification.permission === 'granted') {
+        setNotifOk(true);
         void syncPushSubscription().then(() => setPushState('enabled')).catch(() => setPushState('error'));
       } else if (Notification.permission === 'denied') {
+        setNotifOk(false);
         setPushState('denied');
+      } else {
+        setNotifOk(false);
+        setPushState('idle');
       }
       return;
     }
@@ -149,7 +167,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         const regHandle = await PushNotifications.addListener('registration', (token) => {
           if (!mounted || !token?.value) return;
           void saveFcmToken(token.value, 'android')
-            .then(() => { if (mounted) setPushState('enabled'); })
+            .then(() => { if (mounted) { setPushState('enabled'); setNotifOk(true); } })
             .catch(() => { if (mounted) setPushState('native'); });
         });
         const errHandle = await PushNotifications.addListener('registrationError', () => {
@@ -173,11 +191,14 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
           const perm = await PushNotifications.checkPermissions();
           if (!mounted) return;
           if (perm.receive === 'granted') {
+            setNotifOk(true);
             setPushState('native');
             await PushNotifications.register();
           } else if (perm.receive === 'denied') {
+            setNotifOk(false);
             setPushState('denied');
           } else {
+            setNotifOk(false);
             setPushState('idle');
           }
         };
@@ -198,32 +219,41 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     };
   }, [currentUser?.uid, refresh]);
 
-  const enablePush = async () => {
+  const enableAllMissingPermissions = async () => {
+    triggerHaptic('medium');
     if (isNativePlatform()) {
       const bridge = (window as any).GChautariAndroid;
-      const firebaseReady = Capacitor.isPluginAvailable('PushNotifications') &&
-        typeof bridge?.isFirebaseConfigured === 'function' &&
-        Boolean(bridge.isFirebaseConfigured());
-      if (!firebaseReady) {
-        setPushState('native');
-        return;
-      }
       setPushState('working');
       try {
-        const perm = await PushNotifications.requestPermissions();
-        if (perm.receive === 'granted') {
-          setPushState('native');
-          await PushNotifications.register();
-        } else if (perm.receive === 'denied') {
-          setPushState('denied');
-        } else {
-          setPushState('idle');
+        if (!notifOk) {
+          if (Capacitor.isPluginAvailable('PushNotifications') && typeof bridge?.isFirebaseConfigured === 'function' && Boolean(bridge.isFirebaseConfigured())) {
+            const perm = await PushNotifications.requestPermissions();
+            if (perm.receive === 'granted') {
+              setNotifOk(true);
+              setPushState('native');
+              await PushNotifications.register();
+            } else if (perm.receive === 'denied') {
+              setPushState('denied');
+              if (typeof bridge?.openAppSettings === 'function') bridge.openAppSettings();
+              return;
+            }
+          } else if (typeof bridge?.requestNotificationPermission === 'function') {
+            bridge.requestNotificationPermission();
+          }
+        }
+        if (!fullScreenOk && typeof bridge?.openFullScreenIntentSettings === 'function') {
+          bridge.openFullScreenIntentSettings();
+        } else if (!batteryOk && typeof bridge?.requestIgnoreBatteryOptimizations === 'function') {
+          bridge.requestIgnoreBatteryOptimizations();
         }
       } catch {
         setPushState('error');
+      } finally {
+        window.setTimeout(refreshNativeHealth, 600);
       }
       return;
     }
+
     if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
       setPushState('unsupported');
       return;
@@ -232,11 +262,14 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     try {
       const permission = await Notification.requestPermission();
       if (permission === 'granted') {
+        setNotifOk(true);
         await syncPushSubscription();
         setPushState('enabled');
       } else if (permission === 'denied') {
+        setNotifOk(false);
         setPushState('denied');
       } else {
+        setNotifOk(false);
         setPushState('idle');
       }
     } catch {
@@ -287,7 +320,17 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
 
   if (!currentUser) return null;
 
-  const androidBridge = typeof window !== 'undefined' ? (window as any).GChautariAndroid : null;
+  const missingList: string[] = [];
+  if (isNativePlatform()) {
+    if (!notifOk || pushState === 'denied' || pushState === 'idle') missingList.push('नोटिफिकेसन अनुमति');
+    if (!fullScreenOk) missingList.push('Full-Screen कल अलर्ट');
+    if (!batteryOk) missingList.push('Battery Unrestricted');
+  } else {
+    if (pushState !== 'enabled' && pushState !== 'unsupported') {
+      missingList.push('ब्राउजर पुश नोटिफिकेसन');
+    }
+  }
+  const hasMissingPermissions = missingList.length > 0;
 
   return (
     <>
@@ -305,9 +348,9 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         className="chautari-btn-icon relative flex h-10 w-10 items-center justify-center rounded-full text-amber-300"
       >
         <Bell className="h-4.5 w-4.5" />
-        {unread > 0 && (
+        {(unread > 0 || hasMissingPermissions) && (
           <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white shadow">
-            {unread > 99 ? '99+' : unread}
+            {unread > 0 ? (unread > 99 ? '99+' : unread) : '!'}
           </span>
         )}
       </button>
@@ -386,83 +429,37 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
               )}
 
               <div className="min-h-0 flex-1 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]">
-                {/* Push & Call Health Section */}
-                <div className="space-y-2.5 border-b border-white/10 bg-[#0E1621]/70 px-4 py-3">
-                  <div className="rounded-xl border border-white/10 bg-[#15202E] px-3.5 py-2.5">
-                    {pushState === 'enabled' ? (
-                      <div className="flex items-center gap-2.5 text-xs font-medium text-emerald-300">
-                        <BellRing className="h-4 w-4 shrink-0" />
-                        <span>पुश नोटिफिकेसन सक्रिय छ</span>
+                {/* Show ONLY missing permissions combined in one action card; hide completely once granted */}
+                {hasMissingPermissions && (
+                  <div className="border-b border-white/10 bg-[#0E1621]/75 px-4 py-3">
+                    <div className="space-y-2.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs">
+                      <div className="flex items-start gap-2.5">
+                        <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-amber-100">कल र सन्देशको लागि अनुमति सक्रिय गर्न बाँकी छ</div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-amber-200/85">
+                            बाँकी अनुमति: {missingList.join(' · ')}
+                          </p>
+                          {pushState === 'error' && (
+                            <p className="mt-1 text-[11px] text-rose-300">अनुमति सेट गर्न सकिएन। फेरि प्रयास गर्नुहोस्।</p>
+                          )}
+                        </div>
                       </div>
-                    ) : pushState === 'native' ? (
-                      <div className="flex items-center gap-2.5 text-xs font-medium text-emerald-300">
-                        <BellRing className="h-4 w-4 shrink-0" />
-                        <span>Android एपमा लाइभ सन्देश र कल अलर्ट चालु छ</span>
-                      </div>
-                    ) : pushState === 'denied' ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
-                        <span className="min-w-0 flex-1 leading-relaxed">
-                          {isNativePlatform()
-                            ? 'नोटिफिकेसन अनुमति बन्द छ। फोनको App Settings बाट Allow गर्नुहोस्।'
-                            : 'ब्राउजर नोटिफिकेसन रोकिएको छ। Site Settings बाट अनुमति दिनुहोस्।'}
-                        </span>
-                        {isNativePlatform() && typeof androidBridge?.openAppSettings === 'function' && (
-                          <button
-                            type="button"
-                            onClick={() => androidBridge.openAppSettings()}
-                            className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white"
-                          >
-                            सेटिङ खोल्नुहोस्
-                          </button>
-                        )}
-                      </div>
-                    ) : pushState === 'unsupported' ? (
-                      <p className="text-xs text-slate-400">यो ब्राउजरमा पुश नोटिफिकेसन उपलब्ध छैन।</p>
-                    ) : (
                       <button
                         type="button"
-                        onClick={enablePush}
                         disabled={pushState === 'working'}
-                        className="w-full rounded-lg bg-emerald-500/20 px-3 py-2 text-center text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30"
+                        onClick={() => void enableAllMissingPermissions()}
+                        className="chautari-btn-primary w-full rounded-xl px-3.5 py-2.5 text-center text-xs font-bold text-white disabled:opacity-50"
                       >
-                        {pushState === 'working' ? 'सक्रिय हुँदैछ…' : 'पुश नोटिफिकेसन अन गर्नुहोस्'}
+                        {pushState === 'working'
+                          ? 'सक्रिय हुँदैछ…'
+                          : missingList.length > 1
+                            ? `सबै अनुमति एकै साथ सक्रिय गर्नुहोस् (${missingList.length})`
+                            : 'अनुमति सक्रिय गर्नुहोस्'}
                       </button>
-                    )}
-                    {pushState === 'error' && (
-                      <p className="mt-1.5 text-[11px] text-rose-300">नोटिफिकेसन अन गर्न सकिएन। फेरि प्रयास गर्नुहोस्।</p>
-                    )}
+                    </div>
                   </div>
-
-                  {isNativePlatform() && !batteryOk && typeof androidBridge?.requestIgnoreBatteryOptimizations === 'function' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
-                      <span className="min-w-0 flex-1 leading-relaxed">
-                        एप बन्द हुँदा पनि कल/म्यासेज नरोकियोस् भन्न Battery Unrestricted अन गर्नुहोस्।
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => androidBridge.requestIgnoreBatteryOptimizations()}
-                        className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
-                      >
-                        अन गर्नुहोस्
-                      </button>
-                    </div>
-                  )}
-
-                  {isNativePlatform() && !fullScreenOk && typeof androidBridge?.openFullScreenIntentSettings === 'function' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
-                      <span className="min-w-0 flex-1 leading-relaxed">
-                        लक स्क्रिनमा कल देखिन Full-screen notification अनुमति दिनुहोस्।
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => androidBridge.openFullScreenIntentSettings()}
-                        className="shrink-0 rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
-                      >
-                        अनुमति दिनुहोस्
-                      </button>
-                    </div>
-                  )}
-                </div>
+                )}
 
                 {/* Notifications Feed */}
                 {items.length === 0 ? (

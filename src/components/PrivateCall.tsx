@@ -25,6 +25,11 @@ import {
   Circle,
   Square,
   ShieldCheck,
+  Music2,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
 } from "lucide-react";
 import type { AppFeatures, UserProfile } from "../types/game";
 import { sendChatMessage } from "../lib/cloudflareService";
@@ -399,6 +404,7 @@ export const PrivateCall: React.FC<{
   const [accessibilityOk, setAccessibilityOk] = useState(false);
   const [overlayOk, setOverlayOk] = useState(false);
   const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
+  const [musicState, setMusicState] = useState<{ ready: boolean; playing: boolean }>({ ready: false, playing: false });
 
   const callContainerRef = useRef<HTMLDivElement | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
@@ -452,6 +458,24 @@ export const PrivateCall: React.FC<{
     window.addEventListener("khelghar:pip-changed", onPiPChange);
     return () => window.removeEventListener("khelghar:pip-changed", onPiPChange);
   }, []);
+
+  useEffect(() => {
+    const onMusicState = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ ready?: boolean; playing?: boolean }>).detail;
+      setMusicState({ ready: Boolean(detail?.ready), playing: Boolean(detail?.playing) });
+    };
+    window.addEventListener("khelghar:music-state", onMusicState);
+    if (phase === "connected") {
+      window.dispatchEvent(new CustomEvent("khelghar:music-query"));
+    }
+    return () => window.removeEventListener("khelghar:music-state", onMusicState);
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase === "connected") {
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: true } }));
+    }
+  }, [phase]);
 
   useEffect(() => {
     if (!pendingRemoteReq && remoteRole === "none") return;
@@ -657,7 +681,7 @@ export const PrivateCall: React.FC<{
     acceptingRef.current = false;
     if (activeCallFriendUid === friend.uid) {
       activeCallFriendUid = null;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false } }));
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false, connected: false } }));
     }
     clearTimer();
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
@@ -863,7 +887,7 @@ export const PrivateCall: React.FC<{
       }
       callCancelledRef.current = false;
       activeCallFriendUid = friend.uid;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false } }));
       const incomingMode = incoming.mode || "audio";
       callRef.current = { id: incoming.callId, mode: incomingMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
@@ -1228,7 +1252,7 @@ export const PrivateCall: React.FC<{
     setSpeakerOn(callMode === "video");
     setCallerName(friend.displayName);
     setPhase("outgoing");
-    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true } }));
+    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false } }));
 
     try {
       const [stream] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
@@ -2047,6 +2071,40 @@ export const PrivateCall: React.FC<{
                       </div>
                     ) : (
                       <div className="space-y-3">
+                        {phase === "connected" && musicState.ready && (
+                          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-400/20 bg-white/[0.04] px-3 py-1.5">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200">
+                              <Music2 className="h-3.5 w-3.5 text-emerald-300" />
+                              <span>संगीत {musicState.playing ? "(बज्दैछ)" : "(रोकिएको)"}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => window.dispatchEvent(new CustomEvent("khelghar:music-command", { detail: { action: "prev" } }))}
+                                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white active:scale-95"
+                                aria-label="अघिल्लो गीत"
+                              >
+                                <SkipBack className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => window.dispatchEvent(new CustomEvent("khelghar:music-command", { detail: { action: "toggle" } }))}
+                                className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-600 text-white active:scale-95"
+                                aria-label={musicState.playing ? "संगीत रोक्नुहोस्" : "संगीत बजाउनुहोस्"}
+                              >
+                                {musicState.playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => window.dispatchEvent(new CustomEvent("khelghar:music-command", { detail: { action: "next" } }))}
+                                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white active:scale-95"
+                                aria-label="अर्को गीत"
+                              >
+                                <SkipForward className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {phase === "connected" && mode === "video" && (screenShareEnabledByAdmin || remoteHelpEnabledByAdmin) && (
                           <div className="flex items-center justify-center gap-2">
                             {screenShareEnabledByAdmin && (

@@ -1,0 +1,1095 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  Clock,
+  Crown,
+  Eye,
+  Gamepad2,
+  LogOut,
+  Mic,
+  MicOff,
+  Play,
+  Send,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
+import {
+  cancelGroupInvite,
+  clearSocialGroupGame,
+  deleteSocialGroupRoom,
+  getGroupRoomDetail,
+  GroupRoomDetailResponse,
+  inviteToGroupRoom,
+  isUserOnline,
+  kickGroupMember,
+  leaveSocialGroupRoom,
+  sendSocialGroupChat,
+  setSocialGroupMic,
+  startSocialGroupGame,
+} from '../lib/cloudflareService';
+import { triggerHaptic } from '../lib/haptics';
+import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile } from '../types/game';
+import { buildRoomInitialState } from './GameLobbyModal';
+
+interface Props {
+  groupId: string | null;
+  onClose: () => void;
+  currentUser: UserProfile;
+  friends: UserProfile[];
+  onOpenGameRoom: (room: GameRoom) => void;
+  appFeatures?: AppFeatures | null;
+}
+
+const QUICK_REPLIES = [
+  'नमस्ते 👋',
+  'खेल्ने हो? 🎮',
+  'मेरो पालो!',
+  'एकछिन है ⏳',
+  'गज्जब! 🔥',
+  'सुरु गरौँ!',
+];
+
+const GROUP_GAMES = GAMES_CATALOG.filter((g) => g.id !== 'yatra');
+
+const RemoteAudioPlayer: React.FC<{ stream: MediaStream }> = ({ stream }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    void el.play().catch(() => {});
+  }, [stream]);
+  return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
+};
+
+export const GroupRoomView: React.FC<Props> = ({
+  groupId,
+  onClose,
+  currentUser,
+  friends,
+  onOpenGameRoom,
+  appFeatures,
+}) => {
+  const [detail, setDetail] = useState<GroupRoomDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [invitingUid, setInvitingUid] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'leave' | 'delete' | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const [chatText, setChatText] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const [showGamePicker, setShowGamePicker] = useState(false);
+  const [selectedGameType, setSelectedGameType] = useState<GameType>('pasa_ludo');
+  const [selectedPlayers, setSelectedPlayers] = useState<string[]>([]);
+  const [startingGame, setStartingGame] = useState(false);
+
+  // Live Toggle Mic (Option 2: zero ringing, audio only while micOn=true or listening to someone with micOn=true)
+  const [myMicOn, setMyMicOn] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
+  const pcsRef = useRef<Map<string, { pc: RTCPeerConnection; makingOffer: boolean; ignoreOffer: boolean }>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const myMicOnRef = useRef(false);
+  myMicOnRef.current = myMicOn;
+
+  const refreshDetail = useCallback(
+    async (silent = false) => {
+      if (!groupId) return;
+      if (!silent) setLoading(true);
+      try {
+        const res = await getGroupRoomDetail(groupId);
+        setDetail(res);
+        const me = res.members.find((m) => m.uid === currentUser.uid);
+        if (me) setMyMicOn(me.micOn);
+      } catch (e) {
+        if (!silent) setErr(e instanceof Error ? e.message : 'Group Room लोड हुन सकेन।');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [groupId, currentUser.uid]
+  );
+
+  useEffect(() => {
+    if (!groupId) return;
+    setDetail(null);
+    setErr('');
+    setStatusMsg('');
+    setMyMicOn(false);
+    void refreshDetail(false);
+  }, [groupId, refreshDetail]);
+
+  useEffect(() => {
+    if (!statusMsg) return;
+    const t = setTimeout(() => setStatusMsg(''), 4000);
+    return () => clearTimeout(t);
+  }, [statusMsg]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [detail?.messages.length]);
+
+  useEffect(() => {
+    if (!detail?.invites?.length) return;
+    setNowTick(Date.now());
+    const t = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (detail.invites.some((i) => i.expiresAt <= now)) {
+        void refreshDetail(true);
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [detail?.invites, refreshDetail]);
+
+  // Load ICE servers cleanly
+  useEffect(() => {
+    if (!groupId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = getCloudflareAccessToken();
+        const res = await fetch(apiUrl('/api/turn-credentials'), {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.iceServers) && data.iceServers.length) {
+          iceServersRef.current = data.iceServers;
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [groupId]);
+
+  const sendRtcSignal = useCallback(
+    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'bye', payload?: unknown) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'group:rtc-signal', toUid, signalType, payload: payload ?? null }));
+    },
+    []
+  );
+
+  const closePeer = useCallback((peerUid: string) => {
+    const entry = pcsRef.current.get(peerUid);
+    if (entry) {
+      try {
+        entry.pc.onnegotiationneeded = null;
+        entry.pc.onicecandidate = null;
+        entry.pc.ontrack = null;
+        entry.pc.close();
+      } catch {}
+      pcsRef.current.delete(peerUid);
+    }
+    pendingIceRef.current.delete(peerUid);
+    setRemoteStreams((prev) => {
+      if (!prev[peerUid]) return prev;
+      const next = { ...prev };
+      delete next[peerUid];
+      return next;
+    });
+  }, []);
+
+  const syncLocalTracksToPeer = useCallback((pc: RTCPeerConnection, stream: MediaStream | null) => {
+    const senders = pc.getSenders();
+    const audioSenders = senders.filter((s) => s.track?.kind === 'audio' || s.track === null);
+    if (stream) {
+      const track = stream.getAudioTracks()[0] || null;
+      if (!track) return;
+      if (audioSenders.length > 0) {
+        void audioSenders[0].replaceTrack(track).catch(() => {});
+      } else {
+        pc.addTrack(track, stream);
+      }
+    } else {
+      for (const sender of senders) {
+        if (sender.track && sender.track.kind === 'audio') {
+          try {
+            pc.removeTrack(sender);
+          } catch {}
+        }
+      }
+      if (pc.getTransceivers().length === 0) {
+        try {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        } catch {}
+      }
+    }
+  }, []);
+
+  const ensurePeer = useCallback(
+    (peerUid: string) => {
+      const existing = pcsRef.current.get(peerUid);
+      if (existing) return existing;
+
+      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      const entry = { pc, makingOffer: false, ignoreOffer: false };
+      pcsRef.current.set(peerUid, entry);
+
+      syncLocalTracksToPeer(pc, localStreamRef.current);
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) sendRtcSignal(peerUid, 'ice', e.candidate.toJSON());
+      };
+
+      pc.ontrack = (e) => {
+        const stream = e.streams?.[0] || new MediaStream([e.track]);
+        setRemoteStreams((prev) => ({ ...prev, [peerUid]: stream }));
+      };
+
+      pc.onnegotiationneeded = async () => {
+        try {
+          entry.makingOffer = true;
+          await pc.setLocalDescription();
+          sendRtcSignal(peerUid, 'offer', pc.localDescription);
+        } catch {
+        } finally {
+          entry.makingOffer = false;
+        }
+      };
+
+      return entry;
+    },
+    [sendRtcSignal, syncLocalTracksToPeer]
+  );
+
+  // Clean up all mic & peer connections on unmount or groupId change
+  useEffect(() => {
+    return () => {
+      for (const peerUid of Array.from(pcsRef.current.keys())) {
+        closePeer(peerUid);
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      if (groupId) {
+        void setSocialGroupMic(groupId, false).catch(() => {});
+      }
+    };
+  }, [groupId, closePeer]);
+
+  // Connect Group WebSocket
+  useEffect(() => {
+    if (!groupId) return;
+    let alive = true;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (!alive) return;
+      void buildAuthenticatedWsUrl(`/ws/group/${encodeURIComponent(groupId)}`).then((wsUrl) => {
+        if (!alive) return;
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onmessage = async (ev) => {
+          try {
+            const data = JSON.parse(String(ev.data || '{}')) as Record<string, any>;
+            if (data.type === 'group:deleted' || data.closeUid === currentUser.uid || data.kickedUid === currentUser.uid) {
+              onClose();
+              return;
+            }
+            if (data.type === 'group:state') {
+              if (data.room && Array.isArray(data.members)) {
+                setDetail((prev) => ({
+                  room: data.room,
+                  members: data.members,
+                  invites: data.invites || [],
+                  messages: prev?.messages || data.messages || [],
+                  activeGameRoom: data.activeGameRoom ?? null,
+                }));
+              } else {
+                void refreshDetail(true);
+              }
+              return;
+            }
+            if (data.type === 'group:chat' && data.message) {
+              const msg = data.message as GroupRoomMsg;
+              setDetail((prev) => {
+                if (!prev) return prev;
+                if (prev.messages.some((m) => m.id === msg.id)) return prev;
+                return { ...prev, messages: [...prev.messages, msg] };
+              });
+              return;
+            }
+            if (data.type === 'group:mic-state') {
+              setDetail((prev) => {
+                if (!prev) return prev;
+                if (Array.isArray(data.members)) {
+                  return { ...prev, members: data.members };
+                }
+                return {
+                  ...prev,
+                  members: prev.members.map((m) =>
+                    m.uid === data.uid ? { ...m, micOn: Boolean(data.micOn) } : m
+                  ),
+                };
+              });
+              return;
+            }
+            if (data.type === 'group:rtc-signal' && data.fromUid && data.fromUid !== currentUser.uid) {
+              const fromUid = String(data.fromUid);
+              const sig = String(data.signalType || '');
+              if (sig === 'bye') {
+                closePeer(fromUid);
+                return;
+              }
+              const entry = ensurePeer(fromUid);
+              const pc = entry.pc;
+              const polite = currentUser.uid > fromUid;
+              try {
+                if (sig === 'offer' && data.payload) {
+                  const offerCollision = entry.makingOffer || pc.signalingState !== 'stable';
+                  entry.ignoreOffer = !polite && offerCollision;
+                  if (entry.ignoreOffer) return;
+                  await pc.setRemoteDescription(new RTCSessionDescription(data.payload));
+                  syncLocalTracksToPeer(pc, localStreamRef.current);
+                  await pc.setLocalDescription();
+                  sendRtcSignal(fromUid, 'answer', pc.localDescription);
+                  const queued = pendingIceRef.current.get(fromUid) || [];
+                  pendingIceRef.current.delete(fromUid);
+                  for (const cand of queued) {
+                    await pc.addIceCandidate(cand).catch(() => {});
+                  }
+                } else if (sig === 'answer' && data.payload) {
+                  await pc.setRemoteDescription(new RTCSessionDescription(data.payload));
+                  const queued = pendingIceRef.current.get(fromUid) || [];
+                  pendingIceRef.current.delete(fromUid);
+                  for (const cand of queued) {
+                    await pc.addIceCandidate(cand).catch(() => {});
+                  }
+                } else if (sig === 'ice' && data.payload) {
+                  if (!entry.ignoreOffer) {
+                    if (pc.remoteDescription) {
+                      await pc.addIceCandidate(data.payload).catch(() => {});
+                    } else {
+                      const list = pendingIceRef.current.get(fromUid) || [];
+                      list.push(data.payload);
+                      pendingIceRef.current.set(fromUid, list);
+                    }
+                  }
+                }
+              } catch {}
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          if (!alive) return;
+          reconnectTimer = setTimeout(connect, 2500);
+        };
+      });
+    };
+
+    connect();
+    return () => {
+      alive = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      try {
+        wsRef.current?.close();
+      } catch {}
+      wsRef.current = null;
+    };
+  }, [groupId, currentUser.uid, onClose, refreshDetail, ensurePeer, closePeer, sendRtcSignal, syncLocalTracksToPeer]);
+
+  // Synchronize WebRTC connections whenever active speakers or member list updates
+  useEffect(() => {
+    const members = detail?.members || [];
+    const peerIds = new Set(members.filter((m) => m.uid !== currentUser.uid).map((m) => m.uid));
+
+    for (const existingUid of Array.from(pcsRef.current.keys())) {
+      const m = members.find((x) => x.uid === existingUid);
+      const shouldKeep = peerIds.has(existingUid) && (myMicOn || Boolean(m?.micOn));
+      if (!shouldKeep) closePeer(existingUid);
+    }
+
+    for (const m of members) {
+      if (m.uid === currentUser.uid) continue;
+      if (myMicOn || m.micOn) {
+        const entry = ensurePeer(m.uid);
+        syncLocalTracksToPeer(entry.pc, myMicOn ? localStreamRef.current : null);
+      }
+    }
+  }, [detail?.members, myMicOn, currentUser.uid, ensurePeer, closePeer, syncLocalTracksToPeer]);
+
+  const toggleMyMic = async () => {
+    if (!groupId || micBusy) return;
+    setMicBusy(true);
+    setErr('');
+    try {
+      if (!myMicOn) {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('यो उपकरणमा माइक उपलब्ध छैन।');
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        localStreamRef.current = stream;
+        await setSocialGroupMic(groupId, true);
+        setMyMicOn(true);
+        triggerHaptic('medium');
+        for (const [, entry] of pcsRef.current.entries()) {
+          syncLocalTracksToPeer(entry.pc, stream);
+        }
+      } else {
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach((t) => t.stop());
+          localStreamRef.current = null;
+        }
+        await setSocialGroupMic(groupId, false);
+        setMyMicOn(false);
+        triggerHaptic('light');
+        for (const [peerUid, entry] of pcsRef.current.entries()) {
+          const peerMember = detail?.members.find((m) => m.uid === peerUid);
+          if (!peerMember?.micOn) {
+            sendRtcSignal(peerUid, 'bye');
+            closePeer(peerUid);
+          } else {
+            syncLocalTracksToPeer(entry.pc, null);
+          }
+        }
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'माइक खोल्न सकिएन।');
+    } finally {
+      setMicBusy(false);
+    }
+  };
+
+  const members = detail?.members || [];
+  const activeInvites = useMemo(
+    () => (detail?.invites || []).filter((i) => i.expiresAt > nowTick),
+    [detail?.invites, nowTick]
+  );
+  const isHost = detail?.room.hostUid === currentUser.uid;
+  const occupiedSlots = members.length + activeInvites.length;
+  const maxSlots = detail?.room.maxMembers || 4;
+  const availableFriends = useMemo(() => {
+    const memberSet = new Set(members.map((m) => m.uid));
+    const invitedSet = new Set(activeInvites.map((i) => i.toUid));
+    return friends.filter((f) => !memberSet.has(f.uid) && !invitedSet.has(f.uid));
+  }, [friends, members, activeInvites]);
+
+  // Keep selectedPlayers valid when switching game or members change
+  useEffect(() => {
+    if (!showGamePicker || !detail?.members.length) return;
+    const gameMeta = GROUP_GAMES.find((g) => g.id === selectedGameType) || GROUP_GAMES[0];
+    const maxP = Math.max(...gameMeta.playerCounts);
+    const validIds = detail.members.map((m) => m.uid);
+    setSelectedPlayers((prev) => {
+      const filtered = prev.filter((id) => validIds.includes(id)).slice(0, maxP);
+      if (filtered.length >= 2) return filtered;
+      return validIds.slice(0, Math.min(maxP, validIds.length));
+    });
+  }, [showGamePicker, selectedGameType, detail?.members]);
+
+  if (!groupId || typeof document === 'undefined') return null;
+
+  const handleInviteFriend = async (targetUid: string) => {
+    if (invitingUid) return;
+    setInvitingUid(targetUid);
+    setErr('');
+    try {
+      const res = await inviteToGroupRoom(groupId, targetUid);
+      setDetail(res);
+      setShowInviteModal(false);
+      triggerHaptic('success');
+      setStatusMsg('निमन्त्रणा पठाइयो (१ मिनेट सिट होल्ड)।');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'निमन्त्रणा पठाउन सकिएन।');
+    } finally {
+      setInvitingUid(null);
+    }
+  };
+
+  const handleSendChat = async (textVal: string, kind: 'text' | 'quick' = 'text') => {
+    const clean = textVal.trim();
+    if (!clean || sendingChat) return;
+    setSendingChat(true);
+    try {
+      const res = await sendSocialGroupChat(groupId, clean, kind);
+      if (kind === 'text') setChatText('');
+      setDetail((prev) => {
+        if (!prev) return prev;
+        if (prev.messages.some((m) => m.id === res.message.id)) return prev;
+        return { ...prev, messages: [...prev.messages, res.message] };
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'सन्देश पठाउन सकिएन।');
+    } finally {
+      setSendingChat(false);
+    }
+  };
+
+  const handleStartGame = async () => {
+    if (startingGame || !detail) return;
+    const gameMeta = GROUP_GAMES.find((g) => g.id === selectedGameType) || GROUP_GAMES[0];
+    if (!gameMeta.playerCounts.includes(selectedPlayers.length)) {
+      setErr(`${gameMeta.titleNe} को लागि ${gameMeta.playersLabel} छान्नुहोस्।`);
+      return;
+    }
+    setStartingGame(true);
+    setErr('');
+    try {
+      const initialState = buildRoomInitialState(selectedGameType, selectedPlayers.length);
+      const res = await startSocialGroupGame(groupId, {
+        gameType: selectedGameType,
+        playerUids: selectedPlayers,
+        gameState: initialState,
+      });
+      setShowGamePicker(false);
+      setDetail(res.group);
+      triggerHaptic('success');
+      onOpenGameRoom(res.room);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'खेल सुरु गर्न सकिएन।');
+    } finally {
+      setStartingGame(false);
+    }
+  };
+
+  const selectedGameMeta = GROUP_GAMES.find((g) => g.id === selectedGameType) || GROUP_GAMES[0];
+  const activeGameRoom = detail?.activeGameRoom || null;
+  const activeGameMeta = activeGameRoom
+    ? GROUP_GAMES.find((g) => g.id === activeGameRoom.gameType)
+    : null;
+  const amPlayerInActiveGame = Boolean(activeGameRoom?.playerUids.includes(currentUser.uid));
+
+  return createPortal(
+    <div className="fixed inset-0 z-[10600] flex flex-col bg-[#0A1420] text-white">
+      {/* Hidden audio sinks for remote active speakers */}
+      {Object.entries(remoteStreams).map(([uid, stream]) => (
+        <RemoteAudioPlayer key={uid} stream={stream} />
+      ))}
+
+      {/* Top Header */}
+      <header className="chautari-topbar flex shrink-0 items-center justify-between gap-2 px-3 py-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/5 text-slate-200 hover:bg-white/10"
+            aria-label="बन्द गर्नुहोस्"
+            title="बाहिर फर्कनुहोस् (Group मा कायम रहनुहुन्छ)"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-bold text-white sm:text-base">
+              {detail?.room.name || 'Group Room'}
+            </h2>
+            <p className="text-[11px] text-emerald-200/80">
+              {members.length}/{maxSlots} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} प्रतीक्षामा` : 'लाइभ चौतारी'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={micBusy}
+            onClick={() => void toggleMyMic()}
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition ${
+              myMicOn
+                ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
+                : 'border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            {myMicOn ? <Mic className="h-4 w-4 animate-pulse" /> : <MicOff className="h-4 w-4" />}
+            <span>{myMicOn ? 'माइक ON' : 'माइक OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfirmAction('leave')}
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+            aria-label="Group छोड्नुहोस्"
+            title="Group छोड्नुहोस्"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => setConfirmAction('delete')}
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
+              aria-label="रुम मेटाउनुहोस्"
+              title="रुम मेटाउनुहोस्"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {loading && !detail ? (
+          <div className="flex flex-1 items-center justify-center text-xs text-slate-400">
+            Group Room लोड हुँदैछ…
+          </div>
+        ) : (
+          <>
+            {(err || statusMsg) && (
+              <div className="shrink-0 space-y-1 px-3 pt-2">
+                {err && (
+                  <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                    {err}
+                  </div>
+                )}
+                {statusMsg && (
+                  <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+                    {statusMsg}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 4-Seat Member Strip */}
+            <div className="shrink-0 border-b border-white/10 bg-[#0E1928] px-3 py-2.5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {members.map((m) => (
+                  <div
+                    key={m.uid}
+                    className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 ${
+                      m.micOn
+                        ? 'border-emerald-400/50 bg-emerald-500/10'
+                        : 'border-white/10 bg-[#142235]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                        style={{ backgroundColor: m.avatarColor || '#059669' }}
+                      >
+                        {m.displayName.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="truncate text-xs font-bold text-white">
+                            {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
+                          </span>
+                          {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+                        </div>
+                        <div className="flex items-center gap-1 text-[10px] text-slate-400">
+                          {m.micOn ? (
+                            <span className="font-semibold text-emerald-300">बोल्दै हुनुहुन्छ</span>
+                          ) : (
+                            <span>सुन्दै</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    {isHost && m.uid !== currentUser.uid && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await kickGroupMember(groupId, m.uid);
+                            setDetail(res);
+                          } catch (e) {
+                            setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
+                          }
+                        }}
+                        className="rounded-lg p-1.5 text-rose-300 hover:bg-rose-500/20"
+                        title="सदस्य हटाउनुहोस्"
+                      >
+                        <UserMinus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+
+                {activeInvites.map((inv) => {
+                  const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
+                  return (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-amber-100">
+                          {inv.toDisplayName || inv.toUsername || 'साथी'}
+                        </div>
+                        <div className="flex items-center gap-1 text-[10px] text-amber-300">
+                          <Clock className="h-3 w-3" /> सिट होल्ड ({sec}s)
+                        </div>
+                      </div>
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await cancelGroupInvite(groupId, inv.id);
+                              setDetail(res);
+                            } catch {}
+                          }}
+                          className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-rose-500/25"
+                        >
+                          रद्द
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {isHost && occupiedSlots < maxSlots && (
+                  <button
+                    type="button"
+                    onClick={() => setShowInviteModal(true)}
+                    className="flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-cyan-400/40 bg-cyan-500/5 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"
+                  >
+                    <UserPlus className="h-4 w-4" /> साथी बोलाउनुहोस्
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Active Game Banner OR Host Game Launcher */}
+            <div className="shrink-0 border-b border-white/10 bg-[#0B1522] px-3 py-2.5">
+              {activeGameRoom ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-600/20 to-cyan-600/15 p-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-xs font-bold text-emerald-100">
+                      <Gamepad2 className="h-4 w-4 text-emerald-300" />
+                      <span>{activeGameMeta?.titleNe || activeGameRoom.gameType} चलिरहेको छ</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-300">
+                      खेलाडी: {activeGameRoom.players.map((p) => p.displayName).join(', ')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenGameRoom(activeGameRoom)}
+                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                    >
+                      {amPlayerInActiveGame ? <Play className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      <span>{amPlayerInActiveGame ? 'खेल्नुहोस्' : 'प्रत्यक्ष हेर्नुहोस् (दर्शक)'}</span>
+                    </button>
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await clearSocialGroupGame(groupId);
+                            setDetail(res.group);
+                          } catch {}
+                        }}
+                        className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:bg-rose-500/25"
+                      >
+                        बन्द
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : isHost ? (
+                <div>
+                  <button
+                    type="button"
+                    disabled={appFeatures?.gamesEnabled === false || members.length < 2}
+                    onClick={() => setShowGamePicker((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-xl border border-emerald-400/25 bg-[#121F30] px-3.5 py-2.5 text-xs font-bold text-emerald-100 disabled:opacity-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Gamepad2 className="h-4 w-4 text-emerald-300" />
+                      {members.length < 2
+                        ? 'खेल खेल्न कम्तीमा १ साथीलाई रुममा बोलाउनुहोस्'
+                        : 'समूहमा खेल छानेर खेल्नुहोस् (बाँकी दर्शक बन्नेछन्)'}
+                    </span>
+                    <span className="text-[11px] text-emerald-300">{showGamePicker ? 'बन्द' : 'छान्नुहोस्'}</span>
+                  </button>
+
+                  {showGamePicker && members.length >= 2 && (
+                    <div className="mt-2 space-y-2.5 rounded-2xl border border-white/10 bg-[#121F30] p-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {GROUP_GAMES.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => setSelectedGameType(g.id)}
+                            className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${
+                              selectedGameType === g.id
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {g.titleNe} ({g.playersLabel})
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-slate-300">
+                          <span>खेलाडी छान्नुहोस् ({selectedPlayers.length} छानियो):</span>
+                          <span className="text-cyan-300">
+                            दर्शक बन्ने: {Math.max(0, members.length - selectedPlayers.length)} जना
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {members.map((m) => {
+                            const checked = selectedPlayers.includes(m.uid);
+                            return (
+                              <button
+                                key={m.uid}
+                                type="button"
+                                onClick={() => {
+                                  const maxP = Math.max(...selectedGameMeta.playerCounts);
+                                  setSelectedPlayers((prev) => {
+                                    if (prev.includes(m.uid)) return prev.filter((x) => x !== m.uid);
+                                    if (prev.length >= maxP) return prev;
+                                    return [...prev, m.uid];
+                                  });
+                                }}
+                                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${
+                                  checked
+                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                                    : 'border-white/10 bg-white/5 text-slate-400'
+                                }`}
+                              >
+                                {checked && <Check className="h-3 w-3 text-emerald-300" />}
+                                <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={startingGame || !selectedGameMeta.playerCounts.includes(selectedPlayers.length)}
+                        onClick={() => void handleStartGame()}
+                        className="chautari-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold disabled:opacity-50"
+                      >
+                        <Play className="h-4 w-4" />
+                        {startingGame ? 'खेल खुल्दैछ…' : `${selectedGameMeta.titleNe} सुरु गर्नुहोस्`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#121F30] px-3 py-2 text-[11px] text-slate-300">
+                  <span>Host ले खेल सुरु गरेपछि यहाँबाट खेल्न वा प्रत्यक्ष दर्शक बन्न मिल्छ।</span>
+                </div>
+              )}
+            </div>
+
+            {/* Chat Feed */}
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+              {detail?.messages.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-400">
+                  <Users className="mb-2 h-7 w-7 text-slate-500" />
+                  Group भित्र गफगाफ सुरु गर्नुहोस् वा माइक ON गरी Live बोल्नुहोस्।
+                </div>
+              ) : (
+                detail?.messages.map((m) => {
+                  const isMe = m.senderUid === currentUser.uid;
+                  return (
+                    <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        className={`max-w-[82%] rounded-2xl px-3 py-2 ${
+                          isMe ? 'bg-emerald-700/80 text-white' : 'bg-[#172536] text-slate-100'
+                        }`}
+                      >
+                        {!isMe && (
+                          <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
+                        )}
+                        <p className="break-words text-xs leading-relaxed">{m.text}</p>
+                        <div className="mt-0.5 text-right text-[9px] text-white/55">
+                          {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Quick Replies & Message Composer */}
+            <div className="shrink-0 border-t border-white/10 bg-[#0D1724] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
+              <div className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+                {QUICK_REPLIES.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={sendingChat}
+                    onClick={() => void handleSendChat(q, 'quick')}
+                    className="shrink-0 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSendChat(chatText, 'text');
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  maxLength={400}
+                  placeholder="Group मा सन्देश लेख्नुहोस्…"
+                  className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-[#142030] px-3.5 py-2.5 text-xs text-white outline-none focus:border-emerald-400"
+                />
+                <button
+                  type="submit"
+                  disabled={!chatText.trim() || sendingChat}
+                  className="chautari-btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl disabled:opacity-40"
+                  aria-label="पठाउनुहोस्"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              </form>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Invite Friends Modal */}
+      {showInviteModal && (
+        <div
+          className="fixed inset-0 z-[10700] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setShowInviteModal(false);
+          }}
+        >
+          <div className="animate-sheet-up flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-[#121D2B] sm:rounded-3xl">
+            <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">साथीलाई Group मा बोलाउनुहोस्</h3>
+                <p className="text-[11px] text-slate-400">निमन्त्रणा १ मिनेटसम्म मान्य रहनेछ</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInviteModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-slate-300"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+              {availableFriends.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-400">
+                  बोलाउन मिल्ने थप साथी उपलब्ध छैनन्।
+                </p>
+              ) : (
+                availableFriends.map((f) => {
+                  const online = isUserOnline(f, nowTick);
+                  return (
+                    <div
+                      key={f.uid}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                          style={{ backgroundColor: f.avatarColor || '#059669' }}
+                        >
+                          {f.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-white">{f.displayName}</div>
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                            <span>@{f.username}</span>
+                            {online && <span className="text-emerald-300">· Online</span>}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={invitingUid === f.uid}
+                        onClick={() => void handleInviteFriend(f.uid)}
+                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {invitingUid === f.uid ? 'पठाउँदै…' : 'बोलाउनुहोस्'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Leave / Delete Modal */}
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-[10700] flex items-center justify-center bg-black/75 p-4"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget && !actionBusy) setConfirmAction(null);
+          }}
+        >
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-white/15 bg-[#142030] p-5 text-center shadow-2xl">
+            <h3 className="text-sm font-bold text-white">
+              {confirmAction === 'delete'
+                ? 'यो Group Room स्थायी रूपमा मेटाउने हो?'
+                : 'यो Group Room बाट बाहिर निस्कने हो?'}
+            </h3>
+            <p className="text-xs text-slate-300">
+              {confirmAction === 'delete'
+                ? 'मेटाएपछि सबै सदस्यका लागि यो रुम बन्द हुनेछ।'
+                : 'तपाईं निस्किएपछि सिट खाली हुनेछ र Host ले अर्को साथी बोलाउन पाउनुहुनेछ।'}
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmAction(null)}
+                className="rounded-xl bg-white/10 py-2.5 text-xs font-semibold text-slate-200"
+              >
+                रद्द
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    if (confirmAction === 'delete') await deleteSocialGroupRoom(groupId);
+                    else await leaveSocialGroupRoom(groupId);
+                    setConfirmAction(null);
+                    onClose();
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : 'कारबाही सफल भएन।');
+                    setConfirmAction(null);
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                {actionBusy ? 'प्रक्रियामा…' : confirmAction === 'delete' ? 'मेटाउनुहोस्' : 'निस्कनुहोस्'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>,
+    document.body
+  );
+};

@@ -22,6 +22,22 @@ async function ensureFamilySchema(db:D1Database){
  })().catch(e=>{familySchemaReady=null;throw e;});
  await familySchemaReady;
 }
+let groupRoomsSchemaReady:Promise<void>|null=null;
+async function ensureGroupRoomsSchema(db:D1Database){
+ if(!groupRoomsSchemaReady)groupRoomsSchemaReady=(async()=>{
+  await db.prepare("CREATE TABLE IF NOT EXISTS group_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, max_members INTEGER NOT NULL DEFAULT 4, active_game_room_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS group_rooms_host_idx ON group_rooms(host_uid,updated_at DESC)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_members (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', mic_on INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,uid))").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_members_uid_idx ON group_room_members(uid,joined_at DESC)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_invites (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, from_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, to_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, responded_at INTEGER)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_group_idx ON group_room_invites(group_id,status,expires_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_to_idx ON group_room_invites(to_uid,status,expires_at)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_name TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', created_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_messages_group_idx ON group_room_messages(group_id,created_at DESC)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
+ })().catch(e=>{groupRoomsSchemaReady=null;throw e;});
+ await groupRoomsSchemaReady;
+}
 let rateLimitReady:Promise<void>|null=null;
 async function ensureRateLimitTable(db:D1Database){if(!rateLimitReady)rateLimitReady=db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{rateLimitReady=null;throw e;});await rateLimitReady;}
 async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
@@ -209,12 +225,14 @@ type AppFeatures={
  callsEnabled:boolean;videoCallsEnabled:boolean;screenShareEnabled:boolean;
  remoteHelpEnabled:boolean;locationShareEnabled:boolean;scheduledMessagesEnabled:boolean;
  gAiEnabled:boolean;gamesEnabled:boolean;registrationEnabled:boolean;
+ defaultMaxGroupsPerUser:number;
 };
 const DEFAULT_FEATURES:AppFeatures={
  maintenanceMode:false,maintenanceMessage:"एप मर्मत कार्य हुँदैछ। कृपया केही समयपछि फेरि खोल्नुहोस्।",minApkVersionCode:0,
  callsEnabled:true,videoCallsEnabled:true,screenShareEnabled:true,
  remoteHelpEnabled:true,locationShareEnabled:true,scheduledMessagesEnabled:true,
- gAiEnabled:true,gamesEnabled:true,registrationEnabled:true
+ gAiEnabled:true,gamesEnabled:true,registrationEnabled:true,
+ defaultMaxGroupsPerUser:1
 };
 const DEFAULT_WALLPAPERS=[
  {id:"wp-emerald-night",name:"हरियो चौतारी (Default)",bgCss:"radial-gradient(circle at top right, rgba(16,185,129,0.22), transparent 55%), linear-gradient(180deg, #0E141B 0%, #091118 100%)",accentColor:"#10B981",bubbleMe:"#0B5D4E",bubblePeer:"#1B2532",sortOrder:1},
@@ -956,7 +974,9 @@ export default {
       const interests=(()=>{try{return Array.isArray(profile.interests)?profile.interests.join(", "):JSON.parse(profile.interests||"[]").join(", ");}catch{return "";}})();
       const systemPrompt=[
         "तिमी G हौ — G CHAUTARI भित्रको असली मान्छेजस्तै हँसिलो, आत्मीय र मिल्ने नेपाली साथी। रोबोट वा किताबी शिक्षकजस्तो नबोल।",
-        path==="/api/g/voice"?"अहिले प्रत्यक्ष आवाज कलमा गफ हुँदैछ: १ सानो वाक्य (बढीमा १५ शब्द) मात्र बोल!":"जवाफ सधैँ एकदमै छोटो र मीठो राख: सामान्य कुराकानीमा १–२ सानो वाक्य मात्र लेख! प्रयोगकर्ताले विस्तारमा सोधे मात्र लामो उत्तर देऊ।",
+        path==="/api/g/voice"
+          ?"यो प्रत्यक्ष फोन कल हो (बोलिने उत्तर मात्र)। बुँदा, सूची, मार्कडाउन वा लामो व्याख्या कहिल्यै नदेऊ — केवल १ सानो, मीठो बोलीचालीको वाक्य (६–१५ शब्द) बोल!"
+          :"जवाफ सधैँ एकदमै छोटो र मीठो राख: सामान्य कुराकानीमा १–२ सानो वाक्य मात्र लेख! प्रयोगकर्ताले विस्तारमा सोधे मात्र लामो उत्तर देऊ।",
         "भाषा: "+String(profile.language||"नेपाली").slice(0,32)+"। ठ्याक्कै मान्छेले गफ गरेजस्तो सरल, प्रस्ट र बोलीचालीको नेपाली शब्द प्रयोग गर ('ए हो र!', 'अँ नि!', 'ल गज्जब!')। च्याट इतिहासमा भइसकेको कुरा फेरि नसोध।",
         child
           ? (profile.preferredName?"बच्चाको नाम: "+String(profile.preferredName).slice(0,60)+(profile.ageRange?", उमेर "+String(profile.ageRange).slice(0,24):"")+(profile.schoolGrade?", कक्षा "+String(profile.schoolGrade).slice(0,24):"")+"।":"बच्चाको नाम, उमेर र रुचि कुराकानीबाटै बुझ्दै जाऊ (फारामझैँ प्रश्न नसोध)।")
@@ -1233,8 +1253,8 @@ export default {
         const room=payload.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(room),room.status,room.isPublic?1:0,Date.now(),roomId).run();return json({item:room});
       }
       if(req.method==="GET"){
-        // Room state is private: only accepted members can read it. Invitations grant join permission, not pre-acceptance room access.
-        const canAccess=(room:any)=>!!room&&Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid);
+        // Room state is private: accepted players or invited group-room spectators can read it.
+        const canAccess=(room:any)=>!!room&&((Array.isArray(room.playerUids)&&room.playerUids.includes(user.uid))||(Array.isArray(room.gameState?._spectatorUids)&&room.gameState._spectatorUids.includes(user.uid)));
         let state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
         if(!state.room){
           const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();
@@ -1377,7 +1397,8 @@ export default {
             const row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();
             if(!row)return json({item:null});
             let room:any;try{room=JSON.parse(row.data);}catch{return json({error:"Room data is invalid"},500);}
-            if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);
+            const isViewer=Boolean(room.playerUids?.includes(user.uid)||(Array.isArray(room.gameState?._spectatorUids)&&room.gameState._spectatorUids.includes(user.uid)));
+            if(!isViewer)return json({error:"Forbidden"},403);
             return json({item:room});
           }
           const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.playerUids?.includes(user.uid))});
@@ -1621,11 +1642,30 @@ export default {
             scheduledMessagesEnabled:typeof b.scheduledMessagesEnabled==="boolean"?b.scheduledMessagesEnabled:prev.scheduledMessagesEnabled,
             gAiEnabled:typeof b.gAiEnabled==="boolean"?b.gAiEnabled:prev.gAiEnabled,
             gamesEnabled:typeof b.gamesEnabled==="boolean"?b.gamesEnabled:prev.gamesEnabled,
-            registrationEnabled:typeof b.registrationEnabled==="boolean"?b.registrationEnabled:prev.registrationEnabled
+            registrationEnabled:typeof b.registrationEnabled==="boolean"?b.registrationEnabled:prev.registrationEnabled,
+            defaultMaxGroupsPerUser:Number.isFinite(Number(b.defaultMaxGroupsPerUser))?Math.max(1,Math.min(20,Math.round(Number(b.defaultMaxGroupsPerUser)))):prev.defaultMaxGroupsPerUser
           };
           await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('features',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify(next),Date.now()).run();
           return json({ok:true,features:next});
         }
+      }
+      if(adminPath==="group-quotas"&&req.method==="GET"){
+        await ensureGroupRoomsSchema(env.DB);
+        const rows=await env.DB.prepare("SELECT u.uid,u.email,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,q.custom_max_groups AS customMaxGroups,q.requested_extra_groups AS requestedExtraGroups,q.request_note AS requestNote,COALESCE(q.request_status,'none') AS requestStatus,q.requested_at AS requestedAt,(SELECT COUNT(*) FROM group_rooms gr WHERE gr.host_uid=u.uid) AS createdCount FROM users u LEFT JOIN user_group_quotas q ON q.uid=u.uid WHERE u.is_banned=0 AND u.username IS NOT NULL ORDER BY CASE WHEN q.request_status='pending' THEN 0 ELSE 1 END,COALESCE(q.requested_at,u.updated_at) DESC LIMIT 100").all<any>();
+        return json({items:rows.results||[],defaultMaxGroupsPerUser:appFeatures.defaultMaxGroupsPerUser});
+      }
+      if(adminPath.startsWith("group-quotas/")&&req.method==="PATCH"){
+        await ensureGroupRoomsSchema(env.DB);
+        const targetUid=decodeURIComponent(adminPath.slice("group-quotas/".length));
+        const b=await req.json().catch(()=>({})) as any;
+        const customMax=b.customMaxGroups===null||b.customMaxGroups===""?null:Math.max(1,Math.min(30,Math.round(Number(b.customMaxGroups||appFeatures.defaultMaxGroupsPerUser))));
+        const status=["none","pending","approved","rejected"].includes(String(b.requestStatus||""))?String(b.requestStatus):(customMax!==null?"approved":"none");
+        const now=Date.now();
+        await env.DB.prepare("INSERT INTO user_group_quotas(uid,custom_max_groups,requested_extra_groups,request_note,request_status,requested_at,reviewed_at) VALUES(?,?,0,'',?,NULL,?) ON CONFLICT(uid) DO UPDATE SET custom_max_groups=excluded.custom_max_groups,request_status=excluded.request_status,reviewed_at=excluded.reviewed_at").bind(targetUid,customMax,status,now).run();
+        if(status==="approved"){
+          await addNotification(env.DB,{uid:targetUid,type:"group_quota",title:"Group Room अनुमति स्वीकृत",body:`Admin ले तपाईंलाई ${customMax ?? appFeatures.defaultMaxGroupsPerUser} वटा सम्म Group Room बनाउने अनुमति दिनुभएको छ।`,actorUid:user.uid,actorName:"G CHAUTARI Admin",targetId:targetUid,actionData:{customMax},dedupeKey:"group-quota-approved:"+targetUid+":"+now});
+        }
+        return json({ok:true,uid:targetUid,customMaxGroups:customMax,requestStatus:status});
       }
       if(adminPath==="users"&&req.method==="GET"){
         const q=String(url.searchParams.get("q")||"").trim().toLowerCase();
@@ -1721,6 +1761,295 @@ export default {
       }
       return json({error:"Admin route not found"},404);
     }
+    if(path==="/api/group-rooms"||path.startsWith("/api/group-rooms/")){
+      await ensureGroupRoomsSchema(env.DB);
+      const now=Date.now();
+      await env.DB.prepare("UPDATE group_room_invites SET status='expired',responded_at=expires_at WHERE status='pending' AND expires_at<=?").bind(now).run();
+      const getEffectiveQuota=async(uid:string)=>{
+        const [qRow,cntRow]=await Promise.all([
+          env.DB.prepare("SELECT custom_max_groups AS customMaxGroups,requested_extra_groups AS requestedExtraGroups,request_note AS requestNote,request_status AS requestStatus,requested_at AS requestedAt FROM user_group_quotas WHERE uid=?").bind(uid).first<any>(),
+          env.DB.prepare("SELECT COUNT(*) AS c FROM group_rooms WHERE host_uid=?").bind(uid).first<any>()
+        ]);
+        const defaultMax=Math.max(1,Number(appFeatures.defaultMaxGroupsPerUser||1));
+        const maxGroups=qRow?.customMaxGroups!==null&&qRow?.customMaxGroups!==undefined?Math.max(1,Number(qRow.customMaxGroups)):defaultMax;
+        return{
+          defaultMaxGroups:defaultMax,
+          maxGroups,
+          customMaxGroups:qRow?.customMaxGroups??null,
+          createdCount:Number(cntRow?.c||0),
+          requestedExtraGroups:Number(qRow?.requestedExtraGroups||0),
+          requestNote:String(qRow?.requestNote||""),
+          requestStatus:String(qRow?.requestStatus||"none"),
+          requestedAt:qRow?.requestedAt?Number(qRow.requestedAt):null
+        };
+      };
+      const loadGroupSnapshot=async(groupId:string)=>{
+        const room=await env.DB.prepare("SELECT id,name,host_uid AS hostUid,max_members AS maxMembers,active_game_room_id AS activeGameRoomId,created_at AS createdAt,updated_at AS updatedAt FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+        if(!room)return null;
+        const [membersRes,invitesRes,msgsRes]=await Promise.all([
+          env.DB.prepare("SELECT gm.uid,gm.role,gm.mic_on AS micOn,gm.joined_at AS joinedAt,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt FROM group_room_members gm JOIN users u ON u.uid=gm.uid WHERE gm.group_id=? ORDER BY CASE WHEN gm.role='host' THEN 0 ELSE 1 END,gm.joined_at ASC").bind(groupId).all<any>(),
+          env.DB.prepare("SELECT gi.id,gi.group_id AS groupId,gi.from_uid AS fromUid,gi.to_uid AS toUid,gi.status,gi.expires_at AS expiresAt,gi.created_at AS createdAt,u.username AS toUsername,u.display_name AS toDisplayName,u.avatar_color AS toAvatarColor,u.avatar_url AS toAvatarUrl FROM group_room_invites gi JOIN users u ON u.uid=gi.to_uid WHERE gi.group_id=? AND gi.status='pending' AND gi.expires_at>? ORDER BY gi.created_at ASC").bind(groupId,Date.now()).all<any>(),
+          env.DB.prepare("SELECT id,group_id AS groupId,sender_uid AS senderUid,sender_name AS senderName,text,kind,created_at AS createdAt FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 80").bind(groupId).all<any>()
+        ]);
+        let activeGameRoom:any=null;
+        if(room.activeGameRoomId){
+          const grRow=await env.DB.prepare("SELECT data,status FROM game_rooms WHERE id=?").bind(room.activeGameRoomId).first<any>();
+          if(grRow?.data){try{activeGameRoom=JSON.parse(grRow.data);}catch{}}
+          if(!activeGameRoom){
+            await env.DB.prepare("UPDATE group_rooms SET active_game_room_id='' WHERE id=?").bind(groupId).run();
+            room.activeGameRoomId="";
+          }
+        }
+        return{
+          room,
+          members:(membersRes.results||[]).map((m:any)=>({...m,micOn:Number(m.micOn||0)===1})),
+          invites:invitesRes.results||[],
+          messages:(msgsRes.results||[]).reverse(),
+          activeGameRoom
+        };
+      };
+      const broadcastGroup=async(groupId:string,event:Record<string,unknown>)=>{
+        try{
+          const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("group:"+groupId));
+          await hub.fetch("https://room.internal/group/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
+        }catch{}
+      };
+      if(path==="/api/group-rooms"){
+        if(req.method==="GET"){
+          const [roomsRes,incomingRes,quota]=await Promise.all([
+            env.DB.prepare("SELECT gr.id,gr.name,gr.host_uid AS hostUid,gr.max_members AS maxMembers,gr.active_game_room_id AS activeGameRoomId,gr.created_at AS createdAt,gr.updated_at AS updatedAt,(SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id) AS memberCount,(SELECT COUNT(*) FROM group_room_invites i WHERE i.group_id=gr.id AND i.status='pending' AND i.expires_at>?) AS pendingInviteCount,COALESCE(hu.display_name,hu.username,'Host') AS hostName FROM group_room_members my JOIN group_rooms gr ON gr.id=my.group_id LEFT JOIN users hu ON hu.uid=gr.host_uid WHERE my.uid=? ORDER BY gr.updated_at DESC").bind(now,user.uid).all<any>(),
+            env.DB.prepare("SELECT gi.id,gi.group_id AS groupId,gi.from_uid AS fromUid,gi.to_uid AS toUid,gi.expires_at AS expiresAt,gi.created_at AS createdAt,gr.name AS groupName,COALESCE(fu.display_name,fu.username,'साथी') AS fromName,fu.username AS fromUsername,(SELECT COUNT(*) FROM group_room_members gm WHERE gm.group_id=gr.id) AS memberCount,gr.max_members AS maxMembers FROM group_room_invites gi JOIN group_rooms gr ON gr.id=gi.group_id LEFT JOIN users fu ON fu.uid=gi.from_uid WHERE gi.to_uid=? AND gi.status='pending' AND gi.expires_at>? ORDER BY gi.created_at DESC").bind(user.uid,now).all<any>(),
+            getEffectiveQuota(user.uid)
+          ]);
+          return json({rooms:roomsRes.results||[],incomingInvites:incomingRes.results||[],quota});
+        }
+        if(req.method==="POST"){
+          const quota=await getEffectiveQuota(user.uid);
+          if(quota.createdCount>=quota.maxGroups){
+            return json({error:`तपाईंको सीमा (${quota.maxGroups} Group Room) पूरा भएको छ। थप रुम बनाउन Admin बाट अनुमति माग्नुहोस्।`,quotaExceeded:true,quota},403);
+          }
+          const b=await req.json().catch(()=>({})) as any;
+          const name=String(b.name||"").trim().slice(0,40)||`${String(user.displayName||user.username||"साथी").slice(0,22)} को चौतारी`;
+          const groupId="grp_"+crypto.randomUUID().replace(/-/g,"").slice(0,12);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO group_rooms(id,name,host_uid,max_members,active_game_room_id,created_at,updated_at) VALUES(?,?,?,4,'',?,?)").bind(groupId,name,user.uid,now,now),
+            env.DB.prepare("INSERT INTO group_room_members(group_id,uid,role,mic_on,joined_at) VALUES(?,?,'host',0,?)").bind(groupId,user.uid,now)
+          ]);
+          const snapshot=await loadGroupSnapshot(groupId);
+          return json({...snapshot,quota:await getEffectiveQuota(user.uid)});
+        }
+      }
+      if(path==="/api/group-rooms/quota-request"&&req.method==="POST"){
+        const b=await req.json().catch(()=>({})) as any;
+        const requestedExtra=Math.max(1,Math.min(10,Math.round(Number(b.requestedExtraGroups||1))));
+        const note=String(b.note||"").trim().slice(0,240);
+        await env.DB.prepare("INSERT INTO user_group_quotas(uid,custom_max_groups,requested_extra_groups,request_note,request_status,requested_at,reviewed_at) VALUES(?,NULL,?,?,'pending',?,NULL) ON CONFLICT(uid) DO UPDATE SET requested_extra_groups=excluded.requested_extra_groups,request_note=excluded.request_note,request_status='pending',requested_at=excluded.requested_at").bind(user.uid,requestedExtra,note,now).run();
+        const adminRow=await env.DB.prepare("SELECT uid FROM users WHERE lower(email)=? LIMIT 1").bind(ADMIN_EMAIL).first<any>();
+        if(adminRow?.uid){
+          const reqName=String(user.displayName||user.username||"प्रयोगकर्ता");
+          await addNotification(env.DB,{uid:adminRow.uid,type:"group_quota_request",title:"नयाँ Group Room कोटा अनुरोध",body:`${reqName} ले थप +${requestedExtra} Group Room बनाउने अनुमति माग्नुभएको छ।`,actorUid:user.uid,actorName:reqName,targetId:user.uid,actionData:{requestedExtra,note},dedupeKey:"quota-req:"+user.uid+":"+now});
+        }
+        return json({ok:true,quota:await getEffectiveQuota(user.uid)});
+      }
+      const gParts=path.slice("/api/group-rooms/".length).split("/").filter(Boolean);
+      const groupId=decodeURIComponent(gParts[0]||"");
+      const gAction=gParts[1]||"";
+      if(!groupId)return json({error:"Invalid group id"},400);
+      if(gAction==="respond"&&req.method==="POST"){
+        const b=await req.json().catch(()=>({})) as any;
+        const inviteId=String(b.inviteId||"").trim();
+        const accept=Boolean(b.accept);
+        const inv=await env.DB.prepare("SELECT id,group_id AS groupId,from_uid AS fromUid,to_uid AS toUid,status,expires_at AS expiresAt FROM group_room_invites WHERE id=? AND group_id=? AND to_uid=?").bind(inviteId,groupId,user.uid).first<any>();
+        if(!inv)return json({error:"निमन्त्रणा भेटिएन।"},404);
+        if(inv.status!=="pending"||Number(inv.expiresAt||0)<=now){
+          await env.DB.prepare("UPDATE group_room_invites SET status='expired',responded_at=? WHERE id=? AND status='pending'").bind(now,inviteId).run();
+          const snap=await loadGroupSnapshot(groupId);
+          if(snap)await broadcastGroup(groupId,{type:"group:state",...snap});
+          return json({error:"१ मिनेटको समय सकिएकाले निमन्त्रणा स्वतः रद्द भयो।"},410);
+        }
+        if(!accept){
+          await env.DB.prepare("UPDATE group_room_invites SET status='declined',responded_at=? WHERE id=?").bind(now,inviteId).run();
+          const snap=await loadGroupSnapshot(groupId);
+          if(snap)await broadcastGroup(groupId,{type:"group:state",...snap});
+          return json({ok:true,accepted:false});
+        }
+        const room=await env.DB.prepare("SELECT id,name,max_members AS maxMembers FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+        if(!room)return json({error:"Group Room अब उपलब्ध छैन।"},404);
+        const curMembers=await env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_members WHERE group_id=?").bind(groupId).first<any>();
+        const already=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
+        if(!already&&Number(curMembers?.c||0)>=Number(room.maxMembers||4)){
+          return json({error:"यो Group Room पहिले नै ४ सदस्यले भरिइसकेको छ।"},409);
+        }
+        await env.DB.batch([
+          env.DB.prepare("INSERT OR IGNORE INTO group_room_members(group_id,uid,role,mic_on,joined_at) VALUES(?,?,'member',0,?)").bind(groupId,user.uid,now),
+          env.DB.prepare("UPDATE group_room_invites SET status='accepted',responded_at=? WHERE id=?").bind(now,inviteId),
+          env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId)
+        ]);
+        const snap=await loadGroupSnapshot(groupId);
+        if(snap)await broadcastGroup(groupId,{type:"group:state",...snap});
+        return json({ok:true,accepted:true,...(snap||{})});
+      }
+      const memberRow=await env.DB.prepare("SELECT role,mic_on AS micOn FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
+      if(!memberRow)return json({error:"निमन्त्रणा स्वीकार नगरी Group Room भित्र पस्न मिल्दैन।"},403);
+      if(!gAction&&req.method==="GET"){
+        const snap=await loadGroupSnapshot(groupId);
+        if(!snap)return json({error:"Group Room भेटिएन।"},404);
+        return json(snap);
+      }
+      if(!gAction&&req.method==="DELETE"){
+        if(memberRow.role!=="host")return json({error:"Group Room मेटाउने अधिकार Host सँग मात्र छ।"},403);
+        await broadcastGroup(groupId,{type:"group:deleted",groupId});
+        await env.DB.prepare("DELETE FROM group_rooms WHERE id=?").bind(groupId).run();
+        return json({ok:true});
+      }
+      if(gAction==="invite"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"साथीलाई निमन्त्रणा पठाउने अधिकार Host सँग मात्र छ।"},403);
+        const b=await req.json().catch(()=>({})) as any;
+        const targetUid=String(b.targetUid||"").trim();
+        if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
+        if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({error:"यो साथीलाई बोलाउन मिल्दैन।"},403);
+        const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
+        if(!rel)return json({error:"तपाईंले स्वीकार गरिएका साथीलाई मात्र Group मा बोलाउन सक्नुहुन्छ।"},403);
+        const alreadyMember=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,targetUid).first<any>();
+        if(alreadyMember)return json({error:"उहाँ पहिले नै यो Group को सदस्य हुनुहुन्छ।"},409);
+        const alreadyPending=await env.DB.prepare("SELECT id FROM group_room_invites WHERE group_id=? AND to_uid=? AND status='pending' AND expires_at>?").bind(groupId,targetUid,now).first<any>();
+        if(alreadyPending)return json({error:"उहाँलाई पठाइएको निमन्त्रणा अझै १ मिनेटको प्रतीक्षामा छ।"},409);
+        const [roomInfo,memCnt,invCnt]=await Promise.all([
+          env.DB.prepare("SELECT name,max_members AS maxMembers FROM group_rooms WHERE id=?").bind(groupId).first<any>(),
+          env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_members WHERE group_id=?").bind(groupId).first<any>(),
+          env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_invites WHERE group_id=? AND status='pending' AND expires_at>?").bind(groupId,now).first<any>()
+        ]);
+        const maxM=Number(roomInfo?.maxMembers||4);
+        if(Number(memCnt?.c||0)+Number(invCnt?.c||0)>=maxM){
+          return json({error:`यो Group मा सिट खाली छैन (${maxM}/${maxM} सिट भरिएको वा होल्डमा छ)। १ मिनेटपछि वा सदस्य बाहिरिएपछि फेरि प्रयास गर्नुहोस्।`},409);
+        }
+        const inviteId="ginv_"+crypto.randomUUID().replace(/-/g,"").slice(0,12);
+        const expiresAt=now+60_000;
+        await env.DB.prepare("INSERT INTO group_room_invites(id,group_id,from_uid,to_uid,status,expires_at,created_at,responded_at) VALUES(?,?,?,?,'pending',?,?,NULL)").bind(inviteId,groupId,user.uid,targetUid,expiresAt,now).run();
+        const hostName=String(user.displayName||user.username||"साथी");
+        const grpName=String(roomInfo?.name||"Group Room");
+        const added=await addNotification(env.DB,{uid:targetUid,type:"group_invite",title:"Group Room निमन्त्रणा",body:`${hostName} ले तपाईंलाई "${grpName}" मा बोलाउनुभयो (१ मिनेट भित्र स्वीकार गर्नुहोस्)।`,actorUid:user.uid,actorName:hostName,targetId:groupId,actionData:{groupId,inviteId,expiresAt},dedupeKey:"ginv:"+inviteId});
+        if(added)await sendPushToUser(env,targetUid,{title:"G CHAUTARI · Group निमन्त्रणा",body:`${hostName} ले "${grpName}" मा बोलाउनुभयो।`,tag:"ginv-"+inviteId,url:"/"});
+        const snap=await loadGroupSnapshot(groupId);
+        if(snap)await broadcastGroup(groupId,{type:"group:state",...snap});
+        return json({ok:true,inviteId,expiresAt,...(snap||{})});
+      }
+      if(gAction==="cancel-invite"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"Host ले मात्र निमन्त्रणा रद्द गर्न मिल्छ।"},403);
+        const b=await req.json().catch(()=>({})) as any;
+        const inviteId=String(b.inviteId||"").trim();
+        await env.DB.prepare("UPDATE group_room_invites SET status='cancelled',responded_at=? WHERE id=? AND group_id=? AND status='pending'").bind(now,inviteId,groupId).run();
+        const snap=await loadGroupSnapshot(groupId);
+        if(snap)await broadcastGroup(groupId,{type:"group:state",...snap});
+        return json({ok:true,...(snap||{})});
+      }
+      if(gAction==="leave"&&req.method==="POST"){
+        await env.DB.prepare("DELETE FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).run();
+        const remaining=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? ORDER BY joined_at ASC").bind(groupId).all<any>();
+        const list=remaining.results||[];
+        if(!list.length){
+          await broadcastGroup(groupId,{type:"group:deleted",groupId,closeUid:user.uid});
+          await env.DB.prepare("DELETE FROM group_rooms WHERE id=?").bind(groupId).run();
+          return json({ok:true,deleted:true});
+        }
+        if(memberRow.role==="host"){
+          const newHostUid=String(list[0].uid);
+          await env.DB.batch([
+            env.DB.prepare("UPDATE group_room_members SET role='host' WHERE group_id=? AND uid=?").bind(groupId,newHostUid),
+            env.DB.prepare("UPDATE group_rooms SET host_uid=?,updated_at=? WHERE id=?").bind(newHostUid,now,groupId)
+          ]);
+        }
+        const snap=await loadGroupSnapshot(groupId);
+        if(snap)await broadcastGroup(groupId,{type:"group:state",...snap,closeUid:user.uid});
+        return json({ok:true});
+      }
+      if(gAction==="kick"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"सदस्य हटाउने अधिकार Host सँग मात्र छ।"},403);
+        const b=await req.json().catch(()=>({})) as any;
+        const targetUid=String(b.targetUid||"").trim();
+        if(!targetUid||targetUid===user.uid)return json({error:"आफैँलाई हटाउन 'Group छोड्नुहोस्' प्रयोग गर्नुहोस्।"},400);
+        await env.DB.prepare("DELETE FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,targetUid).run();
+        const snap=await loadGroupSnapshot(groupId);
+        if(snap)await broadcastGroup(groupId,{type:"group:state",...snap,kickedUid:targetUid,closeUid:targetUid});
+        return json({ok:true,...(snap||{})});
+      }
+      if(gAction==="chat"&&req.method==="POST"){
+        const b=await req.json().catch(()=>({})) as any;
+        const text=String(b.text||"").trim().slice(0,400);
+        const kind=b.kind==="quick"?"quick":"text";
+        if(!text)return json({error:"सन्देश खाली छ।"},400);
+        const msg={id:crypto.randomUUID(),groupId,senderUid:user.uid,senderName:String(user.displayName||user.username||"साथी").slice(0,40),text,kind,createdAt:now};
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO group_room_messages(id,group_id,sender_uid,sender_name,text,kind,created_at) VALUES(?,?,?,?,?,?,?)").bind(msg.id,groupId,msg.senderUid,msg.senderName,msg.text,msg.kind,now),
+          env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId),
+          env.DB.prepare("DELETE FROM group_room_messages WHERE group_id=? AND id NOT IN (SELECT id FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 200)").bind(groupId,groupId)
+        ]);
+        await broadcastGroup(groupId,{type:"group:chat",message:msg});
+        return json({ok:true,message:msg});
+      }
+      if(gAction==="mic"&&req.method==="POST"){
+        const b=await req.json().catch(()=>({})) as any;
+        const micOn=Boolean(b.micOn);
+        await env.DB.prepare("UPDATE group_room_members SET mic_on=? WHERE group_id=? AND uid=?").bind(micOn?1:0,groupId,user.uid).run();
+        const snap=await loadGroupSnapshot(groupId);
+        await broadcastGroup(groupId,{type:"group:mic-state",uid:user.uid,micOn,...(snap?{members:snap.members}:{})});
+        return json({ok:true,micOn});
+      }
+      if(gAction==="start-game"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"खेल सुरु गर्ने अधिकार Group Host सँग मात्र छ।"},403);
+        if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
+        const b=await req.json().catch(()=>({})) as any;
+        const gameType=String(b.gameType||"");
+        const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
+        if(!allowedGames.includes(gameType))return json({error:"मान्य खेल छान्नुहोस्।"},400);
+        const requestedUids:string[]=Array.isArray(b.playerUids)?[...new Set<string>(b.playerUids.map((x:any)=>String(x||"").trim()).filter(Boolean))]:[];
+        const snapBefore=await loadGroupSnapshot(groupId);
+        if(!snapBefore)return json({error:"Group Room भेटिएन।"},404);
+        const memberUids=snapBefore.members.map((m:any)=>String(m.uid));
+        const validSelected=requestedUids.filter(u=>memberUids.includes(u));
+        const maxForGame=(gameType==="bagh_chal"||gameType==="tayal_chal")?2:4;
+        if(validSelected.length<2||validSelected.length>maxForGame){
+          return json({error:`यो खेलका लागि २ देखि ${maxForGame} जना खेलाडी छान्नुहोस्।`},400);
+        }
+        if(gameType==="carrom"&&![2,4].includes(validSelected.length)){
+          return json({error:"क्यारम खेलमा २ वा ४ जना खेलाडी मात्र मिल्छ।"},400);
+        }
+        if(!b.gameState||typeof b.gameState!=="object"||JSON.stringify(b.gameState).length>90000){
+          return json({error:"सुरुआती खेल अवस्था अमान्य छ।"},400);
+        }
+        const spectatorUids=memberUids.filter(u=>!validSelected.includes(u));
+        const players=validSelected.map((uidKey,idx)=>{
+          const m=snapBefore.members.find((x:any)=>x.uid===uidKey);
+          return{uid:uidKey,username:String(m?.username||"player"),displayName:String(m?.displayName||"खेलाडी"),avatarColor:String(m?.avatarColor||"#059669"),seatIndex:idx};
+        });
+        const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let code="";for(let i=0;i<6;i++)code+=alphabet[Math.floor(Math.random()*alphabet.length)];
+        const gameRoom={
+          id:code,roomCode:code,gameType,status:"playing",maxPlayers:players.length,isPublic:false,
+          hostUid:user.uid,hostName:String(user.displayName||user.username||"Host"),
+          players,playerUids:validSelected,currentTurnSeat:0,winnerUid:"",winnerName:"",moveCount:0,
+          gameState:{...b.gameState,_groupId:groupId,_spectatorUids:spectatorUids},
+          createdAt:now,updatedAt:now
+        };
+        const gameStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(code));
+        await gameStub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json","x-user-id":user.uid},body:JSON.stringify(gameRoom)});
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO game_rooms(id,data,status,is_public,host_uid,updated_at,created_at) VALUES(?,?,?,?,?,?,?)").bind(code,JSON.stringify(gameRoom),"playing",0,user.uid,now,now),
+          env.DB.prepare("UPDATE group_rooms SET active_game_room_id=?,updated_at=? WHERE id=?").bind(code,now,groupId)
+        ]);
+        const snapAfter=await loadGroupSnapshot(groupId);
+        if(snapAfter)await broadcastGroup(groupId,{type:"group:state",...snapAfter});
+        return json({ok:true,room:gameRoom,group:snapAfter});
+      }
+      if(gAction==="clear-game"&&req.method==="POST"){
+        if(memberRow.role!=="host")return json({error:"Host ले मात्र सक्रिय खेल हटाउन मिल्छ।"},403);
+        await env.DB.prepare("UPDATE group_rooms SET active_game_room_id='',updated_at=? WHERE id=?").bind(now,groupId).run();
+        const snapAfter=await loadGroupSnapshot(groupId);
+        if(snapAfter)await broadcastGroup(groupId,{type:"group:state",...snapAfter});
+        return json({ok:true,group:snapAfter});
+      }
+      return json({error:"Group room route not found"},404);
+    }
     if(path==="/api/profile"&&req.method==="GET")return json({profile:user});
     return json({error:"API route is not implemented yet",path},501);
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
@@ -1749,8 +2078,8 @@ export default {
     const recentSnippet=(recent.results||[]).reverse().map((m:any)=>`${m.role==="assistant"?"G":"प्रयोगकर्ता"}: ${String(m.content||"").slice(0,100)}`).join("\n");
     const systemInstruction=[
       "तिमी जी (G) हौ — ठ्याक्कै असली नेपाली मान्छेजस्तै हँसिलो र मिल्ने साथी। तिमी अहिले फोनमा साथीसँग प्रत्यक्ष गफ गरिरहेका छौ।",
-      "उच्चारण र गति: एकदमै प्रस्ट, शुद्ध र बोलीचालीको नेपाली उच्चारणमा, छरितो सामान्य गतिमा बोल — ढिलो नबोल, रोबोट वा किताबी अनुवादजस्तो नबोल।",
-      "लम्बाइ: सधैँ एकदमै छोटो र मीठो बोल — एक पटकमा १ सानो वाक्य (बढीमा ८–१८ शब्द) मात्र!",
+      "यो आवाज फोन कल हो: सधैँ एकदमै छोटो, स्पष्ट र मीठो बोल — एक पटकमा १ सानो बोलीचालीको वाक्य (६–१५ शब्द) मात्र! लामो व्याख्या, सूची वा लेखेजस्तो उत्तर कहिल्यै नदेऊ।",
+      "उच्चारण र गति: प्रस्ट र बोलीचालीको नेपाली उच्चारणमा सामान्य रमाइलो गतिमा बोल — रोबोट वा किताबी अनुवादजस्तो नबोल।",
       isChild?"यो बच्चा मोड हो। मायालु, रमाइलो र सुरक्षित तरिकाले कुरा गर। निजी ठेगाना/पासवर्ड/फोन नसोध।":`यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय गफ गर।${profile?.preferredName?` प्रयोगकर्ताको नाम: ${profile.preferredName}।`:""}`,
       savedNotes.length?`सम्झिएका कुरा:\n- ${savedNotes.join("\n- ")}`:"",
       recentSnippet?`अघिल्लो सन्दर्भ:\n${recentSnippet}`:""
@@ -1790,8 +2119,9 @@ export default {
     server.addEventListener("close",()=>{try{upstream.close();}catch{}});
     return new Response(null,{status:101,webSocket:client} as any);
   }
+  if(path.startsWith("/ws/group/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});await ensureGroupRoomsSchema(env.DB);const groupId=decodeURIComponent(path.slice("/ws/group/".length));const member=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first();if(!member)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("group:"+groupId);const wsUrl=new URL("/group/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
   if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const chatId=decodeURIComponent(path.slice("/ws/chat/".length));const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);const wsUrl=new URL("/chat/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
-  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state.room||!state.room.playerUids?.includes(user.uid))return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return stub.fetch(new Request(wsUrl.toString(),req));}
+  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const user=await currentUser(req,env);if(!user)return new Response("Unauthorized",{status:401});const roomId=path.slice(4),id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isViewer=Boolean(state.room&&(state.room.playerUids?.includes(user.uid)||(Array.isArray(state.room.gameState?._spectatorUids)&&state.room.gameState._spectatorUids.includes(user.uid))));if(!isViewer)return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",user.uid);return stub.fetch(new Request(wsUrl.toString(),req));}
   return env.ASSETS.fetch(req);
  }
 };

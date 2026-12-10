@@ -6,7 +6,6 @@ import { ChautariLogo } from './ChautariLogo';
 import {
   ArrowLeft,
   Bookmark,
-  Bot,
   CalendarClock,
   Check,
   CheckCheck,
@@ -429,6 +428,8 @@ interface Props {
   onEnterRoom: (room: GameRoom) => void;
   onStartOutgoingChallenge: (room: GameRoom, targetFriend: UserProfile, keepRoom?: boolean) => void;
   onOpenMultiplayer: () => void;
+  onOpenGroupRooms?: () => void;
+  groupInviteCount?: number;
   selectedGame?: GameType | null;
   activeRoom?: GameRoom | null;
   onStartAiGame: (gameType: GameType) => void;
@@ -451,6 +452,8 @@ export const SocialDrawer: React.FC<Props> = ({
   onEnterRoom,
   onStartOutgoingChallenge,
   onOpenMultiplayer,
+  onOpenGroupRooms,
+  groupInviteCount = 0,
   selectedGame = null,
   activeRoom = null,
   onStartAiGame,
@@ -1685,64 +1688,23 @@ export const SocialDrawer: React.FC<Props> = ({
         <div className="gchautari-social-overlay chautari-canopy-bg fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0A1420]">
           {!currentUser && (
             <main className="chautari-canopy-bg absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto text-white">
-              <header className="chautari-topbar flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <ChautariLogo size="lg" />
-                  <div className="min-w-0">
-                    <h1 className="truncate text-base font-black tracking-wide text-white">G CHAUTARI</h1>
-                    <p className="text-[10px] tracking-[0.18em] text-emerald-300/75">CONNECT · TALK · SHARE</p>
-                  </div>
+              <section className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+                <div className="relative mx-auto mb-6 w-fit">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-5 rounded-full bg-gradient-to-tr from-emerald-500/25 via-cyan-400/20 to-amber-400/20 blur-2xl"
+                  />
+                  <ChautariLogo size="xl" className="relative shadow-2xl ring-1 ring-emerald-300/35" />
                 </div>
+                <p className="mb-1.5 text-[11px] font-semibold tracking-[0.26em] text-emerald-300/85">नेपाली चौतारी</p>
+                <h2 className="font-display text-3xl font-black tracking-tight text-white">G CHAUTARI</h2>
+                <p className="mx-auto mt-3 max-w-xs text-sm leading-6 text-slate-300">
+                  आफ्ना मान्छेहरूसँग नजिक रहने रमाइलो चौतारी — गफगाफ, कल, रमाइलो र साथ।
+                </p>
                 <button
                   type="button"
                   onClick={onRequireLogin}
-                  className="chautari-btn-primary shrink-0 rounded-xl px-4 py-2.5 text-xs font-bold"
-                >
-                  Login / Sign Up
-                </button>
-              </header>
-              <section className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-5 py-8">
-                <div className="mb-8 text-center">
-                  <div className="relative mx-auto mb-5 w-fit">
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute -inset-4 rounded-full bg-gradient-to-tr from-emerald-500/25 via-cyan-400/20 to-amber-400/20 blur-2xl"
-                    />
-                    <ChautariLogo size="xl" className="relative shadow-2xl ring-1 ring-emerald-300/30" />
-                  </div>
-                  <p className="mb-2 text-xs font-semibold tracking-[0.24em] text-emerald-300/80">WELCOME TO</p>
-                  <h2 className="font-display text-3xl font-black tracking-tight text-white">G Chautari</h2>
-                  <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-slate-300">
-                    साथीहरूसँग च्याट गर्नुहोस्, आवाज/भिडियो कल गर्नुहोस् र आफ्नो AI साथी G सँग गफ गर्नुहोस्।
-                  </p>
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 to-sky-600 text-white shadow-lg shadow-cyan-500/25">
-                      <MessageSquare className="h-6 w-6" />
-                    </span>
-                    <strong className="block text-sm text-white">Chat</strong>
-                    <span className="mt-1 block text-[10px] text-cyan-200/75">Private &amp; Group</span>
-                  </div>
-                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-lg shadow-emerald-500/25">
-                      <Phone className="h-6 w-6" />
-                    </span>
-                    <strong className="block text-sm text-white">Call</strong>
-                    <span className="mt-1 block text-[10px] text-emerald-200/75">Voice &amp; Video</span>
-                  </div>
-                  <div className="chautari-card rounded-2xl px-2 py-4 text-center">
-                    <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-300 to-amber-500 text-slate-950 shadow-lg shadow-amber-500/25">
-                      <Bot className="h-6 w-6" />
-                    </span>
-                    <strong className="block text-sm text-white">G</strong>
-                    <span className="mt-1 block text-[10px] text-amber-200/80">AI Companion</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onRequireLogin}
-                  className="chautari-btn-primary mt-8 w-full rounded-2xl py-4 text-sm font-bold tracking-wide"
+                  className="chautari-btn-primary mt-8 w-full max-w-xs rounded-2xl py-4 text-sm font-bold tracking-wide shadow-lg shadow-emerald-500/20"
                 >
                   सुरु गर्नुहोस् · Login / Create Account
                 </button>
@@ -2028,6 +1990,10 @@ export const SocialDrawer: React.FC<Props> = ({
                     <NotificationsCenter
                       currentUser={currentUser}
                       onOpenNotification={async (item: AppNotification) => {
+                        if (item.type === 'group_invite') {
+                          onOpenGroupRooms?.();
+                          return;
+                        }
                         if (item.type === 'friend_request') {
                           setTab('friends');
                           setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
@@ -2070,38 +2036,18 @@ export const SocialDrawer: React.FC<Props> = ({
                   </button>
                 )}
 
-                {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && (
+                {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && messages.length > 0 && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        stopGSpeech();
-                        setGSpeakingId(null);
-                        setGVoiceOpen((open) => !open);
-                      }}
-                      className={`flex h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
-                        gVoiceOpen
-                          ? 'border-emerald-300/50 bg-emerald-600 text-white'
-                          : 'border-violet-300/25 bg-violet-500/20 text-violet-100 hover:bg-violet-500/30'
-                      }`}
-                      aria-label="G सँग Voice Chat"
-                      title="Voice Chat"
+                      disabled={clearingGChat || gSending}
+                      onClick={() => void handleClearGChat()}
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+                      aria-label="नयाँ च्याट सुरु गर्नुहोस्"
+                      title="नयाँ च्याट"
                     >
-                      <Phone className="h-3.5 w-3.5" />
-                      <span>Voice</span>
+                      <RotateCcw className="h-4 w-4" />
                     </button>
-                    {messages.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={clearingGChat || gSending}
-                        onClick={() => void handleClearGChat()}
-                        className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
-                        aria-label="नयाँ च्याट सुरु गर्नुहोस्"
-                        title="नयाँ च्याट"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                      </button>
-                    )}
                   </div>
                 )}
 
@@ -2271,12 +2217,18 @@ export const SocialDrawer: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      onOpenMultiplayer();
+                      if (onOpenGroupRooms) onOpenGroupRooms();
+                      else onOpenMultiplayer();
                     }}
                     className="chautari-btn-glass flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold text-slate-200"
                   >
                     <Users className="h-4 w-4 text-cyan-300" />
                     <span>Group Rooms</span>
+                    {groupInviteCount > 0 && (
+                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                        {groupInviteCount}
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>

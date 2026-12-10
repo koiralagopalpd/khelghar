@@ -150,10 +150,11 @@ export const TayalChalGame: React.FC<Props> = ({
     return localState;
   }, [mode, room, localState]);
 
+  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
   const mySeat = mode === 'online'
-    ? Math.max(0, room?.players.find((p) => p.uid === currentUser?.uid)?.seatIndex ?? 0)
+    ? (room?.players.find((p) => p.uid === currentUser?.uid)?.seatIndex ?? -1)
     : 0;
-  const isMyTurn = state.turnSeat === mySeat;
+  const isMyTurn = !isSpectator && mySeat >= 0 && state.turnSeat === mySeat;
   const remaining = Math.max(0, state.turnEndsAtMs - (mode === 'online' ? getServerNowMs() : clock));
   const freeTiles = useMemo(() => getTayalChalFreeTiles(state.tiles), [state.tiles]);
   const freeIds = useMemo(() => new Set(freeTiles.map((t) => t.id)), [freeTiles]);
@@ -329,14 +330,14 @@ export const TayalChalGame: React.FC<Props> = ({
   }, [mode, state.turnSeat, state.lastActionAtMs, state.turnEndsAtMs, state.finished]);
 
   useEffect(() => {
-    if (!state.finished || !currentUser || scoreLock.current) return;
+    if (!state.finished || !currentUser || scoreLock.current || isSpectator) return;
     scoreLock.current = true;
     const won = state.winnerSeat === mySeat;
     void recordMatchResult({
       uid: currentUser.uid, gameType: 'tayal_chal', won,
       roomId: mode === 'online' ? room?.id : undefined,
     }).catch(() => { scoreLock.current = false; });
-  }, [state.finished, state.winnerSeat, currentUser?.uid, mySeat, mode, room?.id]);
+  }, [state.finished, state.winnerSeat, currentUser?.uid, isSpectator, mySeat, mode, room?.id]);
 
   const startNextLevel = () => {
     const nextLevel = state.level + 1;

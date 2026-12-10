@@ -13,7 +13,6 @@ import {
   startGoogleSignIn,
 } from '../lib/cloudflareAuth';
 import {
-  Cake,
   Camera,
   Check,
   Copy,
@@ -58,8 +57,6 @@ interface Props {
   isAdmin?: boolean;
   onOpenAdmin?: () => void;
   onOpenQr?: () => void;
-  birthday?: string;
-  onSaveBirthday?: (birthday: string) => Promise<void>;
 }
 
 export const AuthProfileModal: React.FC<Props> = ({
@@ -75,8 +72,6 @@ export const AuthProfileModal: React.FC<Props> = ({
   isAdmin = false,
   onOpenAdmin,
   onOpenQr,
-  birthday = '',
-  onSaveBirthday,
 }) => {
   const [authTab, setAuthTab] = useState<'google' | 'email'>('google');
   const [emailMode, setEmailMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
@@ -109,13 +104,7 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [copiedHost, setCopiedHost] = useState(false);
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [gMode, setGMode] = useState<'child' | 'adult'>('child');
-  const [birthdayInput, setBirthdayInput] = useState(birthday || '');
-  const [savingBirthday, setSavingBirthday] = useState(false);
   const [savingWallpaperId, setSavingWallpaperId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setBirthdayInput(birthday || profile?.birthday || '');
-  }, [birthday, profile?.birthday, isOpen]);
 
   useEffect(() => {
     if (profile) {
@@ -774,7 +763,7 @@ export const AuthProfileModal: React.FC<Props> = ({
             </button>
           </form>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <input
               ref={avatarInputRef}
               type="file"
@@ -782,390 +771,377 @@ export const AuthProfileModal: React.FC<Props> = ({
               className="hidden"
               onChange={handleAvatarSelected}
             />
-            <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5">
-              <div className="relative shrink-0">
-                <div
-                  className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full text-lg font-bold text-white ring-2 ring-white/15"
-                  style={{ backgroundColor: profile.avatarColor }}
-                >
-                  {profile.avatarUrl ? (
-                    <img src={apiUrl(profile.avatarUrl)} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    profile.displayName.slice(0, 1).toUpperCase()
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={avatarUploading}
-                  onClick={() => avatarInputRef.current?.click()}
-                  className="absolute -bottom-1 -right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[#141E2B] bg-emerald-600 text-white shadow hover:bg-emerald-500 disabled:opacity-50"
-                  title="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
-                  aria-label="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                </button>
+
+            {/* Section 1: खाता र प्रोफाइल */}
+            <div className="space-y-3">
+              <div className="px-1 text-[11px] font-bold tracking-wider text-emerald-300/80 uppercase">
+                खाता र प्रोफाइल
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-semibold text-white">{profile.displayName}</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingProfile(!editingProfile)}
-                    className="cursor-pointer rounded p-1 text-emerald-300 hover:bg-white/10"
-                    title="Display Name परिवर्तन गर्नुहोस्"
+              <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5">
+                <div className="relative shrink-0">
+                  <div
+                    className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full text-lg font-bold text-white ring-2 ring-white/15"
+                    style={{ backgroundColor: profile.avatarColor }}
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs text-emerald-300">@{profile.username}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(profile.username);
-                      setCopiedUsername(true);
-                      setTimeout(() => setCopiedUsername(false), 1800);
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
-                    title="साथीलाई पठाउन username कपी गर्नुहोस्"
-                  >
-                    {copiedUsername ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    <span>{copiedUsername ? 'कपी भयो' : 'कपी'}</span>
-                  </button>
-                </div>
-                <div className="truncate text-[11px] text-slate-400">लगइन Email: {authUser.email}</div>
-                {profile.avatarUrl && (
+                    {profile.avatarUrl ? (
+                      <img src={apiUrl(profile.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      profile.displayName.slice(0, 1).toUpperCase()
+                    )}
+                  </div>
                   <button
                     type="button"
                     disabled={avatarUploading}
-                    onClick={() => void handleRemoveAvatar()}
-                    className="mt-1 text-[11px] text-rose-300 hover:underline disabled:opacity-50"
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="absolute -bottom-1 -right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[#141E2B] bg-emerald-600 text-white shadow hover:bg-emerald-500 disabled:opacity-50"
+                    title="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
+                    aria-label="प्रोफाइल फोटो परिवर्तन गर्नुहोस्"
                   >
-                    {avatarUploading ? 'प्रक्रिया हुँदैछ…' : 'प्रोफाइल फोटो हटाउनुहोस्'}
+                    <Camera className="h-3.5 w-3.5" />
                   </button>
-                )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-semibold text-white">{profile.displayName}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingProfile(!editingProfile)}
+                      className="cursor-pointer rounded p-1 text-emerald-300 hover:bg-white/10"
+                      title="Display Name परिवर्तन गर्नुहोस्"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-emerald-300">@{profile.username}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(profile.username);
+                        setCopiedUsername(true);
+                        setTimeout(() => setCopiedUsername(false), 1800);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                      title="साथीलाई पठाउन username कपी गर्नुहोस्"
+                    >
+                      {copiedUsername ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedUsername ? 'कपी भयो' : 'कपी'}</span>
+                    </button>
+                  </div>
+                  <div className="truncate text-[11px] text-slate-400">लगइन Email: {authUser.email}</div>
+                  {profile.avatarUrl && (
+                    <button
+                      type="button"
+                      disabled={avatarUploading}
+                      onClick={() => void handleRemoveAvatar()}
+                      className="mt-1 text-[11px] text-rose-300 hover:underline disabled:opacity-50"
+                    >
+                      {avatarUploading ? 'प्रक्रिया हुँदैछ…' : 'प्रोफाइल फोटो हटाउनुहोस्'}
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {editingProfile && (
+                <form
+                  onSubmit={handleUpdateDisplayName}
+                  className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#0E141B] p-3.5"
+                >
+                  <div className="space-y-1">
+                    <label className="text-xs text-slate-300">नयाँ Display Name</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      className="w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {AVATAR_COLORS.map((col) => (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => setAvatarColor(col)}
+                          className={`h-6 w-6 cursor-pointer rounded-full border-2 ${
+                            avatarColor === col ? 'scale-110 border-white' : 'border-transparent opacity-70'
+                          }`}
+                          style={{ backgroundColor: col }}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>सेभ</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {(onOpenQr || (isAdmin && onOpenAdmin)) && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {onOpenQr && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenQr();
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-600/20 px-3 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-600/30"
+                    >
+                      <QrCode className="h-4 w-4 text-emerald-300" />
+                      <span>मेरो QR कोड / Scan</span>
+                    </button>
+                  )}
+                  {isAdmin && onOpenAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAdmin();
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-600/30 to-orange-600/25 px-3 py-2.5 text-xs font-bold text-amber-100 hover:brightness-110"
+                    >
+                      <Shield className="h-4 w-4 text-amber-300" />
+                      <span>Admin Control Panel</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            {editingProfile && (
-              <form
-                onSubmit={handleUpdateDisplayName}
-                className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#0E141B] p-3.5"
-              >
-                <div className="space-y-1">
-                  <label className="text-xs text-slate-300">नयाँ Display Name</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={40}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
-                  />
+            {/* Section 2: रूप र थीम */}
+            {wallpapers.length > 0 && onSelectWallpaper && (
+              <div className="space-y-2.5">
+                <div className="px-1 text-[11px] font-bold tracking-wider text-cyan-300/80 uppercase">
+                  रूप र थीम
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {AVATAR_COLORS.map((col) => (
-                      <button
-                        key={col}
-                        type="button"
-                        onClick={() => setAvatarColor(col)}
-                        className={`h-6 w-6 cursor-pointer rounded-full border-2 ${
-                          avatarColor === col ? 'scale-110 border-white' : 'border-transparent opacity-70'
-                        }`}
-                        style={{ backgroundColor: col }}
-                      />
-                    ))}
+                <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-2 font-medium text-emerald-200">
+                      <ImageIcon className="h-4 w-4" />
+                      <span>च्याट Wallpaper र रङ</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Live Sync</span>
                   </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    <span>सेभ</span>
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    {wallpapers.map((wp) => {
+                      const isSelected = (selectedWallpaperId || 'default-emerald') === wp.id;
+                      return (
+                        <button
+                          key={wp.id}
+                          type="button"
+                          disabled={savingWallpaperId !== null}
+                          onClick={async () => {
+                            setSavingWallpaperId(wp.id);
+                            setError('');
+                            try {
+                              await onSelectWallpaper(wp.id);
+                              setInfoMsg(`Wallpaper "${wp.name}" लागू गरियो।`);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Wallpaper लागू गर्न सकिएन।');
+                            } finally {
+                              setSavingWallpaperId(null);
+                            }
+                          }}
+                          className={`relative flex h-16 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-2 text-left transition ${
+                            isSelected
+                              ? 'border-emerald-400 ring-2 ring-emerald-400/35'
+                              : 'border-white/10 hover:border-white/25'
+                          }`}
+                          style={{
+                            background: wp.imageUrl
+                              ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${apiUrl(wp.imageUrl)}) center/cover no-repeat`
+                              : wp.bgCss,
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className="h-3 w-3 rounded-full border border-white/40"
+                              style={{ backgroundColor: wp.accentColor }}
+                            />
+                            {isSelected && (
+                              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-white">
+                                <Check className="h-2.5 w-2.5" />
+                              </span>
+                            )}
+                          </div>
+                          <span className="truncate text-[11px] font-semibold text-white drop-shadow">
+                            {savingWallpaperId === wp.id ? 'लागू हुँदै…' : wp.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </form>
-            )}
-
-            {(onOpenQr || (isAdmin && onOpenAdmin)) && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {onOpenQr && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenQr();
-                    }}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-600/20 px-3 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-600/30"
-                  >
-                    <QrCode className="h-4 w-4 text-emerald-300" />
-                    <span>मेरो QR कोड / Scan</span>
-                  </button>
-                )}
-                {isAdmin && onOpenAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenAdmin();
-                    }}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-600/30 to-orange-600/25 px-3 py-2.5 text-xs font-bold text-amber-100 hover:brightness-110"
-                  >
-                    <Shield className="h-4 w-4 text-amber-300" />
-                    <span>Admin Control Panel</span>
-                  </button>
-                )}
               </div>
             )}
 
-            {wallpapers.length > 0 && onSelectWallpaper && (
-              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 font-medium text-emerald-200">
-                    <ImageIcon className="h-4 w-4" />
-                    <span>च्याट Wallpaper र रङ छान्नुहोस्</span>
-                  </span>
-                  <span className="text-[10px] text-slate-400">Live Sync</span>
-                </div>
+            {/* Section 3: G AI र परिवार */}
+            <div className="space-y-3">
+              <div className="px-1 text-[11px] font-bold tracking-wider text-violet-300/80 uppercase">
+                G AI र परिवार
+              </div>
+              <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+                <div className="font-medium text-violet-200">G AI साथी मोड</div>
+                <p className="text-[11px] text-slate-400">
+                  Default मा बच्चा मोड सक्रिय रहन्छ। यहाँबाट वयस्क मोड वा बच्चा मोड छान्न सक्नुहुन्छ।
+                </p>
                 <div className="grid grid-cols-2 gap-2">
-                  {wallpapers.map((wp) => {
-                    const isSelected = (selectedWallpaperId || 'default-emerald') === wp.id;
+                  {(['child', 'adult'] as const).map((modeOption) => {
+                    const key = `gchautari.gMode.${profile.uid}`;
+                    const active = gMode === modeOption;
                     return (
                       <button
-                        key={wp.id}
+                        key={modeOption}
                         type="button"
-                        disabled={savingWallpaperId !== null}
-                        onClick={async () => {
-                          setSavingWallpaperId(wp.id);
-                          setError('');
+                        onClick={() => {
+                          setGMode(modeOption);
                           try {
-                            await onSelectWallpaper(wp.id);
-                            setInfoMsg(`Wallpaper "${wp.name}" लागू गरियो।`);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Wallpaper लागू गर्न सकिएन।');
-                          } finally {
-                            setSavingWallpaperId(null);
-                          }
+                            localStorage.setItem(key, modeOption);
+                          } catch {}
+                          window.dispatchEvent(
+                            new CustomEvent('gchautari:gmode-changed', { detail: { mode: modeOption } })
+                          );
+                          setInfoMsg(
+                            modeOption === 'child' ? 'G अब बच्चा मोडमा सेट गरियो।' : 'G अब वयस्क मोडमा सेट गरियो।'
+                          );
                         }}
-                        className={`relative flex h-16 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-2 text-left transition ${
-                          isSelected
-                            ? 'border-emerald-400 ring-2 ring-emerald-400/35'
-                            : 'border-white/10 hover:border-white/25'
+                        className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-violet-400 bg-violet-600/35 text-white'
+                            : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
                         }`}
-                        style={{
-                          background: wp.imageUrl
-                            ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${apiUrl(wp.imageUrl)}) center/cover no-repeat`
-                            : wp.bgCss,
-                        }}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span
-                            className="h-3 w-3 rounded-full border border-white/40"
-                            style={{ backgroundColor: wp.accentColor }}
-                          />
-                          {isSelected && (
-                            <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-white">
-                              <Check className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                        </div>
-                        <span className="truncate text-[11px] font-semibold text-white drop-shadow">
-                          {savingWallpaperId === wp.id ? 'लागू हुँदै…' : wp.name}
-                        </span>
+                        {modeOption === 'child' ? 'बच्चा मोड (Default)' : 'वयस्क मोड'}
                       </button>
                     );
                   })}
                 </div>
               </div>
-            )}
 
-            {onSaveBirthday && (
-              <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
-                <div className="flex items-center gap-2 font-medium text-pink-200">
-                  <Cake className="h-4 w-4 text-pink-300" />
-                  <span>मेरो जन्मदिन (Birthday Alert)</span>
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  साथीहरूलाई तपाईंको जन्मदिन सम्झाउन जन्मदिन सेट गर्नुहोस् (ऐच्छिक)।
-                </p>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="date"
-                    value={birthdayInput}
-                    onChange={(e) => setBirthdayInput(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/35 px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
-                  />
+              <FamilyProfilePanel uid={profile.uid} />
+            </div>
+
+            {/* Section 4: सुरक्षा र एप */}
+            <div className="space-y-2.5">
+              <div className="px-1 text-[11px] font-bold tracking-wider text-amber-300/80 uppercase">
+                सुरक्षा र एप
+              </div>
+
+              {isNativePlatform() && typeof (window as any).GChautariAndroid?.getAppVersionCode === 'function' && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-emerald-200">एप अपडेट र संस्करण</div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      हालको संस्करण: v{String((window as any).GChautariAndroid.getAppVersionName?.() || '1.0')} (
+                      {Number((window as any).GChautariAndroid.getAppVersionCode?.() || 0)})
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    disabled={savingBirthday}
-                    onClick={async () => {
-                      setSavingBirthday(true);
-                      setError('');
-                      try {
-                        await onSaveBirthday(birthdayInput);
-                        setInfoMsg(birthdayInput ? 'जन्मदिन सुरक्षित गरियो।' : 'जन्मदिन हटाइयो।');
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'जन्मदिन सेभ गर्न सकिएन।');
-                      } finally {
-                        setSavingBirthday(false);
-                      }
+                    onClick={() => {
+                      onClose();
+                      window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
                     }}
-                    className="shrink-0 cursor-pointer rounded-lg bg-pink-600/80 px-3 py-2 text-xs font-semibold text-white hover:bg-pink-500 disabled:opacity-50"
+                    className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
                   >
-                    {savingBirthday ? '…' : 'सेभ'}
+                    <Download className="h-3.5 w-3.5" />
+                    <span>अपडेट जाँच्नुहोस्</span>
                   </button>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
-              <div className="font-medium text-violet-200">G AI साथी मोड</div>
-              <p className="text-[11px] text-slate-400">
-                Default मा बच्चा मोड सक्रिय रहन्छ। यहाँबाट वयस्क मोड वा बच्चा मोड छान्न सक्नुहुन्छ।
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {(['child', 'adult'] as const).map((modeOption) => {
-                  const key = `gchautari.gMode.${profile.uid}`;
-                  const active = gMode === modeOption;
-                  return (
-                    <button
-                      key={modeOption}
-                      type="button"
-                      onClick={() => {
-                        setGMode(modeOption);
-                        try {
-                          localStorage.setItem(key, modeOption);
-                        } catch {}
-                        window.dispatchEvent(
-                          new CustomEvent('gchautari:gmode-changed', { detail: { mode: modeOption } })
-                        );
-                        setInfoMsg(
-                          modeOption === 'child' ? 'G अब बच्चा मोडमा सेट गरियो।' : 'G अब वयस्क मोडमा सेट गरियो।'
-                        );
-                      }}
-                      className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                        active
-                          ? 'border-violet-400 bg-violet-600/35 text-white'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      {modeOption === 'child' ? 'बच्चा मोड (Default)' : 'वयस्क मोड'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {isNativePlatform() && typeof (window as any).GChautariAndroid?.getAppVersionCode === 'function' && (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-emerald-200">एप अपडेट र संस्करण</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    हालको संस्करण: v{String((window as any).GChautariAndroid.getAppVersionName?.() || '1.0')} (
-                    {Number((window as any).GChautariAndroid.getAppVersionCode?.() || 0)})
-                  </div>
-                </div>
+              {/* Blocked Users Management */}
+              <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    window.dispatchEvent(new CustomEvent('khelghar:check-app-update'));
-                  }}
-                  className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
+                  onClick={() => setShowBlockedList((v) => !v)}
+                  className="flex w-full cursor-pointer items-center justify-between font-medium text-slate-200"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>अपडेट जाँच्नुहोस्</span>
+                  <span className="flex items-center gap-2">
+                    <ShieldBan className="h-4 w-4 text-rose-300" />
+                    <span>ब्लक गरिएका प्रयोगकर्ता ({blockedUsers.length})</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400">{showBlockedList ? 'लुकाउनुहोस्' : 'हेर्नुहोस्'}</span>
                 </button>
-              </div>
-            )}
-
-            <FamilyProfilePanel uid={profile.uid} />
-
-            {/* Blocked Users Management */}
-            <div className="rounded-xl border border-white/10 bg-[#0E141B] p-3.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setShowBlockedList((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between font-medium text-slate-200"
-              >
-                <span className="flex items-center gap-2">
-                  <ShieldBan className="h-4 w-4 text-rose-300" />
-                  <span>ब्लक गरिएका प्रयोगकर्ता ({blockedUsers.length})</span>
-                </span>
-                <span className="text-[11px] text-slate-400">{showBlockedList ? 'लुकाउनुहोस्' : 'हेर्नुहोस्'}</span>
-              </button>
-              {showBlockedList && (
-                <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
-                  {blockedUsers.length === 0 ? (
-                    <p className="text-[11px] text-slate-400">कुनै प्रयोगकर्ता ब्लक गरिएको छैन।</p>
-                  ) : (
-                    blockedUsers.map((item) => (
-                      <div
-                        key={item.uid}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.04] p-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-white">{item.displayName}</div>
-                          <div className="font-mono text-[10px] text-slate-400">@{item.username}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleUnblock(item.uid)}
-                          className="shrink-0 rounded-lg bg-emerald-600/25 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-600/40"
+                {showBlockedList && (
+                  <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+                    {blockedUsers.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">कुनै प्रयोगकर्ता ब्लक गरिएको छैन।</p>
+                    ) : (
+                      blockedUsers.map((item) => (
+                        <div
+                          key={item.uid}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.04] p-2"
                         >
-                          Unblock
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-white">{item.displayName}</div>
+                            <div className="font-mono text-[10px] text-slate-400">@{item.username}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleUnblock(item.uid)}
+                            className="shrink-0 rounded-lg bg-emerald-600/25 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-600/40"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
 
-            {/* Account Deletion (Google Play Store Requirement) */}
-            <div className="rounded-xl border border-rose-500/25 bg-rose-950/15 p-3.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setShowDeleteAccount((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between font-semibold text-rose-300"
-              >
-                <span className="flex items-center gap-2">
-                  <Trash2 className="h-4 w-4" />
-                  <span>स्थायी रूपमा खाता मेटाउनुहोस् (Delete Account)</span>
-                </span>
-                <span className="text-[11px]">{showDeleteAccount ? 'रद्द' : 'खोल्नुहोस्'}</span>
-              </button>
-              {showDeleteAccount && (
-                <form onSubmit={handleDeleteAccount} className="mt-3 space-y-2.5 border-t border-rose-400/20 pt-3">
-                  <p className="text-[11px] leading-relaxed text-rose-200/80">
-                    तपाईंको खाता, प्रोफाइल फोटो, च्याट विवरण र साथी सूची स्थायी रूपमा हटाइनेछ। यो प्रक्रिया फिर्ता हुँदैन।
-                  </p>
-                  <input
-                    type="password"
-                    value={deletePassword}
-                    onChange={(e) => setDeletePassword(e.target.value)}
-                    placeholder="Email Password (Google खाता भए खाली छोड्नुहोस्)"
-                    className="w-full rounded-lg border border-white/15 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={deleteConfirmText}
-                    onChange={(e) => setDeleteConfirmText(e.target.value)}
-                    placeholder="पुष्टि गर्न DELETE लेख्नुहोस्"
-                    className="w-full rounded-lg border border-rose-400/30 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full rounded-lg bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
-                  >
-                    {loading ? 'मेटाउँदैछ…' : 'खाता स्थायी रूपमा मेटाउनुहोस्'}
-                  </button>
-                </form>
-              )}
+              {/* Account Deletion */}
+              <div className="rounded-xl border border-rose-500/25 bg-rose-950/15 p-3.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteAccount((v) => !v)}
+                  className="flex w-full cursor-pointer items-center justify-between font-semibold text-rose-300"
+                >
+                  <span className="flex items-center gap-2">
+                    <Trash2 className="h-4 w-4" />
+                    <span>स्थायी रूपमा खाता मेटाउनुहोस् (Delete Account)</span>
+                  </span>
+                  <span className="text-[11px]">{showDeleteAccount ? 'रद्द' : 'खोल्नुहोस्'}</span>
+                </button>
+                {showDeleteAccount && (
+                  <form onSubmit={handleDeleteAccount} className="mt-3 space-y-2.5 border-t border-rose-400/20 pt-3">
+                    <p className="text-[11px] leading-relaxed text-rose-200/80">
+                      तपाईंको खाता, प्रोफाइल फोटो, च्याट विवरण र साथी सूची स्थायी रूपमा हटाइनेछ। यो प्रक्रिया फिर्ता हुँदैन।
+                    </p>
+                    <input
+                      type="password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      placeholder="Email Password (Google खाता भए खाली छोड्नुहोस्)"
+                      className="w-full rounded-lg border border-white/15 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={deleteConfirmText}
+                      onChange={(e) => setDeleteConfirmText(e.target.value)}
+                      placeholder="पुष्टि गर्न DELETE लेख्नुहोस्"
+                      className="w-full rounded-lg border border-rose-400/30 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full rounded-lg bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      {loading ? 'मेटाउँदैछ…' : 'खाता स्थायी रूपमा मेटाउनुहोस्'}
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center justify-end border-t border-white/10 pt-3">

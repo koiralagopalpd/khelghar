@@ -224,14 +224,16 @@ export const KaudiLudoGame: React.FC<Props> = ({
       : [currentUser?.displayName || 'तपाईं', 'AI काशी', 'AI पाटन', 'AI भक्तपुर'];
   }, [mode, room, state.playerCount, currentUser]);
 
+  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
     const found = room.players.find((p) => p.uid === currentUser.uid);
-    return found ? found.seatIndex : 0;
+    return found ? found.seatIndex : -1;
   }, [mode, room, currentUser]);
 
   // Rotate so my home castle is ALWAYS at Bottom [4, 2]
-  const mySeatMap = state.seatIndices[mySeat] ?? 0;
+  const mySeatMap = mySeat >= 0 ? (state.seatIndices[mySeat] ?? 0) : (state.seatIndices[0] ?? 0);
   const viewTurns = mySeatMap;
 
   const roomControlPhase = (
@@ -239,19 +241,19 @@ export const KaudiLudoGame: React.FC<Props> = ({
   )?._roomControl?.phase;
 
   const canActNow = useMemo(() => {
-    if (state.phase === 'finished') return false;
+    if (isSpectator || state.phase === 'finished') return false;
     if (mode === 'online') {
       if (roomControlPhase && roomControlPhase !== 'active') return false;
-      return room?.status === 'playing' && mySeat === state.turnSeat;
+      return mySeat >= 0 && room?.status === 'playing' && mySeat === state.turnSeat;
     }
     return state.turnSeat === 0;
-  }, [state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
+  }, [isSpectator, state.phase, state.turnSeat, mode, room, mySeat, roomControlPhase]);
 
   useEffect(() => {
     if (state.phase === 'finished' && state.winnerSeat !== null) {
       soundFX.playWin();
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-      if (currentUser && !scoreSaved) {
+      if (currentUser && !scoreSaved && !isSpectator) {
         setScoreSaved(true);
         const didWin = mode === 'online' ? state.winnerSeat === mySeat : state.winnerSeat === 0;
         recordMatchResult({
@@ -264,7 +266,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [state.phase, state.winnerSeat, currentUser, scoreSaved, mode, mySeat, room?.id, onScoreSaved]);
+  }, [state.phase, state.winnerSeat, currentUser, scoreSaved, isSpectator, mode, mySeat, room?.id, onScoreSaved]);
 
   const commitState = async (next: KaudiLudoState) => {
     if (mode === 'online' && room) {
