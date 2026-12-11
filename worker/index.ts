@@ -43,6 +43,14 @@ async function ensureRateLimitTable(db:D1Database){if(!rateLimitReady)rateLimitR
 async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
 async function recordRateFailure(db:D1Database,key:string,maxFailures:number,lockMs:number){await ensureRateLimitTable(db);const now=Date.now();const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();const prevFailures=Number(row?.lockedUntil||0)>now?Number(row?.failures||0):Number(row?.failures||0);const next=prevFailures+1;const lockedUntil=next>=maxFailures?now+lockMs:0;await db.prepare("INSERT INTO auth_rate_limits(rate_key,failures,locked_until,updated_at) VALUES(?,?,?,?) ON CONFLICT(rate_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at").bind(key,next>=maxFailures?0:next,lockedUntil,now).run();}
 async function clearRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key=?").bind(key).run();}
+let apiRateSchemaReady:Promise<void>|null=null;
+async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:number,windowMs:number){
+ if(!apiRateSchemaReady)apiRateSchemaReady=db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{apiRateSchemaReady=null;throw e;});
+ await apiRateSchemaReady;
+ const now=Date.now(),key=uid+":"+route;
+ const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
+ return Number(row?.requestCount||0)>limit;
+}
 function computeChildRemaining(dailyMinutes:unknown,usedMinutes:unknown,usedSeconds:unknown,extraMinutes:unknown){
  const effectiveUsedSec=Math.max(Number(usedSeconds||0),Number(usedMinutes||0)*60);
  const allowedSec=(Number(dailyMinutes||30)+Number(extraMinutes||0))*60;
@@ -778,6 +786,11 @@ export default {
       return new Response(JSON.stringify({ok:true,...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});
     }
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
+    if(!["GET","HEAD","OPTIONS"].includes(req.method)){
+      const routeClass=path.startsWith("/api/chat/media")||path.includes("/upload")?"upload":path.startsWith("/api/call-hub/")?"call":"write";
+      const limit=routeClass==="upload"?30:routeClass==="call"?180:120;
+      if(await consumeApiRateLimit(env.DB,user.uid,routeClass,limit,60000))return json({error:"धेरै अनुरोध भए। कृपया एक मिनेटपछि फेरि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
+    }
     if(user.isBanned)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।",code:"ACCOUNT_BANNED"},403);
     const appFeatures=await getAppFeatures(env.DB);
     if(appFeatures.maintenanceMode&&!isAdminUser(user)&&!path.startsWith("/api/auth/")&&path!=="/api/profile"){
