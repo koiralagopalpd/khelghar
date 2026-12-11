@@ -145,18 +145,22 @@ export async function createAccountWithEmail(
   dateOfBirth: string,
   acceptTerms: boolean,
   acceptPrivacy: boolean
-) {
+): Promise<{ verificationRequired?: boolean; message?: string }> {
   if (isNative()) {
     nativeToken = null;
     await Preferences.remove({ key: 'gchautari.native.session' });
   }
-  const res = await cloudflareRequest<{ token?: string }>('/auth/register', 'POST', {
+  return cloudflareRequest<{ verificationRequired?: boolean; message?: string }>('/auth/register', 'POST', {
     email,
     password,
     dateOfBirth,
     acceptTerms,
     acceptPrivacy,
   });
+}
+
+export async function verifyEmailRegistration(email: string, code: string): Promise<void> {
+  const res = await cloudflareRequest<{ token?: string }>('/auth/verify-email', 'POST', { email, code });
   await persistNativeAuthToken(res);
   await refresh();
 }
