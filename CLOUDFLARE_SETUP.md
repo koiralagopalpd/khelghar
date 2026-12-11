@@ -13,14 +13,16 @@ Run migrations in order (`npx wrangler d1 execute khelghar-db --remote --file=<p
 1. `migrations/0001_cloudflare_core.sql`
 2. `migrations/0002_query_indexes.sql`
 3. `migrations/0003_private_chat_objects.sql`
-4. `migrations/0004_g_chat_history.sql`
-5. `migrations/0005_g_family_profiles.sql`
-6. `migrations/0006_auth_verification_and_calls.sql`
-7. `migrations/0007_push_subscriptions.sql`
-8. `migrations/0008_g_family_child_settings.sql`
-9. `migrations/0009_group_room_chat.sql`
+4. `migrations/0004_chat_hides.sql`
+5. `migrations/0005_g_ai_profiles.sql`
+6. `migrations/0006_g_ai_child_safety.sql`
+7. `migrations/0007_family_system.sql`
+8. `migrations/0008_hardening.sql`
+9. `migrations/0009_g_memory.sql`
 10. `migrations/0010_messenger_safety_auth.sql`
 11. `migrations/0011_super_app_features.sql`
+12. `migrations/0012_social_group_rooms.sql`
+13. `migrations/0013_room_wallpapers.sql`
 
 ## Durable Objects
 Deploy `wrangler-room.jsonc` using `npx wrangler deploy --config wrangler-room.jsonc`.

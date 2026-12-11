@@ -2303,14 +2303,18 @@ export default {
         }
         const room=await env.DB.prepare("SELECT id,name,max_members AS maxMembers FROM group_rooms WHERE id=?").bind(groupId).first<any>();
         if(!room)return json({error:"Group Room अब उपलब्ध छैन।"},404);
-        const curMembers=await env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_members WHERE group_id=?").bind(groupId).first<any>();
         const already=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
-        if(!already&&Number(curMembers?.c||0)>=Number(room.maxMembers||4)){
-          return json({error:"यो Group Room पहिले नै ४ सदस्यले भरिइसकेको छ।"},409);
+        if(!already){
+          // Capacity is checked inside the INSERT statement so concurrent accepts
+          // cannot both claim the final seat based on an earlier COUNT query.
+          const joined:any=await env.DB.prepare("INSERT OR IGNORE INTO group_room_members(group_id,uid,role,mic_on,joined_at) SELECT ?,?,'member',0,? WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)<gr.max_members)").bind(groupId,user.uid,now,groupId).run();
+          if(Number(joined.meta?.changes||0)===0){
+            const racedMember=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
+            if(!racedMember)return json({error:"यो Group Room पहिले नै भरिइसकेको छ।"},409);
+          }
         }
         await env.DB.batch([
-          env.DB.prepare("INSERT OR IGNORE INTO group_room_members(group_id,uid,role,mic_on,joined_at) VALUES(?,?,'member',0,?)").bind(groupId,user.uid,now),
-          env.DB.prepare("UPDATE group_room_invites SET status='accepted',responded_at=? WHERE id=?").bind(now,inviteId),
+          env.DB.prepare("UPDATE group_room_invites SET status='accepted',responded_at=? WHERE id=? AND group_id=? AND to_uid=? AND status='pending'").bind(now,inviteId,groupId,user.uid),
           env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId)
         ]);
         const snap=await loadGroupSnapshot(groupId);
@@ -2348,18 +2352,16 @@ export default {
         if(alreadyMember)return json({error:"उहाँ पहिले नै यो Group को सदस्य हुनुहुन्छ।"},409);
         const alreadyPending=await env.DB.prepare("SELECT id FROM group_room_invites WHERE group_id=? AND to_uid=? AND status='pending' AND expires_at>?").bind(groupId,targetUid,now).first<any>();
         if(alreadyPending)return json({error:"उहाँलाई पठाइएको निमन्त्रणा अझै १ मिनेटको प्रतीक्षामा छ।"},409);
-        const [roomInfo,memCnt,invCnt]=await Promise.all([
-          env.DB.prepare("SELECT name,max_members AS maxMembers FROM group_rooms WHERE id=?").bind(groupId).first<any>(),
-          env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_members WHERE group_id=?").bind(groupId).first<any>(),
-          env.DB.prepare("SELECT COUNT(*) AS c FROM group_room_invites WHERE group_id=? AND status='pending' AND expires_at>?").bind(groupId,now).first<any>()
-        ]);
-        const maxM=Number(roomInfo?.maxMembers||4);
-        if(Number(memCnt?.c||0)+Number(invCnt?.c||0)>=maxM){
-          return json({error:`यो Group मा सिट खाली छैन (${maxM}/${maxM} सिट भरिएको वा होल्डमा छ)। १ मिनेटपछि वा सदस्य बाहिरिएपछि फेरि प्रयास गर्नुहोस्।`},409);
-        }
+        const roomInfo=await env.DB.prepare("SELECT name,max_members AS maxMembers FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+        if(!roomInfo)return json({error:"Group Room भेटिएन।"},404);
         const inviteId="ginv_"+crypto.randomUUID().replace(/-/g,"").slice(0,12);
         const expiresAt=now+60_000;
-        await env.DB.prepare("INSERT INTO group_room_invites(id,group_id,from_uid,to_uid,status,expires_at,created_at,responded_at) VALUES(?,?,?,?,'pending',?,?,NULL)").bind(inviteId,groupId,user.uid,targetUid,expiresAt,now).run();
+        // Reserve a seat atomically with the invite; concurrent invite requests
+        // cannot overbook the same remaining capacity.
+        const reserved:any=await env.DB.prepare("INSERT INTO group_room_invites(id,group_id,from_uid,to_uid,status,expires_at,created_at,responded_at) SELECT ?,?,?,?,'pending',?,?,NULL WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)+(SELECT COUNT(*) FROM group_room_invites i WHERE i.group_id=gr.id AND i.status='pending' AND i.expires_at>?)<gr.max_members)").bind(inviteId,groupId,user.uid,targetUid,expiresAt,now,groupId,now).run();
+        if(Number(reserved.meta?.changes||0)===0){
+          return json({error:`यो Group मा सिट खाली छैन (${Number(roomInfo.maxMembers||4)}/${Number(roomInfo.maxMembers||4)} सिट भरिएको वा होल्डमा छ)। सदस्य बाहिरिएपछि फेरि प्रयास गर्नुहोस्।`},409);
+        }
         const hostName=String(user.displayName||user.username||"साथी");
         const grpName=String(roomInfo?.name||"Group Room");
         const added=await addNotification(env.DB,{uid:targetUid,type:"group_invite",title:"Group Room निमन्त्रणा",body:`${hostName} ले तपाईंलाई "${grpName}" मा बोलाउनुभयो (१ मिनेट भित्र स्वीकार गर्नुहोस्)।`,actorUid:user.uid,actorName:hostName,targetId:groupId,actionData:{groupId,inviteId,expiresAt},dedupeKey:"ginv:"+inviteId},env);
