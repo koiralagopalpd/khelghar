@@ -222,14 +222,12 @@ async function notifyCollapsedChatPush(env:Env,input:{recipientUid:string;chatId
  await pushPresenceEvent(env,input.recipientUid,{type:"chat:unread-bump",chatId:input.chatId,senderUid:input.senderUid,at:Date.now()}).catch(()=>{});
  if(pres.visible&&pres.visibleChats.includes(input.chatId))return;
  const unread=Math.max(1,await getUnreadChatCount(env.DB,input.chatId,input.recipientUid));
- const fallbackPreview=input.kind==="voice"?"आवाज सन्देश पठाउनुभयो":input.kind==="file"?"फाइल पठाउनुभयो":input.kind==="location"?"लोकेसन पठाउनुभयो":"नयाँ सन्देश पठाउनुभयो";
- const previewText=String(input.preview||"").trim()||fallbackPreview;
- const senderName=String(input.senderName||"साथी").slice(0,40);
- const body=unread>1?`(${unread} नयाँ सन्देश) · ${previewText}`:previewText;
  const tag="chat-"+input.chatId;
  const url="/?openChat="+encodeURIComponent(input.chatId);
- const data={type:"chat_message",chatId:input.chatId,actorUid:input.senderUid,senderName,preview:previewText.slice(0,180),unreadCount:String(unread)};
- const payload={title:senderName,body:body.slice(0,240),tag,url,data};
+ // Never expose private message text, attachment names, or sender identity on a locked screen.
+ const data={type:"chat_message",chatId:input.chatId,actorUid:input.senderUid,unreadCount:String(unread)};
+ const body=unread>1?`तपाईंलाई ${unread} नयाँ सन्देश आएका छन्।`:"तपाईंलाई नयाँ सन्देश आएको छ।";
+ const payload={title:"G CHAUTARI",body,tag,url,data};
  if(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
   await ensurePushTable(env.DB);
   const rows=await env.DB.prepare("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE uid=?").bind(input.recipientUid).all<any>();
