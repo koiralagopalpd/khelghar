@@ -32,6 +32,8 @@ import {
   SkipForward,
   Gamepad2,
   X,
+  Bluetooth,
+  Headphones,
 } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
@@ -45,6 +47,11 @@ declare global {
   interface Window {
     GChautariAndroid?: {
       setCallAudioMode?: (active: boolean, speakerOn: boolean) => void;
+      setCallAudioState?: (active: boolean, isVideo: boolean, preferredRoute: string) => void;
+      setAudioRoute?: (route: string) => void;
+      getAudioRouteState?: () => string;
+      hasBluetoothPermission?: () => boolean;
+      requestBluetoothPermission?: () => void;
       keepScreenOn?: (keepOn: boolean) => void;
       showIncomingCall?: (callId: string, callerName: string, mode: string) => void;
       showIncomingCallWithContext?: (
@@ -394,6 +401,22 @@ export const PrivateCall: React.FC<{
   const [notice, setNotice] = useState("");
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
+  const [preferredRoute, setPreferredRoute] = useState<"auto" | "earpiece" | "speaker" | "bluetooth" | "wired">("auto");
+  const [audioRouteState, setAudioRouteState] = useState<{
+    activeRoute: "earpiece" | "speaker" | "bluetooth" | "wired";
+    bluetoothAvailable: boolean;
+    wiredAvailable: boolean;
+    bluetoothName: string;
+    interrupted: boolean;
+  }>({
+    activeRoute: "earpiece",
+    bluetoothAvailable: false,
+    wiredAvailable: false,
+    bluetoothName: "",
+    interrupted: false,
+  });
+  const [showAudioPicker, setShowAudioPicker] = useState(false);
+  const [audioInterrupted, setAudioInterrupted] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [inPiP, setInPiP] = useState(false);
@@ -436,6 +459,9 @@ export const PrivateCall: React.FC<{
   const callCancelledRef = useRef(false);
   const wasActiveAndroidRef = useRef(false);
   const acceptCallRef = useRef<(() => Promise<void>) | null>(null);
+  const mutedRef = useRef(false);
+  mutedRef.current = muted;
+  const wasMutedBeforeInterruptRef = useRef(false);
   const remoteRoleRef = useRef<RemoteRole>("none");
   remoteRoleRef.current = remoteRole;
   const pointerDownRef = useRef<{ x: number; y: number; ts: number } | null>(null);
@@ -531,21 +557,101 @@ export const PrivateCall: React.FC<{
   };
 
   useEffect(() => {
+    const parseNativeDetail = <T,>(raw: unknown): T | null => {
+      try {
+        if (!raw) return null;
+        if (typeof raw === "string") return JSON.parse(raw) as T;
+        if (typeof raw === "object") return raw as T;
+      } catch {}
+      return null;
+    };
+
+    const onAudioRouteChanged = (evt: Event) => {
+      const data = parseNativeDetail<{
+        activeRoute?: string;
+        bluetoothAvailable?: boolean;
+        wiredAvailable?: boolean;
+        bluetoothName?: string;
+        interrupted?: boolean;
+        speakerOn?: boolean;
+      }>((evt as CustomEvent).detail);
+      if (!data) return;
+      const route =
+        data.activeRoute === "bluetooth" ||
+        data.activeRoute === "wired" ||
+        data.activeRoute === "speaker" ||
+        data.activeRoute === "earpiece"
+          ? data.activeRoute
+          : "earpiece";
+      setAudioRouteState({
+        activeRoute: route,
+        bluetoothAvailable: Boolean(data.bluetoothAvailable),
+        wiredAvailable: Boolean(data.wiredAvailable),
+        bluetoothName: String(data.bluetoothName || ""),
+        interrupted: Boolean(data.interrupted),
+      });
+      setSpeakerOn(route === "speaker");
+    };
+
+    const onAudioInterruption = (evt: Event) => {
+      const data = parseNativeDetail<{ interrupted?: boolean; reason?: string }>((evt as CustomEvent).detail);
+      if (!data || typeof data.interrupted !== "boolean") return;
+      if (data.interrupted) {
+        wasMutedBeforeInterruptRef.current = mutedRef.current;
+        localRef.current?.getAudioTracks().forEach((track) => {
+          track.enabled = false;
+        });
+        if (remoteAudioRef.current) remoteAudioRef.current.muted = true;
+        if (remoteVideoRef.current) remoteVideoRef.current.muted = true;
+        setAudioInterrupted(true);
+        if (callRef.current) {
+          setNotice("अर्को फोन कल वा अडियोका कारण आवाज अस्थायी रूपमा रोकिएको छ।");
+        }
+      } else {
+        const shouldMute = wasMutedBeforeInterruptRef.current;
+        localRef.current?.getAudioTracks().forEach((track) => {
+          track.enabled = !shouldMute;
+        });
+        if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
+        if (remoteVideoRef.current) remoteVideoRef.current.muted = false;
+        setAudioInterrupted(false);
+        if (callRef.current) {
+          setNotice("कलको आवाज पुनः सुचारु भयो।");
+        }
+      }
+    };
+
+    window.addEventListener("khelghar:audio-route-changed", onAudioRouteChanged);
+    window.addEventListener("khelghar:audio-interruption", onAudioInterruption);
+    return () => {
+      window.removeEventListener("khelghar:audio-route-changed", onAudioRouteChanged);
+      window.removeEventListener("khelghar:audio-interruption", onAudioInterruption);
+    };
+  }, []);
+
+  useEffect(() => {
     const active = phase !== "idle";
     try {
       if (active) {
         wasActiveAndroidRef.current = true;
         const activeMode = callRef.current?.mode ?? mode;
         const peerName = callerName || friend.displayName;
-        if (phase === "outgoing" || phase === "connecting" || phase === "connected") {
-          window.GChautariAndroid?.setCallAudioMode?.(true, speakerOn);
-        } else {
-          window.GChautariAndroid?.setCallAudioMode?.(false, false);
-        }
-        window.GChautariAndroid?.keepScreenOn?.(true);
         window.GChautariAndroid?.setActiveVideoCall?.(
           activeMode === "video" && (phase === "connecting" || phase === "connected")
         );
+        if (phase === "outgoing" || phase === "connecting" || phase === "connected") {
+          if (window.GChautariAndroid?.setCallAudioState) {
+            window.GChautariAndroid.setCallAudioState(true, activeMode === "video", preferredRoute);
+          } else {
+            window.GChautariAndroid?.setCallAudioMode?.(true, speakerOn);
+          }
+        } else {
+          if (window.GChautariAndroid?.setCallAudioState) {
+            window.GChautariAndroid.setCallAudioState(false, false, "auto");
+          } else {
+            window.GChautariAndroid?.setCallAudioMode?.(false, false);
+          }
+        }
         if (phase === "incoming" && callRef.current?.id) {
           const pending = window.__gchautariPendingCallAction;
           const autoAccepting =
@@ -575,14 +681,31 @@ export const PrivateCall: React.FC<{
         }
       } else if (wasActiveAndroidRef.current) {
         wasActiveAndroidRef.current = false;
-        window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        if (window.GChautariAndroid?.setCallAudioState) {
+          window.GChautariAndroid.setCallAudioState(false, false, "auto");
+        } else {
+          window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        }
         window.GChautariAndroid?.keepScreenOn?.(false);
         window.GChautariAndroid?.setActiveVideoCall?.(false);
         window.GChautariAndroid?.setImmersiveMode?.(false);
         window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
-  }, [phase, speakerOn, callerName, friend.displayName, friend.uid, chatId, mode]);
+  }, [phase, preferredRoute, callerName, friend.displayName, friend.uid, chatId, mode]);
+
+  useEffect(() => {
+    try {
+      if (phase === "idle") {
+        window.GChautariAndroid?.keepScreenOn?.(false);
+        return;
+      }
+      const activeMode = callRef.current?.mode ?? mode;
+      const shouldKeepScreenOn =
+        activeMode === "video" || phase === "incoming" || audioRouteState.activeRoute !== "earpiece";
+      window.GChautariAndroid?.keepScreenOn?.(shouldKeepScreenOn);
+    } catch {}
+  }, [phase, mode, audioRouteState.activeRoute]);
 
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
@@ -755,6 +878,19 @@ export const PrivateCall: React.FC<{
     setMuted(false);
     setCameraOff(false);
     setSpeakerOn(false);
+    setPreferredRoute("auto");
+    setAudioRouteState({
+      activeRoute: "earpiece",
+      bluetoothAvailable: false,
+      wiredAvailable: false,
+      bluetoothName: "",
+      interrupted: false,
+    });
+    setShowAudioPicker(false);
+    setAudioInterrupted(false);
+    wasMutedBeforeInterruptRef.current = false;
+    if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
+    if (remoteVideoRef.current) remoteVideoRef.current.muted = false;
     setIsFrontCamera(true);
     setElapsed(0);
     setAudioNeedsTap(false);
@@ -763,7 +899,11 @@ export const PrivateCall: React.FC<{
     try {
       if (endingCallId || wasActiveAndroidRef.current) {
         wasActiveAndroidRef.current = false;
-        window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        if (window.GChautariAndroid?.setCallAudioState) {
+          window.GChautariAndroid.setCallAudioState(false, false, "auto");
+        } else {
+          window.GChautariAndroid?.setCallAudioMode?.(false, false);
+        }
         window.GChautariAndroid?.keepScreenOn?.(false);
         window.GChautariAndroid?.setActiveVideoCall?.(false);
         window.GChautariAndroid?.stopCallService?.();
@@ -1195,6 +1335,9 @@ export const PrivateCall: React.FC<{
 
   useEffect(() => {
     if (phase === "idle") return;
+    if (mode === "audio" && phase !== "incoming" && audioRouteState.activeRoute === "earpiece") {
+      return;
+    }
     const wakeLockApi = (
       navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }
     ).wakeLock;
@@ -1226,7 +1369,7 @@ export const PrivateCall: React.FC<{
         void current.release().catch(() => {});
       }
     };
-  }, [phase]);
+  }, [phase, mode, audioRouteState.activeRoute]);
 
   useEffect(() => {
     if (!notice) return;
@@ -1609,12 +1752,28 @@ export const PrivateCall: React.FC<{
     return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
   };
 
+  const selectAudioRoute = (nextRoute: "earpiece" | "speaker" | "bluetooth" | "wired") => {
+    triggerHaptic("light");
+    setShowAudioPicker(false);
+    setPreferredRoute(nextRoute);
+    setSpeakerOn(nextRoute === "speaker");
+    setAudioRouteState((prev) => ({ ...prev, activeRoute: nextRoute }));
+    if (window.GChautariAndroid?.setAudioRoute) {
+      window.GChautariAndroid.setAudioRoute(nextRoute);
+    } else if (window.GChautariAndroid?.setCallAudioMode) {
+      window.GChautariAndroid.setCallAudioMode(true, nextRoute === "speaker");
+    }
+  };
+
   const toggleSpeaker = async () => {
     triggerHaptic("light");
-    if (window.GChautariAndroid?.setCallAudioMode) {
-      const next = !speakerOn;
-      setSpeakerOn(next);
-      window.GChautariAndroid.setCallAudioMode(true, next);
+    if (window.GChautariAndroid?.setAudioRoute || window.GChautariAndroid?.setCallAudioMode) {
+      if (audioRouteState.bluetoothAvailable || audioRouteState.wiredAvailable) {
+        setShowAudioPicker((prev) => !prev);
+        return;
+      }
+      const nextRoute = audioRouteState.activeRoute === "speaker" || speakerOn ? "earpiece" : "speaker";
+      selectAudioRoute(nextRoute);
       return;
     }
     const element = mode === "video" ? remoteVideoRef.current : remoteAudioRef.current;
@@ -1646,6 +1805,13 @@ export const PrivateCall: React.FC<{
 
   const toggleMute = () => {
     triggerHaptic("light");
+    if (audioInterrupted) {
+      const next = !wasMutedBeforeInterruptRef.current;
+      wasMutedBeforeInterruptRef.current = next;
+      setMuted(next);
+      setNotice("बाहिरी कल चलिरहेकाले आवाज अहिले रोकिएको छ; सकिएपछि लागू हुनेछ।");
+      return;
+    }
     const next = !muted;
     localRef.current?.getAudioTracks().forEach((track) => {
       track.enabled = !next;
@@ -2211,20 +2377,112 @@ export const PrivateCall: React.FC<{
                           </div>
                         )}
 
+                        {audioInterrupted && (
+                          <div className="flex items-center justify-center gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] font-semibold text-amber-200">
+                            <Phone className="h-3.5 w-3.5 shrink-0" />
+                            <span>मोबाइल कल/अडियोका कारण आवाज अस्थायी रूपमा म्युट गरिएको छ</span>
+                          </div>
+                        )}
+
+                        {showAudioPicker && (audioRouteState.bluetoothAvailable || audioRouteState.wiredAvailable) && (
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] p-2">
+                            {audioRouteState.bluetoothAvailable && (
+                              <button
+                                type="button"
+                                onClick={() => selectAudioRoute("bluetooth")}
+                                className={
+                                  "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition " +
+                                  (audioRouteState.activeRoute === "bluetooth"
+                                    ? "bg-emerald-500 text-slate-950"
+                                    : "bg-white/10 text-white hover:bg-white/20")
+                                }
+                              >
+                                <Bluetooth className="h-3.5 w-3.5" />
+                                <span className="max-w-[110px] truncate">{audioRouteState.bluetoothName || "Bluetooth"}</span>
+                              </button>
+                            )}
+                            {audioRouteState.wiredAvailable && (
+                              <button
+                                type="button"
+                                onClick={() => selectAudioRoute("wired")}
+                                className={
+                                  "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition " +
+                                  (audioRouteState.activeRoute === "wired"
+                                    ? "bg-emerald-500 text-slate-950"
+                                    : "bg-white/10 text-white hover:bg-white/20")
+                                }
+                              >
+                                <Headphones className="h-3.5 w-3.5" />
+                                <span>Headset</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => selectAudioRoute("earpiece")}
+                              className={
+                                "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition " +
+                                (audioRouteState.activeRoute === "earpiece"
+                                  ? "bg-emerald-500 text-slate-950"
+                                  : "bg-white/10 text-white hover:bg-white/20")
+                              }
+                            >
+                              <Phone className="h-3.5 w-3.5" />
+                              <span>Phone</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => selectAudioRoute("speaker")}
+                              className={
+                                "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition " +
+                                (audioRouteState.activeRoute === "speaker"
+                                  ? "bg-emerald-500 text-slate-950"
+                                  : "bg-white/10 text-white hover:bg-white/20")
+                              }
+                            >
+                              <Volume2 className="h-3.5 w-3.5" />
+                              <span>Speaker</span>
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex items-center justify-evenly gap-1.5">
                           <div className="flex flex-col items-center gap-1">
                             <button
                               type="button"
                               onClick={() => void toggleSpeaker()}
                               className={
-                                "flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-95 " +
-                                (speakerOn ? "bg-white text-[#0E1621]" : "bg-white/10")
+                                "flex h-11 w-11 items-center justify-center rounded-full transition active:scale-95 " +
+                                (audioRouteState.activeRoute === "bluetooth"
+                                  ? "bg-sky-400 text-slate-950"
+                                  : audioRouteState.activeRoute === "wired"
+                                    ? "bg-emerald-400 text-slate-950"
+                                    : speakerOn
+                                      ? "bg-white text-[#0E1621]"
+                                      : "bg-white/10 text-white")
                               }
-                              aria-label="Speaker"
+                              aria-label="Audio Output"
                             >
-                              {speakerOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                              {audioRouteState.activeRoute === "bluetooth" ? (
+                                <Bluetooth className="h-4 w-4" />
+                              ) : audioRouteState.activeRoute === "wired" ? (
+                                <Headphones className="h-4 w-4" />
+                              ) : speakerOn ? (
+                                <Volume2 className="h-4 w-4" />
+                              ) : (
+                                <VolumeX className="h-4 w-4" />
+                              )}
                             </button>
-                            <span className="text-[10px] text-white/70">Speaker</span>
+                            <span className="max-w-[60px] truncate text-[10px] text-white/70">
+                              {audioRouteState.activeRoute === "bluetooth"
+                                ? audioRouteState.bluetoothName || "Bluetooth"
+                                : audioRouteState.activeRoute === "wired"
+                                  ? "Headset"
+                                  : speakerOn
+                                    ? "Speaker"
+                                    : audioRouteState.bluetoothAvailable || audioRouteState.wiredAvailable
+                                      ? "Audio"
+                                      : "Speaker"}
+                            </span>
                           </div>
 
                           <div className="flex flex-col items-center gap-1">
