@@ -619,8 +619,10 @@ export default {
   }
   if(path==="/api/app/latest"&&req.method==="GET"){
     try{
-      const manifestUrl="https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/update-manifest.json";
-      const res=await fetch(manifestUrl,{headers:{"accept":"application/json","user-agent":"GChautari-Worker"},cf:{cacheTtl:120,cacheEverything:true}} as RequestInit);
+      // Always read the current release manifest. A cached old manifest can hide a newly
+      // published APK from the in-app updater, even when the GitHub Actions build succeeded.
+      const manifestUrl="https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/update-manifest.json?ts="+Date.now();
+      const res=await fetch(manifestUrl,{method:"GET",cache:"no-store",headers:{"accept":"application/json","user-agent":"GChautari-Worker","cache-control":"no-cache"}});
       if(!res.ok)return json({available:false});
       const raw=await res.json().catch(()=>null) as any;
       const versionCode=Number(raw?.versionCode||0);
