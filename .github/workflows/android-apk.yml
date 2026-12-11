@@ -127,8 +127,8 @@ jobs:
 
       - name: Configure Android manifest, bridge, channels, and Gradle
         env:
-          ANDROID_VERSION_CODE: ${{ github.run_number * 100 + github.run_attempt }}
-          ANDROID_VERSION_NAME: 1.0.${{ github.run_number * 100 + github.run_attempt }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}${{ github.run_attempt }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}${{ github.run_attempt }}
         run: node scripts/configure-android.mjs
 
       - name: Build debug APK
@@ -198,8 +198,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-          ANDROID_VERSION_CODE: ${{ github.run_number * 100 + github.run_attempt }}
-          ANDROID_VERSION_NAME: 1.0.${{ github.run_number * 100 + github.run_attempt }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}${{ github.run_attempt }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}${{ github.run_attempt }}
         run: |
           set -euo pipefail
           cp android/gradlew helper-android/gradlew
@@ -242,8 +242,8 @@ jobs:
         shell: bash
         env:
           RELEASE_READY: ${{ steps.signing.outputs.enabled }}
-          VERSION_CODE: ${{ github.run_number * 100 + github.run_attempt }}
-          VERSION_NAME: 1.0.${{ github.run_number * 100 + github.run_attempt }}
+          VERSION_CODE: ${{ github.run_number }}${{ github.run_attempt }}
+          VERSION_NAME: 1.0.${{ github.run_number }}${{ github.run_attempt }}
         run: |
           set -euo pipefail
           mkdir -p dist-apk
@@ -280,7 +280,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: 1.0.${{ github.run_number * 100 + github.run_attempt }}
+          VERSION_NAME: 1.0.${{ github.run_number }}${{ github.run_attempt }}
         run: |
           set -euo pipefail
           if gh release view android-latest >/dev/null 2>&1; then
