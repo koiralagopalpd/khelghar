@@ -51,6 +51,27 @@ async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:n
  const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
  return Number(row?.requestCount||0)>limit;
 }
+let lastRateLimitCleanupAt=0;
+let rateLimitCleanupPromise:Promise<void>|null=null;
+async function cleanupRateLimitRows(db:D1Database){
+ const now=Date.now();
+ if(now-lastRateLimitCleanupAt<6*60*60*1000)return;
+ if(rateLimitCleanupPromise){await rateLimitCleanupPromise;return;}
+ lastRateLimitCleanupAt=now;
+ rateLimitCleanupPromise=(async()=>{
+  try{
+   await ensureRateLimitTable(db);
+   await db.batch([
+    db.prepare("DELETE FROM api_rate_limits WHERE updated_at<?").bind(now-48*60*60*1000),
+    db.prepare("DELETE FROM auth_rate_limits WHERE updated_at<? AND locked_until<?").bind(now-7*24*60*60*1000,now)
+   ]);
+  }catch{
+   // Cleanup is best-effort; a retention cleanup failure must not block chat or calls.
+   lastRateLimitCleanupAt=0;
+  }finally{rateLimitCleanupPromise=null;}
+ })();
+ await rateLimitCleanupPromise;
+}
 function computeChildRemaining(dailyMinutes:unknown,usedMinutes:unknown,usedSeconds:unknown,extraMinutes:unknown){
  const effectiveUsedSec=Math.max(Number(usedSeconds||0),Number(usedMinutes||0)*60);
  const allowedSec=(Number(dailyMinutes||30)+Number(extraMinutes||0))*60;
@@ -787,9 +808,12 @@ export default {
     }
     const user=await currentUser(req,env);if(!user)return json({error:"लगइन आवश्यक छ।"},401);
     if(!["GET","HEAD","OPTIONS"].includes(req.method)){
-      const routeClass=path.startsWith("/api/chat/media")||path.includes("/upload")?"upload":path.startsWith("/api/call-hub/")?"call":"write";
+      // Private chat uploads are streamed to R2 at /api/private-chat; classify them
+      // as uploads rather than allowing the more generous generic-write budget.
+      const routeClass=(path.startsWith("/api/private-chat")||path.startsWith("/api/chat/media")||path.includes("/upload")||path==="/api/admin/wallpapers/image")?"upload":path.startsWith("/api/call-hub/")?"call":"write";
       const limit=routeClass==="upload"?30:routeClass==="call"?180:120;
       if(await consumeApiRateLimit(env.DB,user.uid,routeClass,limit,60000))return json({error:"धेरै अनुरोध भए। कृपया एक मिनेटपछि फेरि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
+      await cleanupRateLimitRows(env.DB);
     }
     if(user.isBanned)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।",code:"ACCOUNT_BANNED"},403);
     const appFeatures=await getAppFeatures(env.DB);
