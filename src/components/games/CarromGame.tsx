@@ -231,13 +231,26 @@ function stepCarromPhysics(
   }
 }
 
+function nextActiveCarromSeat(
+  currentSeat: number,
+  playerCount: number,
+  forfeitedSeats: number[]
+): number {
+  for (let offset = 1; offset <= playerCount; offset++) {
+    const candidate = (currentSeat + offset) % playerCount;
+    if (!forfeitedSeats.includes(candidate)) return candidate;
+  }
+  return (currentSeat + 1) % playerCount;
+}
+
 function resolveShotOutcome(
   prevState: CarromState,
   settledCoins: CarromCoin[],
   pocketedThisShot: ('W' | 'B' | 'Q' | 'S')[],
   seat: number,
   shot: CarromShot,
-  playerNames: string[]
+  playerNames: string[],
+  forfeitedSeats: number[] = []
 ): CarromState {
   const playerCount = prevState.playerCount ?? 2;
   const coins = settledCoins.map((c) => ({ ...c, vx: 0, vy: 0 }));
@@ -302,7 +315,8 @@ function resolveShotOutcome(
       msg = `${playerNames[seat]}: +${myPocketedCount} गोटी`;
     } else {
       keepTurn = false;
-      msg = `${playerNames[(seat + 1) % playerCount]} को पालो`;
+      const upcoming = nextActiveCarromSeat(seat, playerCount, forfeitedSeats);
+      msg = `${playerNames[upcoming]} को पालो`;
     }
   }
 
@@ -321,7 +335,7 @@ function resolveShotOutcome(
     winnerSeat = myTeam === 1 ? seat : 1;
   }
 
-  const nextSeat = winnerSeat !== null ? seat : keepTurn ? seat : (seat + 1) % playerCount;
+  const nextSeat = winnerSeat !== null ? seat : keepTurn ? seat : nextActiveCarromSeat(seat, playerCount, forfeitedSeats);
 
   return {
     playerCount,
@@ -370,7 +384,9 @@ export const CarromGame: React.FC<Props> = ({
   const [strikerOffset, setStrikerOffset] = useState(0);
   const [isSimulating, setIsSimulating] = useState(false);
   const [dragAim, setDragAim] = useState<{ x: number; y: number } | null>(null);
-  const [scoreSaved, setScoreSaved] = useState(false);
+  const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winnerSeat !== null);
+  const localStateRef = useRef(localState);
+  localStateRef.current = localState;
   const lastPlayedMoveIdRef = useRef<number>(
     (room?.gameState as unknown as CarromState | undefined)?.lastShot?.moveId ?? 0
   );
@@ -383,7 +399,7 @@ export const CarromGame: React.FC<Props> = ({
 
   useEffect(() => {
     const persist = () => {
-      if (mode === 'ai') saveAiGameState('carrom', localState);
+      if (mode === 'ai') saveAiGameState('carrom', localStateRef.current);
     };
     window.addEventListener('pagehide', persist);
     document.addEventListener('visibilitychange', persist);
@@ -391,7 +407,7 @@ export const CarromGame: React.FC<Props> = ({
       window.removeEventListener('pagehide', persist);
       document.removeEventListener('visibilitychange', persist);
     };
-  }, [mode, localState]);
+  }, [mode]);
 
   const state: CarromState = useMemo(() => {
     if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as unknown as CarromState).coins)) {
@@ -420,6 +436,13 @@ export const CarromGame: React.FC<Props> = ({
   )
     ? ((room?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
     : [];
+  const forfeitedSeats = Array.isArray(
+    (room?.gameState as { _forfeitedSeats?: number[] } | undefined)?._forfeitedSeats
+  )
+    ? ((room?.gameState as { _forfeitedSeats?: number[] })._forfeitedSeats as number[])
+    : [];
+  const forfeitedSeatsRef = useRef(forfeitedSeats);
+  forfeitedSeatsRef.current = forfeitedSeats;
   const isSpectator = Boolean(
     mode === 'online' &&
       room &&
@@ -634,7 +657,8 @@ export const CarromGame: React.FC<Props> = ({
               pocketedList,
               shot.seat,
               { ...shot, preShotCoins: compactPreCoins },
-              playerNamesRef.current
+              playerNamesRef.current,
+              forfeitedSeatsRef.current
             );
             lastPlayedMoveIdRef.current = shot.moveId;
             commitStateRef.current(next);

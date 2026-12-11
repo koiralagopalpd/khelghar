@@ -30,11 +30,16 @@ import {
   Pause,
   SkipBack,
   SkipForward,
+  Gamepad2,
+  X,
 } from "lucide-react";
-import type { AppFeatures, UserProfile } from "../types/game";
-import { sendChatMessage } from "../lib/cloudflareService";
+import { Capacitor } from "@capacitor/core";
+import { Browser } from "@capacitor/browser";
+import { GAMES_CATALOG, type AppFeatures, type GameType, type UserProfile } from "../types/game";
+import { sendChatMessage, sendLiveGameChallenge } from "../lib/cloudflareService";
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
 import { triggerHaptic } from "../lib/haptics";
+import { buildRoomInitialState } from "./GameLobbyModal";
 
 declare global {
   interface Window {
@@ -405,6 +410,8 @@ export const PrivateCall: React.FC<{
   const [overlayOk, setOverlayOk] = useState(false);
   const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   const [musicState, setMusicState] = useState<{ ready: boolean; playing: boolean }>({ ready: false, playing: false });
+  const [showGamePicker, setShowGamePicker] = useState(false);
+  const [startingGame, setStartingGame] = useState(false);
 
   const callContainerRef = useRef<HTMLDivElement | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
@@ -476,6 +483,16 @@ export const PrivateCall: React.FC<{
       window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: true, peerUid: friend.uid } }));
     }
   }, [phase, friend.uid]);
+
+  useEffect(() => {
+    if (phase === "idle") return;
+    const onMinimizeCall = () => {
+      setShowGamePicker(false);
+      setIsMinimized(true);
+    };
+    window.addEventListener("khelghar:minimize-call", onMinimizeCall);
+    return () => window.removeEventListener("khelghar:minimize-call", onMinimizeCall);
+  }, [phase]);
 
   useEffect(() => {
     if (!pendingRemoteReq && remoteRole === "none") return;
@@ -741,6 +758,8 @@ export const PrivateCall: React.FC<{
     setIsFrontCamera(true);
     setElapsed(0);
     setAudioNeedsTap(false);
+    setShowGamePicker(false);
+    setStartingGame(false);
     try {
       if (endingCallId || wasActiveAndroidRef.current) {
         wasActiveAndroidRef.current = false;
@@ -1670,6 +1689,33 @@ export const PrivateCall: React.FC<{
     }
   };
 
+  const twoPlayerGames = GAMES_CATALOG.filter((g) => g.playerCounts.includes(2));
+
+  const handleInviteGameInCall = async (gameType: GameType) => {
+    if (startingGame || phase !== "connected") return;
+    triggerHaptic("medium");
+    setStartingGame(true);
+    try {
+      const res = await sendLiveGameChallenge({
+        targetUid: friend.uid,
+        gameType,
+        gameState: buildRoomInitialState(gameType, 2),
+        requireInChat: false,
+      });
+      setShowGamePicker(false);
+      setIsMinimized(true);
+      window.dispatchEvent(
+        new CustomEvent("khelghar:outgoing-challenge", {
+          detail: { room: res.room, targetUser: friend },
+        })
+      );
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "खेल अनुरोध पठाउन सकिएन।");
+    } finally {
+      setStartingGame(false);
+    }
+  };
+
   const formatTime = (seconds: number) =>
     String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   const displayMode: Mode = callRef.current?.mode ?? mode;
@@ -1719,7 +1765,7 @@ export const PrivateCall: React.FC<{
           </span>
           <div
             role="alert"
-            className="fixed bottom-20 left-1/2 z-[15100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 px-4 py-3 text-center text-sm text-emerald-100 shadow-2xl backdrop-blur-md"
+            className="fixed bottom-20 left-1/2 z-[14100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 px-4 py-3 text-center text-sm text-emerald-100 shadow-2xl backdrop-blur-md"
           >
             {notice}
           </div>
@@ -1732,10 +1778,10 @@ export const PrivateCall: React.FC<{
             ref={callContainerRef}
             className={
               inPiP
-                ? "fixed inset-0 z-[15000] bg-black"
+                ? "fixed inset-0 z-[14000] bg-black"
                 : isMinimized
-                  ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[15000] flex justify-center"
-                  : "fixed inset-0 z-[15000] flex items-center justify-center bg-[#090E16]/95 " + (isImmersive ? "p-0" : "sm:p-4")
+                  ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[14000] flex justify-center"
+                  : "fixed inset-0 z-[14000] flex items-center justify-center bg-[#090E16]/95 " + (isImmersive ? "p-0" : "sm:p-4")
             }
           >
             <div
@@ -2105,9 +2151,22 @@ export const PrivateCall: React.FC<{
                             </div>
                           </div>
                         )}
-                        {phase === "connected" && mode === "video" && (screenShareEnabledByAdmin || remoteHelpEnabledByAdmin) && (
-                          <div className="flex items-center justify-center gap-2">
-                            {screenShareEnabledByAdmin && (
+                        {phase === "connected" && (appFeatures?.gamesEnabled !== false || (mode === "video" && (screenShareEnabledByAdmin || remoteHelpEnabledByAdmin))) && (
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            {appFeatures?.gamesEnabled !== false && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic("light");
+                                  setShowGamePicker(true);
+                                }}
+                                className="flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/25 active:scale-95"
+                              >
+                                <Gamepad2 className="h-3.5 w-3.5 text-emerald-300" />
+                                <span>खेल खेल्नुहोस्</span>
+                              </button>
+                            )}
+                            {mode === "video" && screenShareEnabledByAdmin && (
                               <button
                                 type="button"
                                 onClick={() => void toggleScreenShare()}
@@ -2122,7 +2181,7 @@ export const PrivateCall: React.FC<{
                                 <span>{isScreenSharing ? "Share रोक्नुहोस्" : "Screen Share"}</span>
                               </button>
                             )}
-                            {remoteHelpEnabledByAdmin && (
+                            {mode === "video" && remoteHelpEnabledByAdmin && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2231,9 +2290,60 @@ export const PrivateCall: React.FC<{
                   </div>
                 )}
 
+                {/* In-Call 2-Player Game Picker Modal */}
+                {showGamePicker && phase === "connected" && (
+                  <div className="fixed inset-0 z-[14200] flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+                    <div className="w-full max-w-md rounded-t-3xl border border-emerald-400/35 bg-[#121C29] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:max-w-sm sm:rounded-3xl">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Gamepad2 className="h-5 w-5 text-emerald-300" />
+                          <h3 className="text-base font-bold text-white">कलमै खेल सुरु गर्नुहोस्</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowGamePicker(false)}
+                          className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-slate-300 hover:bg-white/20"
+                          aria-label="बन्द गर्नुहोस्"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-300">
+                        {friend.displayName} सँग कुरा गर्दै खेल्न चाहेको खेल छान्नुहोस् (कल माथि सानो Bar मा चलिरहन्छ):
+                      </p>
+                      <div className="mt-3.5 grid grid-cols-1 gap-2">
+                        {twoPlayerGames.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            disabled={startingGame}
+                            onClick={() => void handleInviteGameInCall(g.id)}
+                            className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-3 text-left transition hover:border-emerald-400/40 hover:bg-emerald-500/10 active:scale-[0.99] disabled:opacity-50"
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <img
+                                src={g.image}
+                                alt=""
+                                className="h-10 w-10 shrink-0 rounded-xl border border-white/10 object-cover"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-bold text-white">{g.titleNe}</div>
+                                <div className="truncate text-[11px] text-slate-400">{g.subtitle}</div>
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white">
+                              {startingGame ? "पठाउँदै…" : "बोलाउनुहोस्"}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Remote Help Legal Consent + Android System Control Modal */}
                 {pendingRemoteReq && (
-                  <div className="fixed inset-0 z-[15200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+                  <div className="fixed inset-0 z-[14200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
                     <div className="w-full max-w-md rounded-3xl border border-amber-400/35 bg-[#121C29] p-5 text-white shadow-2xl">
                       <div className="flex items-center gap-3">
                         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
@@ -2298,8 +2408,14 @@ export const PrivateCall: React.FC<{
                                     if (window.GChautariAndroid?.startApkUpdate) {
                                       window.GChautariAndroid.startApkUpdate(helperUrl);
                                       setNotice("G CHAUTARI Control Helper डाउनलोड हुँदैछ…");
+                                    } else if (Capacitor.isNativePlatform()) {
+                                      void Browser.open({ url: helperUrl }).catch(() => {});
                                     } else {
-                                      window.open(helperUrl, "_blank", "noopener,noreferrer");
+                                      const link = document.createElement("a");
+                                      link.href = helperUrl;
+                                      link.target = "_blank";
+                                      link.rel = "noopener noreferrer";
+                                      link.click();
                                     }
                                   }}
                                   className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"

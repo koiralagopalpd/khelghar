@@ -14,11 +14,12 @@
         <activity
             android:name=".HelperMainActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="com.gchautari.helper.OPEN_SETUP" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

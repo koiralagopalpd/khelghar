@@ -53,7 +53,7 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
   const [pin, setPin] = useState('');
   const [oldPin, setOldPin] = useState('');
   const [childPin, setChildPin] = useState('');
-  const [minutes, setMinutes] = useState('30');
+  const [minutesByChild, setMinutesByChild] = useState<Record<string, string>>({});
   const [extra] = useState('15');
   const [knowledgeBullets, setKnowledgeBullets] = useState<string[]>([]);
   const [ruleBullets, setRuleBullets] = useState<string[]>([]);
@@ -338,8 +338,8 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-[10px] text-[#CBBBA6]">दैनिक समय</label>
                       <select
-                        value={String(ch.dailyMinutes)}
-                        onChange={(e) => setMinutes(e.target.value)}
+                        value={minutesByChild[ch.id] ?? String(ch.dailyMinutes || 30)}
+                        onChange={(e) => setMinutesByChild((prev) => ({ ...prev, [ch.id]: e.target.value }))}
                         className="rounded border border-white/15 bg-black/40 p-1 text-xs text-white"
                       >
                         <option value="15">१५ मिनेट</option>
@@ -354,7 +354,7 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
                             familyId: family.id,
                             memberId: ch.id,
                             pin: childPin,
-                            minutes: Number(minutes),
+                            minutes: Number(minutesByChild[ch.id] ?? ch.dailyMinutes ?? 30),
                           })
                         }
                         className="rounded bg-white/10 px-2 py-1 text-[10px] text-white"

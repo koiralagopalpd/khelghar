@@ -105,7 +105,7 @@ public class HelperMainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("यो वैकल्पिक प्लगइनले इन्टरनेटबिना मुख्य G CHAUTARI एपको Video Call बाट सुरक्षित टच कन्ट्रोल चलाउन मद्दत गर्छ।");
+        subtitle.setText("यो G CHAUTARI को वैकल्पिक ब्याकग्राउन्ड प्लगइन हो (होम स्क्रिनमा अलग एप आइकन देखिँदैन)। मुख्य एपबाट वा Accessibility सेटिङबाट मात्र यो सेटअप खुल्छ।");
         subtitle.setTextColor(Color.parseColor("#CBD5E1"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         LinearLayout.LayoutParams subP = new LinearLayout.LayoutParams(

@@ -312,10 +312,17 @@ const PrivateAttachment: React.FC<{
 
 function openExternalUrl(url: string) {
   if (!url) return;
+  const openViaAnchor = () => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+  };
   if (Capacitor.isNativePlatform()) {
-    void Browser.open({ url }).catch(() => window.open(url, '_blank', 'noopener,noreferrer'));
+    void Browser.open({ url }).catch(openViaAnchor);
   } else {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openViaAnchor();
   }
 }
 
@@ -1023,6 +1030,35 @@ export const SocialDrawer: React.FC<Props> = ({
       window.dispatchEvent(new CustomEvent('khelghar:social-presence', { detail: { view: 'none', targetId: '' } }));
     };
   }, [isOpen, tab, childMode, currentUser?.uid, activeFriend?.uid]);
+
+  const callableContactsRef = useRef(callableContacts);
+  callableContactsRef.current = callableContacts;
+
+  useEffect(() => {
+    if (!currentUser || childMode) return;
+    const onStartCallFallback = (event: Event) => {
+      const detail = (event as CustomEvent<{ friendUid?: string; mode?: 'audio' | 'video'; _resolved?: boolean }>).detail;
+      if (!detail?.friendUid || detail._resolved) return;
+      if (callableContactsRef.current.some((f) => f.uid === detail.friendUid)) return;
+      const targetMode = detail.mode === 'video' ? 'video' : 'audio';
+      void getUserProfile(detail.friendUid)
+        .then((prof) => {
+          if (!prof) return;
+          setActiveFriend(prof);
+          setTab('chat');
+          setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('khelghar:start-call', {
+                detail: { friendUid: prof.uid, mode: targetMode, _resolved: true },
+              })
+            );
+          }, 80);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('khelghar:start-call', onStartCallFallback);
+    return () => window.removeEventListener('khelghar:start-call', onStartCallFallback);
+  }, [currentUser?.uid, childMode]);
 
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;

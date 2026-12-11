@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { RotateCcw, Shield, Swords, Trophy } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
@@ -269,7 +269,9 @@ export const BaghChalGame: React.FC<Props> = ({
     return createInitialBaghChalState();
   });
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const [scoreSaved, setScoreSaved] = useState(false);
+  const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winner !== null);
+  const localStateRef = useRef(localState);
+  localStateRef.current = localState;
 
   useEffect(() => {
     if (mode === 'ai') {
@@ -279,7 +281,7 @@ export const BaghChalGame: React.FC<Props> = ({
 
   useEffect(() => {
     const persist = () => {
-      if (mode === 'ai') saveAiGameState('bagh_chal', localState);
+      if (mode === 'ai') saveAiGameState('bagh_chal', localStateRef.current);
     };
     window.addEventListener('pagehide', persist);
     document.addEventListener('visibilitychange', persist);
@@ -287,7 +289,7 @@ export const BaghChalGame: React.FC<Props> = ({
       window.removeEventListener('pagehide', persist);
       document.removeEventListener('visibilitychange', persist);
     };
-  }, [mode, localState]);
+  }, [mode]);
 
   const state: BaghChalState = useMemo(() => {
     if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as unknown as BaghChalState).board)) {

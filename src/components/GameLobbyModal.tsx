@@ -1,16 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Play, Users, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { FriendRequest, GAMES_CATALOG, GameRoom, GameType, RoomControlMeta, UserProfile } from '../types/game';
 import {
   createGameRoom,
-  joinGameRoomByCode,
-  leaveGameRoom,
-  startGameRoom,
-  getFriendsProfiles,
-  getUserProfile,
   getServerNowMs,
-  isUserOnline,
-  sendLiveGameChallenge,
 } from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
@@ -88,60 +81,15 @@ export const GameLobbyModal: React.FC<Props> = ({
     }
   }, [isOpen, initialGameType]);
   const [maxPlayers, setMaxPlayers] = useState(() => GROUP_GAMES_CATALOG[0]?.playerCounts.find((count) => count > 2) ?? 3);
-  const [joinCode, setJoinCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [friends, setFriends] = useState<UserProfile[]>([]);
-  const [inviteBusyUid, setInviteBusyUid] = useState('');
-  const [inviteStatus, setInviteStatus] = useState('');
+  const [confirmDismissId, setConfirmDismissId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!isOpen || !currentUser) {
-      setFriends([]);
-      return;
-    }
-    let live = true;
-    const refresh = async () => {
-      try {
-        const base = await getFriendsProfiles(friendRequests, currentUser.uid);
-        const fresh = await Promise.all(base.map((f) => getUserProfile(f.uid)));
-        if (live) setFriends(fresh.filter((f): f is UserProfile => !!f));
-      } catch {}
-    };
-    void refresh();
-    const timer = setInterval(refresh, 12_000);
-    return () => { live = false; clearInterval(timer); };
-  }, [isOpen, currentUser, friendRequests]);
-
-  const handleInviteOnlineFriend = async (friend: UserProfile) => {
-    if (!currentUser || !activeRoom || activeRoom.status !== 'waiting' || !activeRoom.playerUids.includes(currentUser.uid)) return;
-    if (activeRoom.players.length >= activeRoom.maxPlayers) {
-      setInviteStatus('रुममा सबै खेलाडी भरिइसकेका छन्।');
-      return;
-    }
-    setInviteBusyUid(friend.uid);
-    setInviteStatus('');
-    try {
-      const freshFriend = await getUserProfile(friend.uid);
-      if (!freshFriend || !isUserOnline(freshFriend)) {
-        setInviteStatus(`${friend.displayName} अहिले अफलाइन हुनुहुन्छ।`);
-        return;
-      }
-      const res = await sendLiveGameChallenge({
-        targetUid: freshFriend.uid,
-        gameType: activeRoom.gameType,
-        existingRoomId: activeRoom.id,
-        requireInChat: false,
-      });
-      onStartOutgoingChallenge(res.room, freshFriend);
-      setInviteStatus(`${freshFriend.displayName} लाई लाइभ निमन्त्रणा पठाइयो।`);
-    } catch (err) {
-      setInviteStatus(err instanceof Error ? err.message : 'अनुरोध पठाउन सकिएन।');
-    } finally {
-      setInviteBusyUid('');
-    }
-  };
+  void friendRequests;
+  void onStartOutgoingChallenge;
+  void hasPendingInvite;
+  void activeRoom;
+  void publicRooms;
 
   if (!isOpen) return null;
 
@@ -177,59 +125,11 @@ export const GameLobbyModal: React.FC<Props> = ({
     }
   };
 
-  const handleJoinCode = async (code: string) => {
-    if (!currentUser) {
-      onRequireLogin();
-      return;
-    }
-    if (hasUnresolvedRoom) {
-      setError('तपाईंको एउटा खेल अझै चालु वा रोकिएको छ — पहिले त्यसलाई पूरा वा खारेज गर्नुहोस्।');
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const room = await joinGameRoomByCode(code, currentUser);
-      onRoomJoined(room);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'रुममा जोडिन सकिएन।');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleStartMatch = async () => {
-    if (!activeRoom) return;
-    setLoading(true);
-    try {
-      const initial = buildRoomInitialState(activeRoom.gameType, activeRoom.players.length);
-      await startGameRoom(activeRoom.id, initial);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'खेल सुरु गर्न सकिएन।');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLeave = async () => {
-    if (!activeRoom || !currentUser) return;
-    await leaveGameRoom(activeRoom, currentUser.uid);
-    onRoomJoined(null);
-  };
-
-  const handleCopyCode = () => {
-    if (!activeRoom) return;
-    navigator.clipboard?.writeText(activeRoom.roomCode).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-
   return (
     <div className="fixed inset-0 z-[70] bg-[#0A1420]/92 backdrop-blur-sm flex items-center justify-center p-3">
       <div className="chautari-card w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl p-3.5">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-bold text-emerald-100">Group Chat Room</h2>
+          <h2 className="text-sm font-bold text-emerald-100">अनलाइन खेल कोठा</h2>
           <button type="button" onClick={onClose} className="chautari-btn-icon p-1.5 rounded-lg text-slate-300 hover:text-white" aria-label="बन्द गर्नुहोस्">
             <X className="w-4 h-4" />
           </button>
@@ -262,11 +162,32 @@ export const GameLobbyModal: React.FC<Props> = ({
                         className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer">
                         {pending ? 'पर्खनुहोस्…' : waiting ? 'रुममा फर्कनुहोस्' : active ? 'खोल्नुहोस्' : '▶ फेरि खेल्नुहोस्'}
                       </button>
-                      <button type="button" disabled={loading} onClick={() => {
-                        if (window.confirm('यो Group Room स्थायी रूपमा खारेज गर्ने?')) onDismissRoom?.(room);
-                      }} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40 cursor-pointer">
-                        खारेज गर्नुहोस्
-                      </button>
+                      {confirmDismissId === room.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => {
+                              setConfirmDismissId(null);
+                              onDismissRoom?.(room);
+                            }}
+                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[10px] font-bold text-white disabled:opacity-40 cursor-pointer"
+                          >
+                            पक्का खारेज
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDismissId(null)}
+                            className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] text-slate-200 cursor-pointer"
+                          >
+                            रद्द
+                          </button>
+                        </div>
+                      ) : (
+                        <button type="button" disabled={loading} onClick={() => setConfirmDismissId(room.id)} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40 cursor-pointer">
+                          खारेज गर्नुहोस्
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

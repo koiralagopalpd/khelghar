@@ -141,7 +141,7 @@ export const TayalChalGame: React.FC<Props> = ({
   const [notice, setNotice] = useState('');
   const passLock = useRef<number>(0);
   const aiLock = useRef(false);
-  const scoreLock = useRef(false);
+  const scoreLock = useRef(mode === 'ai' && localState.finished);
 
   const state = useMemo(() => {
     if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as unknown as TayalChalState).tiles)) {
@@ -312,7 +312,7 @@ export const TayalChalGame: React.FC<Props> = ({
 
   const handleUndo = async () => {
     const last = state.history[state.history.length - 1];
-    if (!last || last.byUid !== (currentUser?.uid || 'human') || !isMyTurn || busy || state.finished) return;
+    if (!last || last.removedIds.length === 0 || last.byUid !== (currentUser?.uid || 'human') || !isMyTurn || busy || state.finished) return;
     const tiles = state.tiles.map((t) => last.removedIds.includes(t.id) ? { ...t, removed: false } : t);
     const scores: [number, number] = [...state.scores];
     scores[last.seat] -= last.delta;
@@ -363,9 +363,9 @@ export const TayalChalGame: React.FC<Props> = ({
     try { localStorage.setItem('khelghar.tayalchal.level', String(nextLevel)); } catch {}
   };
 
-  const levelNumber = mode === 'ai' ? Math.max(state.level, Number(localStorage.getItem('khelghar.tayalchal.level') || 1)) : state.level;
+  const levelNumber = state.level;
   const lastHistory = state.history[state.history.length - 1];
-  const canUndo = !!lastHistory && lastHistory.byUid === (currentUser?.uid || 'human') && isMyTurn && !state.finished;
+  const canUndo = !!lastHistory && lastHistory.removedIds.length > 0 && lastHistory.byUid === (currentUser?.uid || 'human') && isMyTurn && !state.finished;
 
   return (
     <div className="w-full h-full min-h-0 flex flex-col bg-[#120E0B] text-[#F8F1E5] overflow-hidden">

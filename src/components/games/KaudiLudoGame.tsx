@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { Crown, RotateCcw, Trophy, Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
@@ -194,7 +194,11 @@ export const KaudiLudoGame: React.FC<Props> = ({
   });
   const [localPlayerCount, setLocalPlayerCount] = useState(() => localState.playerCount);
   const [rolling, setRolling] = useState(false);
-  const [scoreSaved, setScoreSaved] = useState(false);
+  const [scoreSaved, setScoreSaved] = useState(
+    () => mode === 'ai' && localState.phase === 'finished' && localState.winnerSeat !== null
+  );
+  const localStateRef = useRef(localState);
+  localStateRef.current = localState;
 
   useEffect(() => {
     if (mode === 'ai') {
@@ -204,7 +208,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
 
   useEffect(() => {
     const persist = () => {
-      if (mode === 'ai') saveAiGameState('kaudi_ludo', localState);
+      if (mode === 'ai') saveAiGameState('kaudi_ludo', localStateRef.current);
     };
     window.addEventListener('pagehide', persist);
     document.addEventListener('visibilitychange', persist);
@@ -212,7 +216,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
       window.removeEventListener('pagehide', persist);
       document.removeEventListener('visibilitychange', persist);
     };
-  }, [mode, localState]);
+  }, [mode]);
 
   const state: KaudiLudoState = useMemo(() => {
     if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as unknown as KaudiLudoState).tokens)) {
@@ -432,7 +436,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, state.phase, state.turnSeat, state.rollValue]);
+  }, [mode, state, room?.status, room?.moveCount, room?.hostUid, currentUser?.uid]);
 
   const tokensBySquare = useMemo(() => {
     const map = new Map<string, { seat: number; tokenIdx: number; themeIdx: number; selectable: boolean }[]>();

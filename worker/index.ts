@@ -795,6 +795,8 @@ export default {
         const objs=await env.DB.prepare("SELECT object_key FROM private_chat_objects WHERE sender_uid=? OR recipient_uid=?").bind(user.uid,user.uid).all<any>();
         for(const o of objs.results||[])await env.CHAT_MEDIA.delete(o.object_key).catch(()=>{});
       }
+      await ensureGroupRoomsSchema(env.DB);
+      await ensureFamilySchema(env.DB);
       await env.DB.batch([
         env.DB.prepare("DELETE FROM sessions WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM push_subscriptions WHERE uid=?").bind(user.uid),
@@ -807,6 +809,11 @@ export default {
         env.DB.prepare("DELETE FROM scheduled_messages WHERE uid=? OR recipient_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM friend_events WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM live_locations WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM score_claims WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM group_room_invites WHERE from_uid=? OR to_uid=?").bind(user.uid,user.uid),
+        env.DB.prepare("DELETE FROM group_room_members WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM group_rooms WHERE id NOT IN (SELECT DISTINCT group_id FROM group_room_members)").bind(),
+        env.DB.prepare("DELETE FROM family_members WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM g_ai_memories WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
         env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
         env.DB.prepare("DELETE FROM g_ai_profiles WHERE uid=?").bind(user.uid),
@@ -1816,7 +1823,7 @@ export default {
             if(!isViewer)return json({error:"Forbidden"},403);
             return json({item:room});
           }
-          const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR status IN ('playing','waiting')) ORDER BY updated_at DESC LIMIT 50").bind(user.uid).all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.playerUids?.includes(user.uid)&&!(Array.isArray(r.gameState?._forfeitedUids)&&r.gameState._forfeitedUids.includes(user.uid)))});
+          const rows=await env.DB.prepare("SELECT data FROM game_rooms WHERE (host_uid=? OR is_public=1 OR (status IN ('playing','waiting') AND data LIKE ?)) ORDER BY updated_at DESC LIMIT 100").bind(user.uid,"%"+user.uid+"%").all();return json({items:(rows.results||[]).map((r:any)=>JSON.parse(r.data)).filter((r:any)=>r.playerUids?.includes(user.uid)&&!(Array.isArray(r.gameState?._forfeitedUids)&&r.gameState._forfeitedUids.includes(user.uid)))});
         }
         if(req.method==="POST"){
           if(!appFeatures.gamesEnabled)return json({error:"खेल कोठा सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);

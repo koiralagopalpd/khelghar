@@ -3329,6 +3329,13 @@ public class MainActivity extends BridgeActivity {
             runOnUiThread(() -> {
                 try {
                     if (isTrustedHelperInstalled()) {
+                        Intent customSetup = new Intent("com.gchautari.helper.OPEN_SETUP");
+                        customSetup.setClassName(HELPER_PACKAGE, HELPER_PACKAGE + ".HelperMainActivity");
+                        if (customSetup.resolveActivity(getPackageManager()) != null) {
+                            customSetup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(customSetup);
+                            return;
+                        }
                         Intent launch = getPackageManager().getLaunchIntentForPackage(HELPER_PACKAGE);
                         if (launch != null) {
                             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -3421,7 +3428,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void requestAccurateLocation() {
+        public boolean requestAccurateLocation() {
             runOnUiThread(() -> {
                 boolean hasFine = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
                 boolean hasCoarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -3435,6 +3442,7 @@ public class MainActivity extends BridgeActivity {
                     );
                 }
             });
+            return true;
         }
 
         @JavascriptInterface

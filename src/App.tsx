@@ -237,6 +237,7 @@ function GameShell() {
     }
   }, [activeGame, profile?.uid]);
 
+  const [confirmGroupChatDeleteId, setConfirmGroupChatDeleteId] = useState<string | null>(null);
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'success' = 'info') => {
     setToastBanner({ text, tone });
   }, []);
@@ -854,13 +855,33 @@ function GameShell() {
       };
       syncCombinedPresence();
     };
+    const onOutgoingChallenge = (event: Event) => {
+      const detail = (event as CustomEvent<{ room?: GameRoom; targetUser?: UserProfile; keepRoomOnTimeout?: boolean }>).detail;
+      if (!detail?.room || !detail?.targetUser) return;
+      outgoingHandledRef.current = null;
+      setOutgoingChallenge({
+        roomId: detail.room.id,
+        gameType: detail.room.gameType,
+        targetUser: detail.targetUser,
+        expiresAtMs: getRoomInvite(detail.room)?.expiresAtMs || Date.now() + 45_000,
+        keepRoomOnTimeout: Boolean(detail.keepRoomOnTimeout),
+      });
+    };
     window.addEventListener('khelghar:social-presence', onSocialPres);
     window.addEventListener('khelghar:call-state', onCallState);
+    window.addEventListener('khelghar:outgoing-challenge', onOutgoingChallenge);
     return () => {
       window.removeEventListener('khelghar:social-presence', onSocialPres);
       window.removeEventListener('khelghar:call-state', onCallState);
+      window.removeEventListener('khelghar:outgoing-challenge', onOutgoingChallenge);
     };
   }, [syncCombinedPresence]);
+
+  useEffect(() => {
+    if (activeGame && playMode === 'online' && activeRoom?.status === 'playing') {
+      window.dispatchEvent(new CustomEvent('khelghar:minimize-call'));
+    }
+  }, [activeGame, playMode, activeRoom?.id, activeRoom?.status]);
 
   useEffect(() => {
     if (!authReady || !authUser?.emailVerified) return;
@@ -2111,7 +2132,7 @@ function GameShell() {
 
       {/* Non-blocking Status Banner */}
       {toastBanner && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-xl border shadow-2xl flex items-center gap-3 max-w-[92vw] bg-[#141E2B] border-emerald-400/40 text-xs sm:text-sm text-slate-100">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[15450] px-4 py-2.5 rounded-xl border shadow-2xl flex items-center gap-3 max-w-[92vw] bg-[#141E2B] border-emerald-400/40 text-xs sm:text-sm text-slate-100">
           <span>{toastBanner.text}</span>
           <button
             type="button"
@@ -2211,7 +2232,7 @@ function GameShell() {
         const exitGroupId = String((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId || '');
         if (exitGroupId) {
           return (
-            <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[15300] bg-black/80 flex items-center justify-center p-4">
               <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
                 <LogOut className="w-8 h-8 text-amber-300 mx-auto" />
                 <div className="space-y-1">
@@ -2257,7 +2278,7 @@ function GameShell() {
           );
         }
         return (
-          <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[15300] bg-black/80 flex items-center justify-center p-4">
             <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
               <PauseCircle className="w-8 h-8 text-emerald-300 mx-auto" />
               <div className="space-y-1">
@@ -2303,7 +2324,7 @@ function GameShell() {
         activeRoom &&
         activeControl?.phase === 'exit_pending' &&
         activeControl.exitRequestedByUid === profile?.uid && (
-          <div className="fixed inset-0 z-[85] bg-black/75 flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[15300] bg-black/75 flex items-center justify-center p-4">
             <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
               <Clock className="w-8 h-8 text-emerald-300 mx-auto" />
               <h3 className="font-display text-lg font-bold text-emerald-100">
@@ -2325,7 +2346,7 @@ function GameShell() {
 
       {/* Player B: Incoming Call-Style Exit Request Popup Anywhere in App */}
       {incomingExitRoom && (
-        <div className="fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[15350] bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141E2B] border-2 border-cyan-400/70 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Clock className="w-9 h-9 text-cyan-300 mx-auto animate-pulse" />
             {(() => {
@@ -2380,7 +2401,7 @@ function GameShell() {
 
       {/* Outgoing 45s Challenge Waiting Modal */}
       {outgoingChallenge && (
-        <div className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[15300] bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Gamepad2 className="w-8 h-8 text-emerald-300 mx-auto" />
             <div className="space-y-1">
@@ -2411,7 +2432,7 @@ function GameShell() {
 
       {/* Incoming Direct-Screen 45s Challenge Modal */}
       {incomingChallenge && (
-        <div className="fixed inset-0 z-[75] bg-black/80 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[15350] bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141E2B] border-2 border-emerald-400/70 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Gamepad2 className="w-9 h-9 text-emerald-300 mx-auto" />
             <div className="space-y-1">
@@ -2447,7 +2468,7 @@ function GameShell() {
 
       {/* Player A: Waiting 45s on Sent Replay Request */}
       {reopenWaitingRoom && (
-        <div className="fixed inset-0 z-[85] bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[15300] bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/55 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Play className="w-8 h-8 text-emerald-300 mx-auto" />
             <div className="space-y-1">
@@ -2474,7 +2495,7 @@ function GameShell() {
 
       {/* Player B: Incoming Call-Style 45s Replay Request Popup Anywhere */}
       {incomingReopenRoom && (
-        <div className="fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[15350] bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#141E2B] border-2 border-emerald-400/80 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
             <Play className="w-9 h-9 text-emerald-300 mx-auto animate-pulse" />
             {(() => {
@@ -2611,26 +2632,44 @@ function GameShell() {
                 <button type="button" onClick={() => setShowGroupRoomChat(false)} className="rounded-md p-1 text-slate-400 hover:bg-white/10" aria-label="च्याट बन्द"><X className="h-4 w-4" /></button>
               </header>
               <div className="max-h-52 min-h-24 space-y-2 overflow-y-auto p-3">
+                {confirmGroupChatDeleteId && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-400/35 bg-rose-950/50 px-2.5 py-1.5 text-[11px] text-rose-100">
+                    <span>यो सन्देश आफ्नो मोबाइलबाट हटाउने?</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGroupRoomMessages((previous) => {
+                            const next = previous.filter((item) => item.id !== confirmGroupChatDeleteId);
+                            try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
+                            return next;
+                          });
+                          setConfirmGroupChatDeleteId(null);
+                        }}
+                        className="rounded-lg bg-rose-600 px-2 py-0.5 font-bold text-white"
+                      >
+                        हटाउनुहोस्
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmGroupChatDeleteId(null)}
+                        className="rounded-lg bg-white/10 px-2 py-0.5 text-slate-200"
+                      >
+                        रद्द
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-slate-400">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
                   <div key={message.id} className={`flex ${message.senderUid === profile?.uid ? 'justify-end' : 'justify-start'}`}>
                     <div
                       onContextMenu={(event) => {
                         event.preventDefault();
-                        if (!window.confirm('यो सन्देश आफ्नो मोबाइलको Chat History बाट हटाउने?')) return;
-                        setGroupRoomMessages((previous) => {
-                          const next = previous.filter((item) => item.id !== message.id);
-                          try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
-                          return next;
-                        });
+                        setConfirmGroupChatDeleteId(message.id);
                       }}
                       onTouchStart={() => {
                         groupChatLongPressRef.current = setTimeout(() => {
-                          if (!window.confirm('यो सन्देश आफ्नो मोबाइलको Chat History बाट हटाउने?')) return;
-                          setGroupRoomMessages((previous) => {
-                            const next = previous.filter((item) => item.id !== message.id);
-                            try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
-                            return next;
-                          });
+                          setConfirmGroupChatDeleteId(message.id);
                         }, 650);
                       }}
                       onTouchEnd={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
