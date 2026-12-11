@@ -247,20 +247,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-apk
-          if [ "${RELEASE_READY:-false}" = "true" ] && [ -s android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-latest.apk
-            cp helper-android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-helper-latest.apk
-            CHANNEL="release"
-          else
-            cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-latest.apk
-            cp helper-android/app/build/outputs/apk/debug/app-debug.apk dist-apk/g-chautari-helper-latest.apk
-            CHANNEL="debug"
+          if [ "${RELEASE_READY:-false}" != "true" ]; then
+            echo "::error::Release signing secrets are required. Refusing to publish a debug APK as the public update."
+            exit 1
           fi
+          test -s android/app/build/outputs/apk/release/app-release.apk
+          test -s helper-android/app/build/outputs/apk/release/app-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-latest.apk
+          cp helper-android/app/build/outputs/apk/release/app-release.apk dist-apk/g-chautari-helper-latest.apk
+          CHANNEL="release"
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           SIGNING_SHA256="$("$APKSIGNER" verify --print-certs dist-apk/g-chautari-latest.apk | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f' || true)"
           HELPER_SHA256="$("$APKSIGNER" verify --print-certs dist-apk/g-chautari-helper-latest.apk | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f' || true)"
-          echo "Main APK signing SHA-256: ${SIGNING_SHA256:-unknown}"
-          echo "Helper APK signing SHA-256: ${HELPER_SHA256:-unknown}"
+          test -n "$SIGNING_SHA256" || { echo "::error::Could not verify main APK signing certificate."; exit 1; }
+          test -n "$HELPER_SHA256" || { echo "::error::Could not verify helper APK signing certificate."; exit 1; }
+          echo "Main APK signing SHA-256: $SIGNING_SHA256"
+          echo "Helper APK signing SHA-256: $HELPER_SHA256"
           CHANNEL="$CHANNEL" SIGNING_SHA256="$SIGNING_SHA256" node -e '
             const fs = require("fs");
             const manifest = {
