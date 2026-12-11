@@ -9,6 +9,7 @@ import {
   isNativePlatform,
   requestPasswordReset,
   signInWithEmail,
+  verifyEmailRegistration,
   signOutCloudflare,
   startGoogleSignIn,
 } from '../lib/cloudflareAuth';
@@ -82,6 +83,8 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [resetCode, setResetCode] = useState('');
+  const [emailVerifyCode, setEmailVerifyCode] = useState('');
+  const [emailVerifyPending, setEmailVerifyPending] = useState(false);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [resetCodeSent, setResetCodeSent] = useState(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
@@ -187,9 +190,18 @@ export const AuthProfileModal: React.FC<Props> = ({
     setError('');
     setInfoMsg('');
     try {
-      if (emailMode === 'signup') {
-        await createAccountWithEmail(emailInput.trim(), passwordInput, dateOfBirth, acceptTerms, acceptPrivacy);
-        setInfoMsg('खाता सफलतापूर्वक बन्यो। अब प्रोफाइल पूरा गर्नुहोस्।');
+      if (emailMode === 'signup' && !emailVerifyPending) {
+        const result = await createAccountWithEmail(emailInput.trim(), passwordInput, dateOfBirth, acceptTerms, acceptPrivacy);
+        if (result.verificationRequired) {
+          setEmailVerifyPending(true);
+          setInfoMsg(result.message || 'तपाईंको Email मा ६ अंकको प्रमाणिकरण कोड पठाइएको छ।');
+        }
+      } else if (emailMode === 'signup' && emailVerifyPending) {
+        await verifyEmailRegistration(emailInput.trim(), emailVerifyCode.trim());
+        setEmailVerifyPending(false);
+        setEmailVerifyCode('');
+        setInfoMsg('Email प्रमाणित भयो। खाता सफलतापूर्वक बन्यो।');
+        onAuthRefreshed?.();
       } else {
         await signInWithEmail(emailInput.trim(), passwordInput);
       }
@@ -627,7 +639,20 @@ export const AuthProfileModal: React.FC<Props> = ({
                   placeholder="yourname@example.com"
                   className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3.5 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
                 />
-                {emailMode === 'signup' && (
+                {emailMode === 'signup' && emailVerifyPending && (
+                  <input
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={emailVerifyCode}
+                    onChange={(e) => setEmailVerifyCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Email मा आएको ६-अंकको प्रमाणिकरण कोड"
+                    className="w-full rounded-xl border border-emerald-400/40 bg-[#0E141B] px-3.5 py-2.5 text-sm tracking-widest text-white focus:border-emerald-400 focus:outline-none"
+                  />
+                )}
+                {emailMode === 'signup' && !emailVerifyPending && (
                   <>
                     <label className="block text-xs text-slate-300">
                       जन्ममिति (१८ वर्ष वा माथि)
@@ -706,7 +731,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                       ? 'प्रक्रिया हुँदैछ...'
                       : emailMode === 'signin'
                         ? 'Email बाट साइन-इन गर्नुहोस्'
-                        : 'खाता खोल्नुहोस्'}
+                        : emailVerifyPending ? 'OTP प्रमाणित गरी खाता खोल्नुहोस्' : 'Email मा OTP पठाउनुहोस्'}
                   </span>
                 </button>
               </form>
