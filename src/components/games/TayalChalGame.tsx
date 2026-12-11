@@ -150,18 +150,33 @@ export const TayalChalGame: React.FC<Props> = ({
     return localState;
   }, [mode, room, localState]);
 
-  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+  const forfeitedUids = Array.isArray(
+    (room?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids
+  )
+    ? ((room?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+    : [];
+  const isSpectator = Boolean(
+    mode === 'online' &&
+      room &&
+      currentUser &&
+      (!room.playerUids.includes(currentUser.uid) || forfeitedUids.includes(currentUser.uid))
+  );
   const mySeat = mode === 'online'
     ? (room?.players.find((p) => p.uid === currentUser?.uid)?.seatIndex ?? -1)
     : 0;
+  const effectiveSeat = mySeat >= 0 ? mySeat : 0;
   const isMyTurn = !isSpectator && mySeat >= 0 && state.turnSeat === mySeat;
   const remaining = Math.max(0, state.turnEndsAtMs - (mode === 'online' ? getServerNowMs() : clock));
   const freeTiles = useMemo(() => getTayalChalFreeTiles(state.tiles), [state.tiles]);
   const freeIds = useMemo(() => new Set(freeTiles.map((t) => t.id)), [freeTiles]);
   const remainingTiles = state.tiles.filter((t) => !t.removed).length;
-  const opponentName = mode === 'online'
-    ? room?.players.find((p) => p.seatIndex !== mySeat)?.displayName || 'साथी'
-    : 'कम्प्युटर';
+  const seatNames: [string, string] = mode === 'online'
+    ? [
+        room?.players.find((p) => p.seatIndex === 0)?.displayName || 'खेलाडी १',
+        room?.players.find((p) => p.seatIndex === 1)?.displayName || 'खेलाडी २',
+      ]
+    : [currentUser?.displayName || 'तपाईं', 'कम्प्युटर'];
+  const opponentName = seatNames[1 - effectiveSeat] || 'साथी';
 
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 200);
@@ -190,12 +205,12 @@ export const TayalChalGame: React.FC<Props> = ({
       setLocalState(finalState);
       return;
     }
-    if (!room || !currentUser || busy) return;
+    if (!room || !currentUser || busy || isSpectator) return;
     setBusy(true);
     try {
       const winner = winnerSeat === null ? null : room.players.find((p) => p.seatIndex === winnerSeat);
       await submitRoomMove({
-        roomId: room.id, moveCount: room.moveCount,
+        roomId: room.id, moveCount: room.moveCount + 1,
         currentTurnSeat: finalState.turnSeat,
         gameState: finalState as unknown as Record<string, unknown>,
         winnerUid: winner?.uid, winnerName: winner?.displayName,
@@ -208,7 +223,7 @@ export const TayalChalGame: React.FC<Props> = ({
   };
 
   const passTurn = async () => {
-    if (state.finished || remaining > 0 || !room && mode === 'online') return;
+    if (state.finished || remaining > 0 || (!room && mode === 'online') || isSpectator) return;
     const deadline = state.turnEndsAtMs;
     if (passLock.current === deadline) return;
     passLock.current = deadline;
@@ -216,13 +231,13 @@ export const TayalChalGame: React.FC<Props> = ({
     const now = mode === 'online' ? getServerNowMs() : Date.now();
     const next = {
       ...state, turnSeat: nextSeat, turnEndsAtMs: now + TURN_MS, combo: 0,
-      lastEvent: nextSeat === mySeat ? 'तपाईंको पालो सुरु भयो!' : (mode === 'ai' && nextSeat === 1 ? 'कम्प्युटरको पालो…' : opponentName + ' को पालो…'),
+      lastEvent: nextSeat === mySeat ? 'तपाईंको पालो सुरु भयो!' : (mode === 'ai' && nextSeat === 1 ? 'कम्प्युटरको पालो…' : seatNames[nextSeat] + ' को पालो…'),
     };
     if (mode === 'ai') setLocalState({ ...next, lastAction: 'turn_pass', lastActionByUid: 'system', lastActionAtMs: now });
     else if (currentUser && room) {
       try {
         await submitRoomMove({
-          roomId: room.id, moveCount: room.moveCount, currentTurnSeat: nextSeat,
+          roomId: room.id, moveCount: room.moveCount + 1, currentTurnSeat: nextSeat,
           gameState: { ...next, lastAction: 'turn_pass', lastActionByUid: currentUser.uid, lastActionAtMs: now } as unknown as Record<string, unknown>,
         });
       } catch {
@@ -372,7 +387,9 @@ export const TayalChalGame: React.FC<Props> = ({
         {[0, 1].map((seat) => (
           <div key={seat} className={'rounded-xl border px-3 py-2 flex items-center justify-between ' + (state.turnSeat === seat ? 'border-amber-400 bg-amber-500/15' : 'border-white/10 bg-white/5')}>
             <div className="min-w-0">
-              <div className="text-[11px] text-[#CBBBA6] truncate">{seat === mySeat ? (currentUser?.displayName || 'तपाईं') : opponentName}</div>
+              <div className="text-[11px] text-[#CBBBA6] truncate">
+                {!isSpectator && seat === mySeat ? (currentUser?.displayName || 'तपाईं') : seatNames[seat]}
+              </div>
               <div className="font-mono-tabular text-xl font-bold text-amber-100">{state.scores[seat]}</div>
             </div>
             <div className="text-right">
@@ -384,7 +401,7 @@ export const TayalChalGame: React.FC<Props> = ({
       </div>
 
       <div className="w-full shrink-0 px-3 sm:px-5 flex items-center justify-between gap-2 text-[11px] text-[#B9A58E] pb-1">
-        <span>{isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (opponentName + ' को पालो…')}</span>
+        <span>{isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (seatNames[state.turnSeat] + ' को पालो…')}</span>
         <span>{remainingTiles} टायल बाँकी · {freeTiles.length} खुला</span>
       </div>
       <div className="w-full shrink-0 px-3 sm:px-5 pb-1 text-center text-[10px] sm:text-xs text-[#CBBBA6]">
@@ -440,15 +457,33 @@ export const TayalChalGame: React.FC<Props> = ({
           <div className="w-full max-w-sm rounded-2xl border border-amber-400/50 bg-[#21170F] p-6 text-center space-y-4 shadow-2xl">
             <Trophy className="w-12 h-12 mx-auto text-amber-300" />
             <h3 className="text-2xl font-bold text-amber-100">चरण पूरा भयो!</h3>
-            <p className="text-sm text-[#D8C8B2]">{state.scores[0] === state.scores[1] ? (state.winnerSeat === mySeat ? 'अङ्क बराबर — अन्तिम जोडी तपाईंले मिलाउनुभयो, तपाईं विजयी!' : 'अङ्क बराबर — अन्तिम जोडी ' + opponentName + ' ले मिलाउनुभयो।') : state.winnerSeat === mySeat ? 'बधाई छ, तपाईं विजयी हुनुभयो!' : opponentName + ' विजयी हुनुभयो।'}</p>
+            <p className="text-sm text-[#D8C8B2]">
+              {isSpectator
+                ? `${room?.winnerName || seatNames[state.winnerSeat ?? 0]} विजयी हुनुभयो!`
+                : state.scores[0] === state.scores[1]
+                  ? state.winnerSeat === mySeat
+                    ? 'अङ्क बराबर — अन्तिम जोडी तपाईंले मिलाउनुभयो, तपाईं विजयी!'
+                    : 'अङ्क बराबर — अन्तिम जोडी ' + opponentName + ' ले मिलाउनुभयो।'
+                  : state.winnerSeat === mySeat
+                    ? 'बधाई छ, तपाईं विजयी हुनुभयो!'
+                    : opponentName + ' विजयी हुनुभयो।'}
+            </p>
             <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-white/5 p-3"><div className="text-xs text-[#B9A58E]">तपाईं</div><b className="text-2xl text-amber-200">{state.scores[mySeat]}</b></div>
-              <div className="rounded-xl bg-white/5 p-3"><div className="text-xs text-[#B9A58E]">{opponentName}</div><b className="text-2xl text-amber-200">{state.scores[1 - mySeat]}</b></div>
+              <div className="rounded-xl bg-white/5 p-3">
+                <div className="text-xs text-[#B9A58E]">{isSpectator ? seatNames[0] : 'तपाईं'}</div>
+                <b className="text-2xl text-amber-200">{state.scores[effectiveSeat]}</b>
+              </div>
+              <div className="rounded-xl bg-white/5 p-3">
+                <div className="text-xs text-[#B9A58E]">{opponentName}</div>
+                <b className="text-2xl text-amber-200">{state.scores[1 - effectiveSeat]}</b>
+              </div>
             </div>
             {mode === 'ai' ? (
               <button type="button" onClick={startNextLevel} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold">अर्को चरण खेल्नुहोस्</button>
             ) : (
-              <button type="button" onClick={onExit} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold">बाहिर जानुहोस्</button>
+              <button type="button" onClick={onExit} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold">
+                {(room?.gameState as { _groupId?: string } | undefined)?._groupId ? 'रुममा फर्कनुहोस्' : 'बाहिर जानुहोस्'}
+              </button>
             )}
           </div>
         </div>

@@ -119,13 +119,16 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       schedule();
     };
     const onPermUpdated = () => refreshNativeHealth();
+    const onNotifRefresh = () => { void refresh(); };
     schedule();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('khelghar:permission-updated', onPermUpdated);
+    window.addEventListener('khelghar:notifications-refresh', onNotifRefresh);
     return () => {
       if (timer) clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('khelghar:permission-updated', onPermUpdated);
+      window.removeEventListener('khelghar:notifications-refresh', onNotifRefresh);
     };
   }, [refresh, refreshNativeHealth, currentUser?.uid]);
 

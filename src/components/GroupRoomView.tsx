@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 import {
+  beginGroupGame,
   cancelGroupInvite,
   clearSocialGroupChat,
   clearSocialGroupGame,
@@ -31,12 +32,15 @@ import {
   inviteToGroupRoom,
   isUserOnline,
   kickGroupMember,
+  leaveGroupGame,
   leaveSocialGroupRoom,
+  respondGroupGame,
   sendSocialGroupChat,
   setSocialGroupMic,
   startSocialGroupGame,
 } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
+import { soundFX } from '../lib/sound';
 import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { buildRoomInitialState } from './GameLobbyModal';
 import { PrivateRoomMusic } from './PrivateRoomMusic';
@@ -92,6 +96,7 @@ export const GroupRoomView: React.FC<Props> = ({
   onSelectRoomWallpaper,
 }) => {
   const [detail, setDetail] = useState<GroupRoomDetailResponse | null>(null);
+  const [onlineUids, setOnlineUids] = useState<string[]>([currentUser.uid]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -116,6 +121,11 @@ export const GroupRoomView: React.FC<Props> = ({
   const [selectedGameType, setSelectedGameType] = useState<GameType>('pasa_ludo');
   const [selectedPlayers, setSelectedPlayers] = useState<string[]>([]);
   const [startingGame, setStartingGame] = useState(false);
+  const [gameActionBusy, setGameActionBusy] = useState(false);
+  const lastAnnouncedGameRoomIdRef = useRef<string | null>(null);
+  const lastAutoOpenedGameIdRef = useRef<string | null>(null);
+  const onOpenGameRoomRef = useRef(onOpenGameRoom);
+  onOpenGameRoomRef.current = onOpenGameRoom;
 
   // Live Toggle Mic (Option 2: zero ringing, audio only while micOn=true or listening to someone with micOn=true)
   const [myMicOn, setMyMicOn] = useState(false);
@@ -137,6 +147,9 @@ export const GroupRoomView: React.FC<Props> = ({
       try {
         const res = await getGroupRoomDetail(groupId);
         setDetail(res);
+        if (Array.isArray(res.onlineUids)) {
+          setOnlineUids(Array.from(new Set([currentUser.uid, ...res.onlineUids])));
+        }
         const me = res.members.find((m) => m.uid === currentUser.uid);
         if (me) setMyMicOn(me.micOn);
       } catch (e) {
@@ -158,6 +171,8 @@ export const GroupRoomView: React.FC<Props> = ({
     setShowMusicBar(false);
     setShowGamePicker(false);
     setShowWallpaperPicker(false);
+    lastAnnouncedGameRoomIdRef.current = null;
+    lastAutoOpenedGameIdRef.current = null;
     void refreshDetail(false);
   }, [groupId, refreshDetail]);
 
@@ -188,17 +203,24 @@ export const GroupRoomView: React.FC<Props> = ({
   }, [detail?.messages.length]);
 
   useEffect(() => {
-    if (!detail?.invites?.length) return;
+    const waitingExp = Number((detail?.activeGameRoom?.gameState as any)?._waitingExpiresAt || 0);
+    const hasWaitingCountdown = detail?.activeGameRoom?.status === 'waiting' && waitingExp > 0;
+    if (!detail?.invites?.length && !hasWaitingCountdown) return;
     setNowTick(Date.now());
+    let firedWaitingRefresh = false;
     const t = setInterval(() => {
       const now = Date.now();
       setNowTick(now);
-      if (detail.invites.some((i) => i.expiresAt <= now)) {
+      if (detail?.invites?.some((i) => i.expiresAt <= now)) {
+        void refreshDetail(true);
+      }
+      if (hasWaitingCountdown && waitingExp <= now && !firedWaitingRefresh) {
+        firedWaitingRefresh = true;
         void refreshDetail(true);
       }
     }, 1000);
     return () => clearInterval(t);
-  }, [detail?.invites, refreshDetail]);
+  }, [detail?.invites, detail?.activeGameRoom?.id, detail?.activeGameRoom?.status, detail?.activeGameRoom?.gameState, refreshDetail]);
 
   // Load ICE servers cleanly
   useEffect(() => {
@@ -337,6 +359,7 @@ export const GroupRoomView: React.FC<Props> = ({
     if (!groupId) return;
     let alive = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
 
     const connect = () => {
       if (!alive) return;
@@ -344,6 +367,14 @@ export const GroupRoomView: React.FC<Props> = ({
         if (!alive) return;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
+        ws.onopen = () => {
+          if (pingTimer) clearInterval(pingTimer);
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'group:ping' })); } catch {}
+            }
+          }, 25000);
+        };
 
         ws.onmessage = async (ev) => {
           try {
@@ -352,7 +383,16 @@ export const GroupRoomView: React.FC<Props> = ({
               onClose();
               return;
             }
+            if (data.type === 'group:connected' || data.type === 'group:presence') {
+              if (Array.isArray(data.onlineUids)) {
+                setOnlineUids(Array.from(new Set([currentUser.uid, ...data.onlineUids.map(String)])));
+              }
+              return;
+            }
             if (data.type === 'group:state') {
+              if (Array.isArray(data.onlineUids)) {
+                setOnlineUids(Array.from(new Set([currentUser.uid, ...data.onlineUids.map(String)])));
+              }
               if (data.room && Array.isArray(data.members)) {
                 setDetail((prev) => ({
                   room: data.room,
@@ -360,9 +400,17 @@ export const GroupRoomView: React.FC<Props> = ({
                   invites: data.invites || [],
                   messages: prev?.messages || data.messages || [],
                   activeGameRoom: data.activeGameRoom ?? null,
+                  onlineUids: Array.isArray(data.onlineUids) ? data.onlineUids : prev?.onlineUids,
                 }));
               } else {
                 void refreshDetail(true);
+              }
+              if (data.startedGameRoom?.id && lastAutoOpenedGameIdRef.current !== data.startedGameRoom.id) {
+                const started = data.startedGameRoom as GameRoom;
+                lastAutoOpenedGameIdRef.current = started.id;
+                if (Array.isArray(started.playerUids) && started.playerUids.includes(currentUser.uid)) {
+                  onOpenGameRoomRef.current(started);
+                }
               }
               return;
             }
@@ -443,6 +491,7 @@ export const GroupRoomView: React.FC<Props> = ({
         };
 
         ws.onclose = () => {
+          if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
           if (!alive) return;
           reconnectTimer = setTimeout(connect, 2500);
         };
@@ -453,6 +502,7 @@ export const GroupRoomView: React.FC<Props> = ({
     return () => {
       alive = false;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
       try {
         wsRef.current?.close();
       } catch {}
@@ -536,18 +586,35 @@ export const GroupRoomView: React.FC<Props> = ({
     return friends.filter((f) => !memberSet.has(f.uid) && !invitedSet.has(f.uid));
   }, [friends, members, activeInvites]);
 
-  // Keep selectedPlayers valid when switching game or members change
+  // Keep selectedPlayers valid when switching game, members change, or live in-room presence updates
   useEffect(() => {
     if (!showGamePicker || !detail?.members.length) return;
     const gameMeta = GROUP_GAMES.find((g) => g.id === selectedGameType) || GROUP_GAMES[0];
     const maxP = Math.max(...gameMeta.playerCounts);
-    const validIds = detail.members.map((m) => m.uid);
+    const validIds = detail.members
+      .filter((m) => m.uid === currentUser.uid || onlineUids.includes(m.uid))
+      .map((m) => m.uid);
     setSelectedPlayers((prev) => {
       const filtered = prev.filter((id) => validIds.includes(id)).slice(0, maxP);
       if (filtered.length >= 2) return filtered;
-      return validIds.slice(0, Math.min(maxP, validIds.length));
+      const ordered = [currentUser.uid, ...validIds.filter((id) => id !== currentUser.uid)].filter((id) =>
+        validIds.includes(id)
+      );
+      return ordered.slice(0, Math.min(maxP, ordered.length));
     });
-  }, [showGamePicker, selectedGameType, detail?.members]);
+  }, [showGamePicker, selectedGameType, detail?.members, onlineUids, currentUser.uid]);
+
+  useEffect(() => {
+    const ag = detail?.activeGameRoom;
+    if (!ag || ag.status !== 'waiting') return;
+    if (lastAnnouncedGameRoomIdRef.current === ag.id) return;
+    const gs = (ag.gameState || {}) as Record<string, unknown>;
+    const invited = Array.isArray(gs._invitedUids) ? (gs._invitedUids as string[]) : [];
+    if (ag.hostUid !== currentUser.uid && invited.includes(currentUser.uid) && !ag.playerUids.includes(currentUser.uid)) {
+      lastAnnouncedGameRoomIdRef.current = ag.id;
+      soundFX.playPlace();
+    }
+  }, [detail?.activeGameRoom, currentUser.uid]);
 
   if (!groupId || typeof document === 'undefined') return null;
 
@@ -590,6 +657,12 @@ export const GroupRoomView: React.FC<Props> = ({
   const handleStartGame = async () => {
     if (startingGame || !detail) return;
     const gameMeta = GROUP_GAMES.find((g) => g.id === selectedGameType) || GROUP_GAMES[0];
+    const offlineSelected = selectedPlayers.filter((uid) => uid !== currentUser.uid && !onlineUids.includes(uid));
+    if (offlineSelected.length > 0) {
+      const names = offlineSelected.map((uid) => detail.members.find((m) => m.uid === uid)?.displayName || 'साथी');
+      setErr(`${names.join(', ')} अहिले Group Room भित्र अनलाइन हुनुहुन्न।`);
+      return;
+    }
     if (!gameMeta.playerCounts.includes(selectedPlayers.length)) {
       setErr(`${gameMeta.titleNe} को लागि ${gameMeta.playersLabel} छान्नुहोस्।`);
       return;
@@ -606,11 +679,69 @@ export const GroupRoomView: React.FC<Props> = ({
       setShowGamePicker(false);
       setDetail(res.group);
       triggerHaptic('success');
+      setStatusMsg('खेल निमन्त्रणा पठाइयो — साथीहरूको स्वीकृतिको प्रतीक्षा गर्नुहोस्।');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'खेल निमन्त्रणा पठाउन सकिएन।');
+    } finally {
+      setStartingGame(false);
+    }
+  };
+
+  const handleRespondGameCall = async (accept: boolean) => {
+    if (gameActionBusy) return;
+    setGameActionBusy(true);
+    setErr('');
+    try {
+      const res = await respondGroupGame(groupId, accept);
+      setDetail(res.group);
+      triggerHaptic(accept ? 'success' : 'light');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'प्रतिक्रिया पठाउन सकिएन।');
+    } finally {
+      setGameActionBusy(false);
+    }
+  };
+
+  const handleBeginWaitingGame = async () => {
+    const ag = detail?.activeGameRoom;
+    if (!ag || gameActionBusy) return;
+    const gameMeta = GROUP_GAMES.find((g) => g.id === ag.gameType);
+    if (!gameMeta || !gameMeta.playerCounts.includes(ag.players.length)) {
+      setErr(`${gameMeta?.titleNe || ag.gameType} सुरु गर्न ${gameMeta?.playersLabel || 'मान्य खेलाडी'} तयार हुनुपर्छ।`);
+      return;
+    }
+    setGameActionBusy(true);
+    setErr('');
+    try {
+      const freshBoardState = buildRoomInitialState(ag.gameType, ag.players.length);
+      const res = await beginGroupGame(groupId, freshBoardState);
+      lastAutoOpenedGameIdRef.current = res.room.id;
+      setDetail(res.group);
+      triggerHaptic('success');
       onOpenGameRoom(res.room);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'खेल सुरु गर्न सकिएन।');
     } finally {
-      setStartingGame(false);
+      setGameActionBusy(false);
+    }
+  };
+
+  const handleCancelOrDismissGame = async () => {
+    if (gameActionBusy) return;
+    setGameActionBusy(true);
+    setErr('');
+    try {
+      const res = await leaveGroupGame(groupId, 'dismiss');
+      setDetail(res.group);
+    } catch {
+      try {
+        const res = await clearSocialGroupGame(groupId);
+        setDetail(res.group);
+      } catch (err2) {
+        setErr(err2 instanceof Error ? err2.message : 'खेल बन्द गर्न सकिएन।');
+      }
+    } finally {
+      setGameActionBusy(false);
     }
   };
 
@@ -619,7 +750,18 @@ export const GroupRoomView: React.FC<Props> = ({
   const activeGameMeta = activeGameRoom
     ? GROUP_GAMES.find((g) => g.id === activeGameRoom.gameType)
     : null;
-  const amPlayerInActiveGame = Boolean(activeGameRoom?.playerUids.includes(currentUser.uid));
+  const activeGameGs = (activeGameRoom?.gameState || {}) as Record<string, unknown>;
+  const activeInvitedUids = Array.isArray(activeGameGs._invitedUids) ? (activeGameGs._invitedUids as string[]) : [];
+  const activeDeclinedUids = Array.isArray(activeGameGs._declinedUids) ? (activeGameGs._declinedUids as string[]) : [];
+  const activeForfeitedUids = Array.isArray(activeGameGs._forfeitedUids) ? (activeGameGs._forfeitedUids as string[]) : [];
+  const amPlayerInActiveGame = Boolean(
+    activeGameRoom?.playerUids.includes(currentUser.uid) && !activeForfeitedUids.includes(currentUser.uid)
+  );
+  const canHostBeginWaitingGame = Boolean(
+    isHost &&
+      activeGameRoom?.status === 'waiting' &&
+      activeGameMeta?.playerCounts.includes(activeGameRoom.players.length)
+  );
 
   const groupRoomKey = 'group:' + groupId;
   const roomWallpaperOverrideId = roomWallpapers[groupRoomKey] || '';
@@ -718,6 +860,10 @@ export const GroupRoomView: React.FC<Props> = ({
                       disabled={appFeatures?.gamesEnabled === false}
                       onClick={() => {
                         setShowGroupMenu(false);
+                        if (detail?.activeGameRoom) {
+                          setErr('यो Group मा पहिले नै खेल निमन्त्रणा वा चालु खेल छ।');
+                          return;
+                        }
                         if (members.length < 2) {
                           setErr('खेल खेल्न कम्तीमा १ साथीलाई रुममा बोलाउनुहोस्।');
                           return;
@@ -831,21 +977,32 @@ export const GroupRoomView: React.FC<Props> = ({
             {/* 4-Seat Member Strip */}
             <div className="shrink-0 border-b border-white/10 bg-[#0E1928] px-3 py-2.5">
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {members.map((m) => (
+                {members.map((m) => {
+                  const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
+                  return (
                   <div
                     key={m.uid}
                     className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 ${
                       m.micOn
                         ? 'border-emerald-400/50 bg-emerald-500/10'
-                        : 'border-white/10 bg-[#142235]'
+                        : inRoomNow
+                          ? 'border-cyan-400/25 bg-[#142235]'
+                          : 'border-white/10 bg-[#101B29] opacity-75'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <div
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                        style={{ backgroundColor: m.avatarColor || '#059669' }}
-                      >
-                        {m.displayName.slice(0, 1).toUpperCase()}
+                      <div className="relative shrink-0">
+                        <div
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
+                          style={{ backgroundColor: m.avatarColor || '#059669' }}
+                        >
+                          {m.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <span
+                          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#142235] ${
+                            inRoomNow ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -857,8 +1014,10 @@ export const GroupRoomView: React.FC<Props> = ({
                         <div className="flex items-center gap-1 text-[10px] text-slate-400">
                           {m.micOn ? (
                             <span className="font-semibold text-emerald-300">बोल्दै हुनुहुन्छ</span>
+                          ) : inRoomNow ? (
+                            <span className="text-cyan-200/85">रुम भित्र</span>
                           ) : (
-                            <span>सुन्दै</span>
+                            <span>बाहिर</span>
                           )}
                         </div>
                       </div>
@@ -881,7 +1040,8 @@ export const GroupRoomView: React.FC<Props> = ({
                       </button>
                     )}
                   </div>
-                ))}
+                  );
+                })}
 
                 {activeInvites.map((inv) => {
                   const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
@@ -938,44 +1098,159 @@ export const GroupRoomView: React.FC<Props> = ({
               />
             </div>
 
-            {/* Active Game Banner OR Quick Game Trigger */}
+            {/* Active / Waiting Group Game Banner */}
             {activeGameRoom && (
               <div className="shrink-0 border-b border-white/10 bg-[#0B1522] px-3 py-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-600/20 to-cyan-600/15 p-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs font-bold text-emerald-100">
-                      <Gamepad2 className="h-4 w-4 text-emerald-300" />
-                      <span>{activeGameMeta?.titleNe || activeGameRoom.gameType} चलिरहेको छ</span>
+                {activeGameRoom.status === 'waiting' ? (
+                  <div className="space-y-2.5 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-emerald-600/10 to-cyan-600/15 p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-bold text-amber-100">
+                          <Gamepad2 className="h-4 w-4 shrink-0 text-amber-300" />
+                          <span>{activeGameMeta?.titleNe || activeGameRoom.gameType} — खेल निमन्त्रणा</span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-300">
+                          तयार: <b className="text-emerald-300">{activeGameRoom.players.length}/{activeGameRoom.maxPlayers}</b> ({activeGameMeta?.playersLabel})
+                          {Number(activeGameGs._waitingExpiresAt || 0) > nowTick && (
+                            <span className="ml-1.5 text-amber-300">
+                              · {Math.max(1, Math.ceil((Number(activeGameGs._waitingExpiresAt) - nowTick) / 1000))}s बाँकी
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      {isHost && (
+                        <button
+                          type="button"
+                          disabled={gameActionBusy}
+                          onClick={() => void handleCancelOrDismissGame()}
+                          className="shrink-0 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                        >
+                          रद्द
+                        </button>
+                      )}
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-slate-300">
-                      खेलाडी: {activeGameRoom.players.map((p) => p.displayName).join(', ')}
-                    </p>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {members.map((m) => {
+                        const joined = activeGameRoom.playerUids.includes(m.uid);
+                        const declined = activeDeclinedUids.includes(m.uid);
+                        const invited = activeInvitedUids.includes(m.uid);
+                        if (!joined && !invited && !declined) return null;
+                        return (
+                          <span
+                            key={m.uid}
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[10px] font-semibold ${
+                              joined
+                                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100'
+                                : declined
+                                  ? 'border-white/10 bg-white/5 text-slate-400'
+                                  : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
+                            }`}
+                          >
+                            <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
+                            <span className="opacity-85">
+                              {joined ? '· तयार ✓' : declined ? '· दर्शक' : '· प्रतीक्षामा'}
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!amPlayerInActiveGame && (
+                        <>
+                          {(activeInvitedUids.includes(currentUser.uid) || activeGameRoom.players.length < activeGameRoom.maxPlayers) && (
+                            <button
+                              type="button"
+                              disabled={gameActionBusy}
+                              onClick={() => void handleRespondGameCall(true)}
+                              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>खेल्छु</span>
+                            </button>
+                          )}
+                          {!activeDeclinedUids.includes(currentUser.uid) && (
+                            <button
+                              type="button"
+                              disabled={gameActionBusy}
+                              onClick={() => void handleRespondGameCall(false)}
+                              className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/15 disabled:opacity-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>दर्शक बन्छु</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {amPlayerInActiveGame && (
+                        <>
+                          <span className="rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200">
+                            ✓ तपाईं तयार हुनुहुन्छ
+                          </span>
+                          <button
+                            type="button"
+                            disabled={gameActionBusy}
+                            onClick={() => void handleRespondGameCall(false)}
+                            className="rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-rose-500/20 disabled:opacity-50"
+                          >
+                            हट्नुहोस् / दर्शक
+                          </button>
+                        </>
+                      )}
+
+                      {isHost && (
+                        <button
+                          type="button"
+                          disabled={!canHostBeginWaitingGame || gameActionBusy}
+                          onClick={() => void handleBeginWaitingGame()}
+                          className="ml-auto flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-lg hover:bg-emerald-400 disabled:opacity-45"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>खेल सुरु गर्नुहोस् ({activeGameRoom.players.length})</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onOpenGameRoom(activeGameRoom)}
-                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
-                    >
-                      {amPlayerInActiveGame ? <Play className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      <span>{amPlayerInActiveGame ? 'खेल्नुहोस्' : 'प्रत्यक्ष हेर्नुहोस् (दर्शक)'}</span>
-                    </button>
-                    {isHost && (
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-600/20 to-cyan-600/15 p-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-100">
+                        <Gamepad2 className="h-4 w-4 text-emerald-300" />
+                        <span>{activeGameMeta?.titleNe || activeGameRoom.gameType} चलिरहेको छ</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-300">
+                        खेलाडी:{' '}
+                        {activeGameRoom.players
+                          .map((p) =>
+                            activeForfeitedUids.includes(p.uid) ? `${p.displayName} (छोड्नुभयो)` : p.displayName
+                          )
+                          .join(', ')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await clearSocialGroupGame(groupId);
-                            setDetail(res.group);
-                          } catch {}
-                        }}
-                        className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:bg-rose-500/25"
+                        onClick={() => onOpenGameRoom(activeGameRoom)}
+                        className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
                       >
-                        बन्द
+                        {amPlayerInActiveGame ? <Play className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        <span>{amPlayerInActiveGame ? 'खेल्नुहोस्' : 'प्रत्यक्ष हेर्नुहोस् (दर्शक)'}</span>
                       </button>
-                    )}
+                      {isHost && (
+                        <button
+                          type="button"
+                          disabled={gameActionBusy}
+                          onClick={() => void handleCancelOrDismissGame()}
+                          className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:bg-rose-500/25 disabled:opacity-50"
+                        >
+                          बन्द
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
 
@@ -1292,11 +1567,14 @@ export const GroupRoomView: React.FC<Props> = ({
                 <div className="flex flex-wrap gap-1.5">
                   {members.map((m) => {
                     const checked = selectedPlayers.includes(m.uid);
+                    const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
                     return (
                       <button
                         key={m.uid}
                         type="button"
+                        disabled={!inRoomNow}
                         onClick={() => {
+                          if (!inRoomNow) return;
                           const maxP = Math.max(...selectedGameMeta.playerCounts);
                           setSelectedPlayers((prev) => {
                             if (prev.includes(m.uid)) return prev.filter((x) => x !== m.uid);
@@ -1305,13 +1583,17 @@ export const GroupRoomView: React.FC<Props> = ({
                           });
                         }}
                         className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${
-                          checked
-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                            : 'border-white/10 bg-white/5 text-slate-400'
+                          !inRoomNow
+                            ? 'cursor-not-allowed border-white/5 bg-white/[0.03] text-slate-500 opacity-60'
+                            : checked
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                              : 'border-white/10 bg-white/5 text-slate-300'
                         }`}
                       >
                         {checked && <Check className="h-3 w-3 text-emerald-300" />}
+                        <span className={`h-2 w-2 rounded-full ${inRoomNow ? 'bg-emerald-400' : 'bg-slate-600'}`} />
                         <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
+                        {!inRoomNow && <span className="text-[10px]">(बाहिर)</span>}
                       </button>
                     );
                   })}
@@ -1320,12 +1602,16 @@ export const GroupRoomView: React.FC<Props> = ({
 
               <button
                 type="button"
-                disabled={startingGame || !selectedGameMeta.playerCounts.includes(selectedPlayers.length)}
+                disabled={
+                  startingGame ||
+                  !selectedGameMeta.playerCounts.includes(selectedPlayers.length) ||
+                  selectedPlayers.some((uid) => uid !== currentUser.uid && !onlineUids.includes(uid))
+                }
                 onClick={() => void handleStartGame()}
                 className="chautari-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-3 text-xs font-bold disabled:opacity-50"
               >
-                <Play className="h-4 w-4" />
-                {startingGame ? 'खेल खुल्दैछ…' : `${selectedGameMeta.titleNe} सुरु गर्नुहोस्`}
+                <Gamepad2 className="h-4 w-4" />
+                {startingGame ? 'निमन्त्रणा पठाइँदैछ…' : `${selectedGameMeta.titleNe} मा बोलाउनुहोस्`}
               </button>
             </div>
           </div>

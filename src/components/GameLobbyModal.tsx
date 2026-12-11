@@ -10,8 +10,7 @@ import {
   getUserProfile,
   getServerNowMs,
   isUserOnline,
-  sendChatMessage,
-  updateGameRoom,
+  sendLiveGameChallenge,
 } from '../lib/cloudflareService';
 import { createInitialPasaLudoState } from './games/PasaLudoGame';
 import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
@@ -129,30 +128,14 @@ export const GameLobbyModal: React.FC<Props> = ({
         setInviteStatus(`${friend.displayName} अहिले अफलाइन हुनुहुन्छ।`);
         return;
       }
-      const expiresAtMs = getServerNowMs() + 45_000;
-      const gameMeta = GAMES_CATALOG.find((g) => g.id === activeRoom.gameType);
-      const nextRoom = await updateGameRoom(activeRoom, {
-        gameState: {
-          ...activeRoom.gameState,
-          _invite: {
-            toUid: freshFriend.uid,
-            toName: freshFriend.displayName,
-            fromUid: currentUser.uid,
-            fromName: currentUser.displayName,
-            expiresAtMs,
-            preserveRoom: true,
-          },
-        },
+      const res = await sendLiveGameChallenge({
+        targetUid: freshFriend.uid,
+        gameType: activeRoom.gameType,
+        existingRoomId: activeRoom.id,
+        requireInChat: false,
       });
-      await sendChatMessage({
-        sender: currentUser,
-        recipientUid: freshFriend.uid,
-        text: `🎮 ${gameMeta?.titleNe || 'गेम'} खेल्न अनुरोध पठाइयो (Room: ${activeRoom.roomCode})`,
-        inviteRoomId: activeRoom.id,
-        inviteGameType: 'CHALLENGE',
-      });
-      onStartOutgoingChallenge(nextRoom, freshFriend);
-      setInviteStatus(`${freshFriend.displayName} लाई निमन्त्रणा पठाइयो।`);
+      onStartOutgoingChallenge(res.room, freshFriend);
+      setInviteStatus(`${freshFriend.displayName} लाई लाइभ निमन्त्रणा पठाइयो।`);
     } catch (err) {
       setInviteStatus(err instanceof Error ? err.message : 'अनुरोध पठाउन सकिएन।');
     } finally {

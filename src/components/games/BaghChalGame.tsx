@@ -296,7 +296,17 @@ export const BaghChalGame: React.FC<Props> = ({
     return localState;
   }, [mode, room, localState]);
 
-  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+  const forfeitedUids = Array.isArray(
+    (room?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids
+  )
+    ? ((room?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+    : [];
+  const isSpectator = Boolean(
+    mode === 'online' &&
+      room &&
+      currentUser &&
+      (!room.playerUids.includes(currentUser.uid) || forfeitedUids.includes(currentUser.uid))
+  );
 
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
@@ -675,7 +685,11 @@ export const BaghChalGame: React.FC<Props> = ({
                     onClick={onExit}
                     className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
                   >
-                    लबी
+                    {mode === 'online'
+                      ? (room?.gameState as { _groupId?: string } | undefined)?._groupId
+                        ? 'रुममा फर्कनुहोस्'
+                        : 'बाहिर जानुहोस्'
+                      : 'लबी'}
                   </button>
                 </div>
               </div>

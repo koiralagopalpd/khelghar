@@ -20,31 +20,28 @@ import {
   X,
 } from 'lucide-react';
 import {
+  connectUserPresence,
   deleteGameRoom,
-  deleteWaitingRoom,
   fetchAppConfig,
-  fetchRecentThreadMessages,
   getFriendsProfiles,
-  getPairId,
   getRoomById,
   getServerNowMs,
   getUserProfile,
   isUserOnline,
-  joinGameRoomByCode,
   leaveGameRoom,
+  leaveGroupGame,
   listGroupRooms,
-  sendChatMessage,
-  sendInGameChatBurst,
+  reportPresenceState,
+  respondLiveGameChallenge,
   sendGroupRoomChat,
+  sendLiveRoomSignal,
   startGameRoom,
-  subscribeChatMessages,
   subscribeFriendRequests,
   subscribeMyActiveRooms,
   subscribeMyChats,
   subscribePublicWaitingRooms,
   subscribeRoom,
   subscribeUserProfile,
-  toMillis,
   touchUserPresence,
   updateRoomControl,
   updateGameRoom,
@@ -165,7 +162,13 @@ function GameShell() {
   const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(() => {
     try {
       const raw = localStorage.getItem('khelghar.outgoingChallenge');
-      return raw ? JSON.parse(raw) as OutgoingChallenge : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as OutgoingChallenge;
+      if (!parsed?.roomId || (parsed.expiresAtMs && parsed.expiresAtMs <= Date.now())) {
+        localStorage.removeItem('khelghar.outgoingChallenge');
+        return null;
+      }
+      return parsed;
     } catch { return null; }
   });
   const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallenge | null>(null);
@@ -183,16 +186,29 @@ function GameShell() {
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupFriends, setGroupFriends] = useState<UserProfile[]>([]);
   const [groupInviteCount, setGroupInviteCount] = useState(0);
+  const [groupExitBusy, setGroupExitBusy] = useState(false);
   const pendingAuthContinueRef = useRef(false);
   const groupChatLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRoomGroupIdRef = useRef<string | null>(null);
+
+  const activeRoomGroupId = String((activeRoom?.gameState as { _groupId?: string } | undefined)?._groupId || '');
+  if (activeRoomGroupId) {
+    lastRoomGroupIdRef.current = activeRoomGroupId;
+  }
+
+  const activeForfeitedUids = Array.isArray(
+    (activeRoom?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids
+  )
+    ? ((activeRoom?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+    : [];
 
   const isSpectator = Boolean(
-    playMode === 'online' && activeRoom && profile && !activeRoom.playerUids.includes(profile.uid)
+    playMode === 'online' &&
+      activeRoom &&
+      profile &&
+      (!activeRoom.playerUids.includes(profile.uid) || activeForfeitedUids.includes(profile.uid))
   );
 
-  const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
-  const lastSeenThreadAtRef = useRef<Record<string, number>>({});
-  const threadsInitializedRef = useRef(false);
   const bubbleTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const outgoingHandledRef = useRef<string | null>(null);
   const reopenHandledRef = useRef<string | null>(null);
@@ -202,12 +218,23 @@ function GameShell() {
   const lastRoomControlPhaseRef = useRef<string | null>(null);
   const exitLocalDeadlinesRef = useRef<Record<string, number>>({});
   const reopenLocalDeadlinesRef = useRef<Record<string, number>>({});
+  const socialPresenceRef = useRef<{ view: 'none' | 'chat'; targetId: string }>({ view: 'none', targetId: '' });
+  const callPresenceRef = useRef<{ active: boolean; peerUid: string }>({ active: false, peerUid: '' });
 
-  // Whenever a game ends, returns to paused state, or is dismissed, land back on Messenger.
+  // Whenever a game ends, returns to paused state, or is dismissed, land back on its Group Room or Messenger.
   useEffect(() => {
     const previous = previousActiveGameRef.current;
     previousActiveGameRef.current = activeGame;
-    if (previous && !activeGame && profile) setShowSocialDrawer(true);
+    if (previous && !activeGame && profile) {
+      if (lastRoomGroupIdRef.current) {
+        const gid = lastRoomGroupIdRef.current;
+        lastRoomGroupIdRef.current = null;
+        setShowSocialDrawer(false);
+        setActiveGroupId(gid);
+      } else {
+        setShowSocialDrawer(true);
+      }
+    }
   }, [activeGame, profile?.uid]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'success' = 'info') => {
@@ -294,11 +321,20 @@ function GameShell() {
         setShowSocialDrawer(true);
       }
     };
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; detail?: unknown } | undefined;
+      if (data?.type === 'khelghar:open-chat') {
+        setShowSocialDrawer(true);
+        window.dispatchEvent(new CustomEvent('khelghar:open-chat', { detail: data.detail }));
+      }
+    };
     window.addEventListener("khelghar:open-chat", onOpenChat);
     window.addEventListener("khelghar:deep-link", onDeepLink);
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
     return () => {
       window.removeEventListener("khelghar:open-chat", onOpenChat);
       window.removeEventListener("khelghar:deep-link", onDeepLink);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
   }, []);
 
@@ -368,22 +404,36 @@ function GameShell() {
     hasProfile: Boolean(profile),
     exitGame: () => {
       if (isSpectator) {
+        const gid = String((activeRoom?.gameState as { _groupId?: string } | undefined)?._groupId || lastRoomGroupIdRef.current || '');
         setShowExitChoiceModal(false);
         setActiveGame(null);
         setActiveRoom(null);
-        setShowSocialDrawer(true);
         clearActiveSession();
+        if (gid) {
+          lastRoomGroupIdRef.current = null;
+          setShowSocialDrawer(false);
+          setActiveGroupId(gid);
+        } else {
+          setShowSocialDrawer(true);
+        }
         return;
       }
       if (playMode === 'online' && activeRoom && activeRoom.status === 'playing') {
         if (activeControl?.phase !== 'exit_pending') setShowExitChoiceModal(true);
         return;
       }
+      const gid = String((activeRoom?.gameState as { _groupId?: string } | undefined)?._groupId || lastRoomGroupIdRef.current || '');
       setShowExitChoiceModal(false);
       setActiveGame(null);
-      setShowSocialDrawer(true);
       if (activeRoom?.status === 'finished' || activeRoom?.status === 'waiting') setActiveRoom(null);
       clearActiveSession();
+      if (gid) {
+        lastRoomGroupIdRef.current = null;
+        setShowSocialDrawer(false);
+        setActiveGroupId(gid);
+      } else {
+        setShowSocialDrawer(true);
+      }
     },
   };
   const lastBackTapRef = useRef(0);
@@ -641,8 +691,6 @@ function GameShell() {
         setActiveGame(null);
         setOutgoingChallenge(null);
         setIncomingChallenge(null);
-        threadsInitializedRef.current = false;
-        lastSeenThreadAtRef.current = {};
       }
     });
     return () => unsub();
@@ -749,167 +797,210 @@ function GameShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, authUser, authRefreshTick]);
 
-  // Listen to my chat threads for instant incoming Challenges, Rejects, Reopens, Exit Requests & In-Game Bubbles
+  // Listen to live Presence WebSocket + Chat Threads (Inbox) cleanly separated from signaling
   const outgoingRef = useRef(outgoingChallenge);
   outgoingRef.current = outgoingChallenge;
+  const incomingRef = useRef(incomingChallenge);
+  incomingRef.current = incomingChallenge;
+  const reopenWaitingRef = useRef(reopenWaitingRoom);
+  reopenWaitingRef.current = reopenWaitingRoom;
   const activeRoomRef = useRef(activeRoom);
   activeRoomRef.current = activeRoom;
+  const myActiveRoomsRef = useRef(myActiveRooms);
+  myActiveRoomsRef.current = myActiveRooms;
+
+  const syncCombinedPresence = useCallback(() => {
+    const view: 'none' | 'chat' | 'group' | 'game' =
+      activeGame && activeRoom?.id
+        ? 'game'
+        : activeGroupId
+          ? 'group'
+          : socialPresenceRef.current.view;
+    const targetId =
+      view === 'game'
+        ? (activeRoom?.id || '')
+        : view === 'group'
+          ? (activeGroupId || '')
+          : view === 'chat'
+            ? socialPresenceRef.current.targetId
+            : '';
+    reportPresenceState({
+      view,
+      targetId,
+      inCall: callPresenceRef.current.active,
+      callPeerUid: callPresenceRef.current.peerUid,
+      inGame: Boolean(activeRoom || activeGame || outgoingChallenge || incomingChallenge),
+    });
+  }, [activeGame, activeRoom, activeGroupId, outgoingChallenge, incomingChallenge]);
+
+  useEffect(() => {
+    syncCombinedPresence();
+  }, [syncCombinedPresence]);
+
+  useEffect(() => {
+    const onSocialPres = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: 'none' | 'chat'; targetId?: string }>).detail;
+      socialPresenceRef.current = {
+        view: detail?.view === 'chat' ? 'chat' : 'none',
+        targetId: String(detail?.targetId || ''),
+      };
+      syncCombinedPresence();
+    };
+    const onCallState = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; peerUid?: string }>).detail;
+      callPresenceRef.current = {
+        active: Boolean(detail?.active),
+        peerUid: detail?.active ? String(detail?.peerUid || '') : '',
+      };
+      syncCombinedPresence();
+    };
+    window.addEventListener('khelghar:social-presence', onSocialPres);
+    window.addEventListener('khelghar:call-state', onCallState);
+    return () => {
+      window.removeEventListener('khelghar:social-presence', onSocialPres);
+      window.removeEventListener('khelghar:call-state', onCallState);
+    };
+  }, [syncCombinedPresence]);
+
+  useEffect(() => {
+    if (!authReady || !authUser?.emailVerified) return;
+    const unsub = subscribeMyChats(authUser.uid, (threads) => {
+      setChatThreads(threads);
+    });
+    return () => unsub();
+  }, [authReady, authUser?.emailVerified, authUser?.uid]);
 
   useEffect(() => {
     if (!authReady || !authUser?.emailVerified) return;
     const myUid = authUser.uid;
-    const unsub = subscribeMyChats(myUid, async (threads) => {
-      setChatThreads(threads);
-      const serverNow = getServerNowMs();
-      const isInitialSnapshot = !threadsInitializedRef.current;
-      threadsInitializedRef.current = true;
+    const unsub = connectUserPresence(myUid, {
+      onEvent: (pkt) => {
+        if (!pkt || typeof pkt !== 'object') return;
+        const serverNow = getServerNowMs();
 
-      for (const th of threads) {
-        const lastAt = toMillis(th.lastMessageAt);
-        const prevSeenAt = lastSeenThreadAtRef.current[th.id] || 0;
-        lastSeenThreadAtRef.current[th.id] = Math.max(prevSeenAt, lastAt);
-
-        // Inspect every updated thread: its latest message may be mine while
-        // an unseen incoming game challenge is still present in the thread.
-        if (isInitialSnapshot) {
-          if (!lastAt || serverNow - lastAt > 90_000) continue;
-        } else if (lastAt && lastAt < prevSeenAt) {
-          continue;
+        if (pkt.type === 'game:challenge' && pkt.room?.id) {
+          const rm = pkt.room as GameRoom;
+          const unresolvedNow = myActiveRoomsRef.current.some((r) => {
+            if (r.status === 'waiting') return r.id !== outgoingRef.current?.roomId;
+            if (r.status === 'playing') return getRoomControl(r)?.phase !== 'dismissed';
+            return false;
+          });
+          if (unresolvedNow || rm.status !== 'waiting' || rm.playerUids.includes(myUid)) return;
+          const inv = getRoomInvite(rm);
+          if (!inv || (inv as { cancelled?: boolean }).cancelled || inv.toUid !== myUid) return;
+          const serverRemaining = inv.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
+          const localRemaining =
+            serverRemaining > 0 && serverRemaining <= 50_000 ? serverRemaining : 45_000;
+          soundFX.playPlace();
+          setIncomingChallenge({
+            room: rm,
+            fromUid: String(pkt.fromUid || inv.fromUid || rm.hostUid),
+            fromName: String(pkt.fromName || inv.fromName || rm.hostName || 'साथी'),
+            expiresAtMs: Date.now() + localRemaining,
+          });
+          return;
         }
 
-        const msgs = await fetchRecentThreadMessages(th.id, myUid);
-        for (const m of msgs) {
-          if (seenChatMsgIdsRef.current.has(m.id)) continue;
-          seenChatMsgIdsRef.current.add(m.id);
-
-          if (m.senderUid === myUid) continue;
-          const createdMs = toMillis(m.createdAt);
-          const ageMs = createdMs ? Math.max(0, serverNow - createdMs) : 0;
-
-          if (m.inviteGameType === 'INGAME') {
-            if ((!isInitialSnapshot || ageMs <= 20_000) && activeRoomRef.current?.id === m.inviteRoomId) {
-              triggerBubble(m.senderUid, m.text);
-              soundFX.playPlace();
+        if (pkt.type === 'game:challenge-update' && pkt.roomId) {
+          const roomId = String(pkt.roomId);
+          const action = String(pkt.action || '');
+          if (action === 'rejected') {
+            const curOut = outgoingRef.current;
+            if (curOut && curOut.roomId === roomId) {
+              outgoingHandledRef.current = roomId;
+              setOutgoingChallenge(null);
+              showToast(`${curOut.targetUser.displayName} अहिले व्यस्त हुनुहुन्छ (Busy)!`, 'warn');
             }
-            continue;
+          } else if (action === 'cancelled' || action === 'timeout') {
+            if (incomingRef.current?.room.id === roomId) {
+              setIncomingChallenge(null);
+            }
+          } else if (action === 'accepted' && pkt.room) {
+            const acceptedRoom = pkt.room as GameRoom;
+            const curOut = outgoingRef.current;
+            if (curOut && curOut.roomId === roomId) {
+              outgoingHandledRef.current = roomId;
+              setOutgoingChallenge(null);
+              lastRoomControlPhaseRef.current = getRoomControl(acceptedRoom)?.phase ?? 'active';
+              setShowSocialDrawer(false);
+              setShowLobbyModal(false);
+              setActiveRoom(acceptedRoom);
+              setPlayMode('online');
+              setActiveGame(acceptedRoom.gameType);
+            }
           }
+          return;
+        }
 
-          if (m.inviteGameType === 'REJECT') {
-            if (!isInitialSnapshot || ageMs <= 90_000) {
-              const curOut = outgoingRef.current;
-              if (curOut && curOut.roomId === m.inviteRoomId && outgoingHandledRef.current !== curOut.roomId) {
-                outgoingHandledRef.current = curOut.roomId;
-                if (curOut.keepRoomOnTimeout) {
-                  const room = await getRoomById(curOut.roomId);
-                  const invite = getRoomInvite(room);
-                  if (room && invite) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...invite, cancelled: true, response: 'rejected' } } }).catch(() => {});
-                } else {
-                  deleteWaitingRoom(curOut.roomId);
+        if (pkt.type === 'game:room-signal' && pkt.roomId) {
+          const roomId = String(pkt.roomId);
+          const signalType = String(pkt.signalType || '');
+          void getRoomById(roomId)
+            .then((rm) => {
+              if (!rm || getRoomControl(rm)?.phase === 'dismissed') {
+                setMyActiveRooms((prev) => prev.filter((r) => r.id !== roomId));
+                if (activeRoomRef.current?.id === roomId) {
+                  lastRoomControlPhaseRef.current = 'dismissed';
+                  setShowExitChoiceModal(false);
+                  setActiveRoom(null);
+                  setActiveGame(null);
+                  clearActiveSession();
+                  showToast('🗑️ खेल स्थायी रूपमा खारेज (Dismiss) गरियो।', 'warn');
                 }
-                setOutgoingChallenge(null);
-                showToast(`${curOut.targetUser.displayName} अहिले व्यस्त हुनुहुन्छ (Busy)!`, 'warn');
+                if (reopenWaitingRef.current?.room.id === roomId) {
+                  reopenHandledRef.current = roomId;
+                  setReopenWaitingRoom(null);
+                }
+                return;
               }
-            }
-            continue;
-          }
-
-          if (m.inviteGameType === 'CHALLENGE' && m.inviteRoomId) {
-            if (isInitialSnapshot && ageMs > 50_000) continue;
-            let rm: GameRoom | null = null;
-            try {
-              rm = await getRoomById(m.inviteRoomId);
-            } catch {
-              // Do not permanently mark a challenge as handled if room lookup
-              // briefly fails; the next chat poll will retry it.
-              seenChatMsgIdsRef.current.delete(m.id);
-              continue;
-            }
-            if (!rm) {
-              seenChatMsgIdsRef.current.delete(m.id);
-              continue;
-            }
-            if (rm.status !== 'waiting' || rm.playerUids.includes(myUid)) continue;
-            const inv = getRoomInvite(rm);
-            if (!inv) {
-              seenChatMsgIdsRef.current.delete(m.id);
-              continue;
-            }
-            if ((inv as any).cancelled || inv.toUid !== myUid) continue;
-            const serverRemaining = inv.expiresAtMs ? inv.expiresAtMs - serverNow : 45_000;
-            const localRemaining =
-              serverRemaining > 0 && serverRemaining <= 50_000 ? serverRemaining : 45_000;
-            soundFX.playPlace();
-            setIncomingChallenge({
-              room: rm,
-              fromUid: m.senderUid,
-              fromName: m.senderName,
-              expiresAtMs: Date.now() + localRemaining,
-            });
-            continue;
-          }
-
-          if (m.inviteGameType === 'EXIT_REQ' && m.inviteRoomId) {
-            if (isInitialSnapshot && ageMs > 50_000) continue;
-            const rm = await getRoomById(m.inviteRoomId);
-            const ctrl = getRoomControl(rm);
-            if (
-              rm &&
-              rm.status === 'playing' &&
-              ctrl?.phase === 'exit_pending' &&
-              ctrl.exitRequestedByUid !== myUid
-            ) {
-              soundFX.playPlace();
+              const ctrl = getRoomControl(rm);
+              if (signalType === 'exit_req' && rm.status === 'playing' && ctrl?.phase === 'exit_pending' && ctrl.exitRequestedByUid !== myUid) {
+                soundFX.playPlace();
+                setMyActiveRooms((prev) => [rm, ...prev.filter((r) => r.id !== rm.id)]);
+                return;
+              }
+              if (signalType === 'reopen_req' && rm.status === 'playing' && ctrl?.phase === 'reopen_pending' && ctrl.reopenRequestedByUid !== myUid) {
+                soundFX.playPlace();
+                setMyActiveRooms((prev) => [rm, ...prev.filter((r) => r.id !== rm.id)]);
+                return;
+              }
               setMyActiveRooms((prev) => [rm, ...prev.filter((r) => r.id !== rm.id)]);
-            }
-            continue;
-          }
-
-          if (m.inviteGameType === 'REOPEN_REQ' && m.inviteRoomId) {
-            if (isInitialSnapshot && ageMs > 50_000) continue;
-            const rm = await getRoomById(m.inviteRoomId);
-            const ctrl = getRoomControl(rm);
-            if (
-              rm &&
-              rm.status === 'playing' &&
-              ctrl?.phase === 'reopen_pending' &&
-              ctrl.reopenRequestedByUid !== myUid
-            ) {
-              soundFX.playPlace();
-              setMyActiveRooms((prev) => [rm, ...prev.filter((r) => r.id !== rm.id)]);
-            }
-            continue;
-          }
+              if (signalType === 'pause' && ctrl?.phase === 'paused' && activeRoomRef.current?.id === rm.id) {
+                lastRoomControlPhaseRef.current = 'paused';
+                setShowExitChoiceModal(false);
+                setActiveRoom(null);
+                setActiveGame(null);
+                setShowLobbyModal(false);
+                clearActiveSession();
+                showToast('⏸️ खेल Pause गरियो — पछि Replay बाट फेरि खोल्न सक्नुहुन्छ।', 'info');
+              } else if (signalType === 'cancel_exit' && ctrl?.phase === 'active' && activeRoomRef.current?.id === rm.id) {
+                lastRoomControlPhaseRef.current = 'active';
+                setActiveRoom(rm);
+                showToast('▶️ बाहिरिने अनुरोध अस्वीकार गरियो — खेल जारी छ!', 'info');
+              } else if (signalType === 'reopen_accept' && ctrl?.phase === 'active' && reopenWaitingRef.current?.room.id === rm.id) {
+                reopenHandledRef.current = rm.id;
+                setReopenWaitingRoom(null);
+                lastRoomControlPhaseRef.current = 'active';
+                setShowSocialDrawer(false);
+                setShowLobbyModal(false);
+                setActiveRoom(rm);
+                setPlayMode('online');
+                setActiveGame(rm.gameType);
+                showToast('✅ खेल फेरि सुरु भयो!', 'success');
+              } else if ((signalType === 'reopen_reject' || signalType === 'reopen_timeout') && ctrl?.phase === 'paused' && reopenWaitingRef.current?.room.id === rm.id) {
+                reopenHandledRef.current = rm.id;
+                setReopenWaitingRoom(null);
+                if (signalType === 'reopen_reject') {
+                  showToast(`${pkt.fromName || 'खेलाडी'} ले Replay अनुरोध अस्वीकार गर्नुभयो। खेल Paused सूचीमा सुरक्षित छ।`, 'warn');
+                }
+              }
+            })
+            .catch(() => {});
         }
-      }
+      },
     });
     return () => unsub();
-  }, [authReady, authUser, showToast, triggerBubble]);
-
-  // Direct fast subscription on all opponent chat threads while playing online (2P and 4P instant In-Game Bubbles)
-  useEffect(() => {
-    if (!profile || !activeRoom || activeRoom.players.length < 2) return;
-    const others = activeRoom.players.filter((p) => p.uid !== profile.uid);
-    if (others.length === 0) return;
-    const roomId = activeRoom.id;
-    const unsubs = others.map((other) => {
-      const chatId = getPairId(profile.uid, other.uid);
-      return subscribeChatMessages(chatId, profile.uid, (msgs) => {
-        const serverNow = getServerNowMs();
-        for (const m of msgs) {
-          if (seenChatMsgIdsRef.current.has(m.id)) continue;
-          seenChatMsgIdsRef.current.add(m.id);
-          if (m.senderUid === profile.uid) continue;
-          const createdMs = toMillis(m.createdAt);
-          const ageMs = createdMs ? Math.max(0, serverNow - createdMs) : 0;
-          if (m.inviteGameType === 'INGAME' && m.inviteRoomId === roomId && ageMs <= 20_000) {
-            triggerBubble(m.senderUid, m.text);
-            soundFX.playPlace();
-          }
-        }
-      });
-    });
-    return () => unsubs.forEach((u) => u());
-  }, [profile, activeRoom?.id, activeRoom?.players, triggerBubble]);
+  }, [authReady, authUser?.emailVerified, authUser?.uid, showToast]);
 
   // Subscribe to Outgoing Challenge Room: auto-start when B joins!
   useEffect(() => {
@@ -951,13 +1042,6 @@ function GameShell() {
         cleanState._roomControl = { phase: 'active' };
         try {
           await startGameRoom(rm.id, cleanState);
-          await sendChatMessage({
-            sender: profile,
-            recipientUid: targetUser.uid,
-            text: `✅ ${targetUser.displayName} ले खेल स्वीकार गर्नुभयो — खेल सुरु भयो!`,
-            inviteRoomId: rm.id,
-            inviteGameType: 'PLAYED',
-          }).catch(() => {});
           setOutgoingChallenge(null);
           lastRoomControlPhaseRef.current = 'active';
           setShowSocialDrawer(false);
@@ -981,7 +1065,7 @@ function GameShell() {
     return () => unsub();
   }, [outgoingChallenge, profile]);
 
-  // Outgoing Challenge 45s timeout -> "b ले answer दिएन" + log in chat
+  // Outgoing Challenge 45s timeout -> notify via presence/room API cleanly (never write chat_messages)
   useEffect(() => {
     if (!outgoingChallenge || !profile) return;
     if (nowTick < outgoingChallenge.expiresAtMs) return;
@@ -991,20 +1075,7 @@ function GameShell() {
     const { roomId, targetUser } = outgoingChallenge;
     setOutgoingChallenge(null);
     void (async () => {
-      if (outgoingChallenge.keepRoomOnTimeout) {
-        const room = await getRoomById(roomId);
-        const invite = getRoomInvite(room);
-        if (room && invite) await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...invite, cancelled: true, response: 'timeout' } } }).catch(() => {});
-      } else {
-        deleteWaitingRoom(roomId);
-      }
-      sendChatMessage({
-        sender: profile,
-        recipientUid: targetUser.uid,
-        text: `⌛ ${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`,
-        inviteRoomId: roomId,
-        inviteGameType: 'TIMEOUT',
-      }).catch(() => {});
+      await respondLiveGameChallenge({ roomId, action: 'timeout' }).catch(() => {});
       showToast(`${targetUser.displayName} ले ४५ सेकेन्डमा जवाफ दिनुभएन।`, 'warn');
     })();
   }, [nowTick, outgoingChallenge, profile, showToast]);
@@ -1037,10 +1108,17 @@ function GameShell() {
     } catch { setGroupRoomMessages([]); }
     const unsub = subscribeRoom(activeRoom.id, (updated) => {
       if (!updated) {
+        const hadGroupId = String(lastRoomGroupIdRef.current || '');
         setShowExitChoiceModal(false);
         setActiveRoom(null);
         setActiveGame(null);
         clearActiveSession();
+        if (hadGroupId) {
+          lastRoomGroupIdRef.current = null;
+          setShowSocialDrawer(false);
+          setActiveGroupId(hadGroupId);
+          showToast('🛑 खेल बन्द गरियो।', 'info');
+        }
         return;
       }
       const ctrl = getRoomControl(updated);
@@ -1090,6 +1168,7 @@ function GameShell() {
         return next;
       });
       triggerBubble(message.senderUid, message.text);
+      soundFX.playPlace();
     });
     return () => unsub();
   }, [activeRoom?.id, authUser, showToast, profile?.uid, triggerBubble]);
@@ -1127,21 +1206,11 @@ function GameShell() {
 
         const requestedAction = freshCtrl.exitAction ?? 'pause';
         if (requestedAction === 'dismiss') {
+          await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'dismiss' }).catch(() => {});
           // A timeout-Dismiss must remove the Cloudflare room record, not only
           // mark it finished (finished rooms can reappear in stale clients).
           await deleteGameRoom(fresh.id);
           setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
-          fresh.players
-            .filter((p) => p.uid !== profile.uid)
-            .forEach((o) => {
-              sendChatMessage({
-                sender: profile,
-                recipientUid: o.uid,
-                text: `🗑️ ४५ सेकेन्डमा जवाफ नआएकाले खेल स्वतः खारेज (Dismiss) भयो (Room: ${fresh.roomCode})।`,
-                inviteRoomId: fresh.id,
-                inviteGameType: 'DISMISS',
-              }).catch(() => {});
-            });
           lastRoomControlPhaseRef.current = 'dismissed';
           if (activeRoomRef.current?.id === fresh.id) {
             setActiveRoom(null);
@@ -1161,17 +1230,7 @@ function GameShell() {
             },
             statusOverride: 'playing',
           });
-          fresh.players
-            .filter((p) => p.uid !== profile.uid)
-            .forEach((o) => {
-              sendChatMessage({
-                sender: profile,
-                recipientUid: o.uid,
-                text: `⏸️ ४५ सेकेन्डमा जवाफ नआएकाले खेल स्वतः Pause भयो (Room: ${fresh.roomCode})।`,
-                inviteRoomId: fresh.id,
-                inviteGameType: 'PAUSE',
-              }).catch(() => {});
-            });
+          await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'pause' }).catch(() => {});
           lastRoomControlPhaseRef.current = 'paused';
           if (activeRoomRef.current?.id === fresh.id) {
             setActiveRoom(null);
@@ -1271,17 +1330,7 @@ function GameShell() {
             gameState: { ...(fresh.gameState || {}), _roomControl: pausedCtrl },
           };
           setMyActiveRooms((prev) => [pausedRoom, ...prev.filter((r) => r.id !== pausedRoom.id)]);
-          fresh.players
-            .filter((p) => p.uid !== profile.uid)
-            .forEach((o) => {
-              sendChatMessage({
-                sender: profile,
-                recipientUid: o.uid,
-                text: `⌛ Replay अनुरोधमा ४५ सेकेन्डसम्म जवाफ नआएकाले अनुरोध समाप्त भयो। खेल Paused सूचीमा सुरक्षित छ।`,
-                inviteRoomId: fresh.id,
-                inviteGameType: 'REOPEN_TIMEOUT',
-              }).catch(() => {});
-            });
+          void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'reopen_timeout' }).catch(() => {});
         }
       } catch {
         // Ignore
@@ -1322,17 +1371,7 @@ function GameShell() {
             gameState: { ...(fresh.gameState || {}), _roomControl: pausedCtrl },
           };
           setMyActiveRooms((prev) => [pausedRoom, ...prev.filter((r) => r.id !== pausedRoom.id)]);
-          fresh.players
-            .filter((p) => p.uid !== profile.uid)
-            .forEach((o) => {
-              sendChatMessage({
-                sender: profile,
-                recipientUid: o.uid,
-                text: `⌛ Replay अनुरोधमा जवाफ नआएकाले अनुरोध समाप्त भयो। खेल Paused सूचीमा सुरक्षित छ।`,
-                inviteRoomId: fresh.id,
-                inviteGameType: 'REOPEN_TIMEOUT',
-              }).catch(() => {});
-            });
+          void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'reopen_timeout' }).catch(() => {});
         }
       } catch {
         // Ignore
@@ -1396,6 +1435,8 @@ function GameShell() {
         return;
       }
       lastRoomControlPhaseRef.current = ctrl?.phase ?? 'active';
+      const roomGid = String((fresh.gameState as { _groupId?: string } | undefined)?._groupId || '');
+      if (roomGid) lastRoomGroupIdRef.current = roomGid;
       setActiveRoom(fresh);
       if (fresh.status === 'playing') {
         setPlayMode('online');
@@ -1485,20 +1526,7 @@ function GameShell() {
         exitLocalDeadlinesRef.current[`${updatedLocal.id}_${exitExpiresAtMs}`] = Date.now() + 45_000;
         lastRoomControlPhaseRef.current = 'exit_pending';
         setActiveRoom(updatedLocal);
-
-        const others = fresh.players.filter((p) => p.uid !== profile.uid);
-        others.forEach((o) => {
-          sendChatMessage({
-            sender: profile,
-            recipientUid: o.uid,
-            text:
-              exitAction === 'dismiss'
-                ? `🗑️ ${profile.displayName} ले खेल खारेज (Dismiss) गर्न अनुरोध पठाउनुभयो (Room: ${fresh.roomCode})।`
-                : `⏸️ ${profile.displayName} ले खेल रोक्न (Pause) अनुरोध पठाउनुभयो (Room: ${fresh.roomCode})।`,
-            inviteRoomId: fresh.id,
-            inviteGameType: 'EXIT_REQ',
-          }).catch(() => {});
-        });
+        void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'exit_req', data: { exitAction } }).catch(() => {});
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : 'बाहिरिने अनुरोध पठाउन समस्या भयो।',
@@ -1538,24 +1566,14 @@ function GameShell() {
       }
       if (ctrl?.phase !== 'exit_pending') return;
 
-      const others = fresh.players.filter((p) => p.uid !== profile.uid);
-
       if (acceptRequest) {
         const requestedAction = ctrl.exitAction ?? 'pause';
         if (requestedAction === 'dismiss') {
           lastRoomControlPhaseRef.current = 'dismissed';
+          await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'dismiss' }).catch(() => {});
           // Accepting Dismiss permanently deletes the shared room.
           await deleteGameRoom(fresh.id);
           setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
-          others.forEach((o) => {
-            sendChatMessage({
-              sender: profile,
-              recipientUid: o.uid,
-              text: `🗑️ ${profile.displayName} ले Dismiss अनुरोध स्वीकार गर्नुभयो — खेल खारेज गरियो।`,
-              inviteRoomId: fresh.id,
-              inviteGameType: 'DISMISS',
-            }).catch(() => {});
-          });
           if (activeRoomRef.current?.id === fresh.id) {
             setActiveRoom(null);
             setActiveGame(null);
@@ -1583,15 +1601,7 @@ function GameShell() {
                 : r
             )
           );
-          others.forEach((o) => {
-            sendChatMessage({
-              sender: profile,
-              recipientUid: o.uid,
-              text: `⏸️ ${profile.displayName} ले Pause स्वीकार गर्नुभयो — खेल रोकियो।`,
-              inviteRoomId: fresh.id,
-              inviteGameType: 'PAUSE',
-            }).catch(() => {});
-          });
+          await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'pause' }).catch(() => {});
           if (activeRoomRef.current?.id === fresh.id) {
             setActiveRoom(null);
             setActiveGame(null);
@@ -1610,15 +1620,7 @@ function GameShell() {
           control: resumeControl,
           statusOverride: 'playing',
         });
-        others.forEach((o) => {
-          sendChatMessage({
-            sender: profile,
-            recipientUid: o.uid,
-            text: `▶️ ${profile.displayName} ले बाहिरिने अनुरोध अस्वीकार गर्नुभयो — खेल जारी छ!`,
-            inviteRoomId: fresh.id,
-            inviteGameType: 'CANCEL_EXIT',
-          }).catch(() => {});
-        });
+        void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'cancel_exit' }).catch(() => {});
         const resumedRoom: GameRoom = {
           ...fresh,
           moveCount: fresh.moveCount + 1,
@@ -1709,15 +1711,7 @@ function GameShell() {
         statusOverride: 'playing',
       });
 
-      others.forEach((o) => {
-        sendChatMessage({
-          sender: profile,
-          recipientUid: o.uid,
-          text: `🔄 ${profile.displayName} ले रोकिएको खेल फेरि खेल्न अनुरोध पठाउनुभयो (Room: ${fresh.roomCode})।`,
-          inviteRoomId: fresh.id,
-          inviteGameType: 'REOPEN_REQ',
-        }).catch(() => {});
-      });
+      void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'reopen_req' }).catch(() => {});
 
       reopenHandledRef.current = null;
       setShowLobbyModal(false);
@@ -1746,8 +1740,6 @@ function GameShell() {
       }
       if (ctrl?.phase !== 'reopen_pending') return;
 
-      const others = fresh.players.filter((p) => p.uid !== profile.uid);
-
       if (accept) {
         const activeCtrl: RoomControlMeta = {
           phase: 'active',
@@ -1759,15 +1751,7 @@ function GameShell() {
           control: activeCtrl,
           statusOverride: 'playing',
         });
-        others.forEach((o) => {
-          sendChatMessage({
-            sender: profile,
-            recipientUid: o.uid,
-            text: `▶️ ${profile.displayName} ले Replay स्वीकार गर्नुभयो — खेल फेरि सुरु भयो (Room: ${fresh.roomCode})!`,
-            inviteRoomId: fresh.id,
-            inviteGameType: 'REOPEN',
-          }).catch(() => {});
-        });
+        await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'reopen_accept' }).catch(() => {});
         const activeAgain: GameRoom = {
           ...fresh,
           moveCount: fresh.moveCount + 1,
@@ -1792,15 +1776,7 @@ function GameShell() {
           control: pausedCtrl,
           statusOverride: 'playing',
         });
-        others.forEach((o) => {
-          sendChatMessage({
-            sender: profile,
-            recipientUid: o.uid,
-            text: `⛔ ${profile.displayName} ले Replay अनुरोध अस्वीकार गर्नुभयो।`,
-            inviteRoomId: fresh.id,
-            inviteGameType: 'REOPEN_REJECT',
-          }).catch(() => {});
-        });
+        await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'reopen_reject' }).catch(() => {});
         const backPaused: GameRoom = {
           ...fresh,
           moveCount: fresh.moveCount + 1,
@@ -1860,13 +1836,44 @@ function GameShell() {
     }
   };
 
+  const closeGameAndReturn = useCallback((targetRoom?: GameRoom | null) => {
+    const roomObj = targetRoom ?? activeRoomRef.current;
+    const gid = String((roomObj?.gameState as { _groupId?: string } | undefined)?._groupId || lastRoomGroupIdRef.current || '');
+    setShowExitChoiceModal(false);
+    setActiveGame(null);
+    setActiveRoom(null);
+    clearActiveSession();
+    if (gid) {
+      lastRoomGroupIdRef.current = null;
+      setShowSocialDrawer(false);
+      setActiveGroupId(gid);
+    } else {
+      setShowSocialDrawer(true);
+    }
+  }, []);
+
+  const handleGroupGameExitAction = async (mode: 'forfeit' | 'dismiss') => {
+    const gid = String((activeRoom?.gameState as { _groupId?: string } | undefined)?._groupId || lastRoomGroupIdRef.current || '');
+    if (!gid || groupExitBusy) return;
+    setGroupExitBusy(true);
+    try {
+      await leaveGroupGame(gid, mode);
+      setMyActiveRooms((prev) => prev.filter((r) => r.id !== activeRoom?.id));
+      closeGameAndReturn(activeRoom);
+      showToast(
+        mode === 'dismiss' ? '🛑 खेल बन्द गरी Group मा फर्काइयो।' : '🏳️ खेल छोडेर Group मा फर्किनुभयो।',
+        'info'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'कारबाही सफल भएन।', 'warn');
+    } finally {
+      setGroupExitBusy(false);
+    }
+  };
+
   const handleExitGame = () => {
     if (isSpectator) {
-      setShowExitChoiceModal(false);
-      setActiveGame(null);
-      setActiveRoom(null);
-      setShowSocialDrawer(true);
-      clearActiveSession();
+      closeGameAndReturn(activeRoom);
       return;
     }
     if (playMode === 'online' && activeRoom && activeRoom.status === 'playing') {
@@ -1874,13 +1881,20 @@ function GameShell() {
       setShowExitChoiceModal(true);
       return;
     }
+    const gid = String((activeRoom?.gameState as { _groupId?: string } | undefined)?._groupId || lastRoomGroupIdRef.current || '');
     setShowExitChoiceModal(false);
     setActiveGame(null);
-    setShowSocialDrawer(true);
     if (activeRoom?.status === 'finished' || activeRoom?.status === 'waiting') {
       setActiveRoom(null);
     }
     clearActiveSession();
+    if (gid) {
+      lastRoomGroupIdRef.current = null;
+      setShowSocialDrawer(false);
+      setActiveGroupId(gid);
+    } else {
+      setShowSocialDrawer(true);
+    }
   };
 
   useEffect(() => {
@@ -1916,8 +1930,10 @@ function GameShell() {
     setIncomingChallenge(null);
     setShowSocialDrawer(false);
     try {
-      const joined = await joinGameRoomByCode(room.id, profile);
-      lastRoomControlPhaseRef.current = 'active';
+      const res = await respondLiveGameChallenge({ roomId: room.id, action: 'accept' });
+      const joined = res.room || (await getRoomById(room.id));
+      if (!joined) throw new Error('खेल कोठा उपलब्ध छैन।');
+      lastRoomControlPhaseRef.current = getRoomControl(joined)?.phase ?? 'active';
       setActiveRoom(joined);
       setPlayMode('online');
       setActiveGame(joined.gameType);
@@ -1929,24 +1945,10 @@ function GameShell() {
 
   const handleRejectIncomingChallenge = async () => {
     if (!incomingChallenge || !profile) return;
-    const { room, fromUid } = incomingChallenge;
+    const { room } = incomingChallenge;
     setIncomingChallenge(null);
-    // Reject is terminal: remove the shared waiting room so neither player
-    // can see it in Pending Games or receive the same challenge again.
-    await sendChatMessage({
-      sender: profile,
-      recipientUid: fromUid,
-      text: `⛔ ${profile.displayName} ले खेल अनुरोध अस्वीकार गर्नुभयो।`,
-      inviteRoomId: room.id,
-      inviteGameType: 'REJECT',
-    }).catch(() => {});
-    const inviteMeta = getRoomInvite(room);
-    if ((inviteMeta as any)?.preserveRoom) {
-      await updateGameRoom(room, { gameState: { ...room.gameState, _invite: { ...inviteMeta, cancelled: true, response: 'rejected' } } }).catch(() => {});
-    } else {
-      await deleteWaitingRoom(room.id).catch(() => {});
-      setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
-    }
+    await respondLiveGameChallenge({ roomId: room.id, action: 'reject' }).catch(() => {});
+    setMyActiveRooms((prev) => prev.filter((r) => r.id !== room.id));
   };
 
   const handleSendInGameChat = useCallback(
@@ -1954,20 +1956,18 @@ function GameShell() {
       const myKey = profile?.uid || 'local';
       triggerBubble(myKey, text);
       if (playMode === 'online' && activeRoom && profile) {
-        if (activeRoom.maxPlayers > 2) {
+        if (activeRoom.maxPlayers > 2 || Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId)) {
           const message = { id: crypto.randomUUID(), senderUid: profile.uid, senderName: profile.displayName, text: text.slice(0,240), createdAt: Date.now() };
           setGroupRoomMessages((previous) => {
             const next = [...previous, message].slice(-100);
             try { localStorage.setItem('khelghar.groupchat.' + activeRoom.id, JSON.stringify(next)); } catch {}
             return next;
           });
-          void sendGroupRoomChat(activeRoom.id, text).catch(() => showToast('सन्देश पठाउन सकिएन।', 'warn'));
-        } else {
-          sendInGameChatBurst({ sender: profile, room: activeRoom, text }).catch(() => {});
         }
+        void sendGroupRoomChat(activeRoom.id, text).catch(() => {});
       }
     },
-    [playMode, activeRoom, profile, triggerBubble, showToast]
+    [playMode, activeRoom, profile, triggerBubble]
   );
 
   const outgoingSecondsLeft = outgoingChallenge
@@ -2190,7 +2190,7 @@ function GameShell() {
               onSendInGameChat={handleSendInGameChat}
             />
           )}
-          {playMode === 'online' && activeRoom?.status === 'waiting' && (
+          {playMode === 'online' && activeRoom?.status === 'waiting' && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
               <span className="text-[11px] font-semibold text-emerald-100 whitespace-nowrap">
                 ⏳ Waiting {activeRoom.players.length}/{activeRoom.maxPlayers}
@@ -2206,47 +2206,97 @@ function GameShell() {
         </main>
       ) : null}
 
-      {/* Player A: Choose Exit Type (Pause vs Dismiss) Modal */}
-      {showExitChoiceModal && playMode === 'online' && activeRoom && (
-        <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
-            <PauseCircle className="w-8 h-8 text-emerald-300 mx-auto" />
-            <div className="space-y-1">
-              <h3 className="font-display text-lg font-bold text-emerald-100">
-                खेलबाट कसरी बाहिरिने?
-              </h3>
-              <p className="text-xs text-slate-300">
-                तपाईंको अनुरोध अर्को खेलाडीको स्क्रिनमा जानेछ (४५ सेकेन्ड समय)।
-              </p>
+      {/* Player A: Choose Exit Type (Group Forfeit/Close vs 1v1 45s Pause/Dismiss) Modal */}
+      {showExitChoiceModal && playMode === 'online' && activeRoom && (() => {
+        const exitGroupId = String((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId || '');
+        if (exitGroupId) {
+          return (
+            <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
+              <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+                <LogOut className="w-8 h-8 text-amber-300 mx-auto" />
+                <div className="space-y-1">
+                  <h3 className="font-display text-lg font-bold text-emerald-100">
+                    खेल बीचमै छोडेर Group मा फर्कने?
+                  </h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    तपाईं छोड्नुभएमा २ खेलाडी खेलमा अर्को साथी विजयी हुनुहुन्छ; ३–४ खेलाडी लुडोमा बाँकीको खेल जारी रहन्छ।
+                  </p>
+                </div>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={groupExitBusy}
+                    onClick={() => void handleGroupGameExitAction('forfeit')}
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>खेल छोडेर Group मा फर्कनुहोस्</span>
+                  </button>
+                  {activeRoom.hostUid === profile?.uid && (
+                    <button
+                      type="button"
+                      disabled={groupExitBusy}
+                      onClick={() => void handleGroupGameExitAction('dismiss')}
+                      className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>सबैका लागि खेल बन्द गर्नुहोस्</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={groupExitBusy}
+                    onClick={() => setShowExitChoiceModal(false)}
+                    className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer"
+                  >
+                    खेलमै फर्कनुहोस् (रद्द)
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleRequestOnlineExit('pause')}
-                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <PauseCircle className="w-4 h-4" />
-                <span>खेल रोक्नुहोस् (Pause अनुरोध — पछि Replay गर्न मिल्ने)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRequestOnlineExit('dismiss')}
-                className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>खेल खारेज गर्नुहोस् (Dismiss अनुरोध — सधैँका लागि बन्द)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExitChoiceModal(false)}
-                className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer"
-              >
-                खेलमै फर्कनुहोस् (रद्द)
-              </button>
+          );
+        }
+        return (
+          <div className="fixed inset-0 z-[85] bg-black/80 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm bg-[#141E2B] border border-emerald-400/40 rounded-2xl p-5 text-center space-y-4 shadow-2xl">
+              <PauseCircle className="w-8 h-8 text-emerald-300 mx-auto" />
+              <div className="space-y-1">
+                <h3 className="font-display text-lg font-bold text-emerald-100">
+                  खेलबाट कसरी बाहिरिने?
+                </h3>
+                <p className="text-xs text-slate-300">
+                  तपाईंको अनुरोध अर्को खेलाडीको स्क्रिनमा जानेछ (४५ सेकेन्ड समय)।
+                </p>
+              </div>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleRequestOnlineExit('pause')}
+                  className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <PauseCircle className="w-4 h-4" />
+                  <span>खेल रोक्नुहोस् (Pause अनुरोध — पछि Replay गर्न मिल्ने)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRequestOnlineExit('dismiss')}
+                  className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>खेल खारेज गर्नुहोस् (Dismiss अनुरोध — सधैँका लागि बन्द)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExitChoiceModal(false)}
+                  className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer"
+                >
+                  खेलमै फर्कनुहोस् (रद्द)
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Player A: Waiting 45s on Sent Exit (Pause or Dismiss) Request */}
       {playMode === 'online' &&
@@ -2348,7 +2398,7 @@ function GameShell() {
               type="button"
               onClick={() => {
                 outgoingHandledRef.current = outgoingChallenge.roomId;
-                deleteWaitingRoom(outgoingChallenge.roomId);
+                void respondLiveGameChallenge({ roomId: outgoingChallenge.roomId, action: 'cancel' }).catch(() => {});
                 setOutgoingChallenge(null);
               }}
               className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200 cursor-pointer"
@@ -2546,13 +2596,13 @@ function GameShell() {
         qrOpenSignal={qrOpenSignal}
       />
 
-      {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
+      {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
         <button type="button" onClick={() => setShowSocialDrawer(true)}
           className="fixed right-3 top-20 z-[75] flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
           👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
         </button>
       )}
-      {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && (
+      {playMode === 'online' && activeRoom && (activeRoom.maxPlayers > 2 || Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId)) && (
         <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
           {showGroupRoomChat && (
             <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 shadow-2xl backdrop-blur-md">
@@ -2679,6 +2729,8 @@ function GameShell() {
           wallpaperQuota={appConfig?.wallpaperQuota || null}
           onSelectRoomWallpaper={(wallpaperId, roomKey) => handleSelectWallpaper(wallpaperId, roomKey)}
           onOpenGameRoom={(room) => {
+            const gid = activeGroupId || String((room.gameState as { _groupId?: string } | undefined)?._groupId || '');
+            if (gid) lastRoomGroupIdRef.current = gid;
             setActiveGroupId(null);
             void handleEnterRoom(room);
           }}

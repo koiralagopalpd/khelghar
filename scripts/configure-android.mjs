@@ -788,6 +788,82 @@ public final class IncomingCallHelper {
         } catch (Throwable ignored) {
         }
     }
+
+    private static final int CHAT_SUMMARY_NOTIFICATION_ID = 9201;
+
+    public static void showChatSummaryNotification(
+        Context context,
+        String chatId,
+        String actorUid,
+        String senderName,
+        String preview,
+        int unreadCount
+    ) {
+        if (context == null || chatId == null || chatId.trim().isEmpty()) return;
+        Context appCtx = context.getApplicationContext();
+        ensureNotificationChannels(appCtx);
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+        }
+
+        String cleanChatId = chatId.trim();
+        String safeSender = (senderName != null && !senderName.trim().isEmpty()) ? senderName.trim() : "साथी";
+        String safePreview = (preview != null && !preview.trim().isEmpty()) ? preview.trim() : "नयाँ सन्देश";
+        String bodyText = unreadCount > 1
+            ? ("(" + unreadCount + " नयाँ सन्देश) · " + safePreview)
+            : safePreview;
+
+        Intent openIntent = new Intent(appCtx, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        openIntent.putExtra("pendingAction", "open_chat");
+        openIntent.putExtra("chatId", cleanChatId);
+        if (actorUid != null && !actorUid.trim().isEmpty()) {
+            openIntent.putExtra("actorUid", actorUid.trim());
+        }
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int reqCode = Math.abs(("open_chat_" + cleanChatId).hashCode());
+        PendingIntent openPi = PendingIntent.getActivity(appCtx, reqCode, openIntent, piFlags);
+
+        int statIcon = appCtx.getResources().getIdentifier("ic_stat_chautari", "drawable", appCtx.getPackageName());
+        if (statIcon == 0) statIcon = appCtx.getApplicationInfo().icon;
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, MESSAGES_CHANNEL_ID)
+            .setSmallIcon(statIcon)
+            .setContentTitle(safeSender)
+            .setContentText(bodyText)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setNumber(Math.max(1, unreadCount))
+            .setContentIntent(openPi);
+
+        try {
+            NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify("chat_" + cleanChatId, CHAT_SUMMARY_NOTIFICATION_ID, builder.build());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void dismissChatNotification(Context context, String chatId) {
+        if (context == null || chatId == null || chatId.trim().isEmpty()) return;
+        Context appCtx = context.getApplicationContext();
+        try {
+            NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel("chat_" + chatId.trim(), CHAT_SUMMARY_NOTIFICATION_ID);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 }
 `;
 
@@ -1598,6 +1674,23 @@ public class GChautariMessagingService extends MessagingService {
             } else if ("call_ended".equals(type)) {
                 String callId = data.get("callId");
                 IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, true);
+            } else if ("chat_message".equals(type)) {
+                String chatId = data.get("chatId");
+                String actorUid = data.get("actorUid");
+                String senderName = data.get("senderName");
+                if (senderName == null || senderName.isEmpty()) senderName = data.get("title");
+                String preview = data.get("preview");
+                if (preview == null || preview.isEmpty()) preview = data.get("body");
+                int unreadCount = 1;
+                try {
+                    String rawCount = data.get("unreadCount");
+                    if (rawCount != null && !rawCount.isEmpty()) unreadCount = Math.max(1, Integer.parseInt(rawCount));
+                } catch (Throwable ignored) {
+                }
+                IncomingCallHelper.showChatSummaryNotification(getApplicationContext(), chatId, actorUid, senderName, preview, unreadCount);
+            } else if ("dismiss_chat_push".equals(type)) {
+                String chatId = data.get("chatId");
+                IncomingCallHelper.dismissChatNotification(getApplicationContext(), chatId);
             }
         } catch (Throwable ignored) {
         }
@@ -3091,6 +3184,14 @@ public class MainActivity extends BridgeActivity {
                     openAppSettings();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void clearChatPush(final String chatId) {
+            try {
+                IncomingCallHelper.dismissChatNotification(getApplicationContext(), chatId);
+            } catch (Throwable ignored) {
+            }
         }
 
         @JavascriptInterface

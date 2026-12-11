@@ -92,12 +92,21 @@ function getValidKaudiMoves(state: KaudiLudoState, seat: number, roll: number): 
   return valid;
 }
 
+function nextActiveSeat(currentSeat: number, playerCount: number, forfeitedSeats: number[]): number {
+  for (let i = 1; i <= playerCount; i++) {
+    const candidate = (currentSeat + i) % playerCount;
+    if (!forfeitedSeats.includes(candidate)) return candidate;
+  }
+  return (currentSeat + 1) % playerCount;
+}
+
 function applyKaudiMove(
   state: KaudiLudoState,
   seat: number,
   tokenIdx: number,
   roll: number,
-  playerNames: string[]
+  playerNames: string[],
+  forfeitedSeats: number[] = []
 ): KaudiLudoState {
   const tokens = state.tokens.map((arr) => [...arr]);
   const seatMap = state.seatIndices[seat];
@@ -139,7 +148,7 @@ function applyKaudiMove(
   }
 
   const bonusRoll = roll === 4 || roll === 8 || captured || nextPos === 24;
-  const nextTurn = bonusRoll ? seat : (seat + 1) % state.playerCount;
+  const nextTurn = bonusRoll ? seat : nextActiveSeat(seat, state.playerCount, forfeitedSeats);
 
   let msg = `${playerNames[seat]} ले कौडी ${roll} चाल्नुभयो।`;
   if (captured) msg = `${playerNames[seat]} ले ${capturedName} को गोटी पिट्नुभयो! बोनस कौडी!`;
@@ -224,7 +233,23 @@ export const KaudiLudoGame: React.FC<Props> = ({
       : [currentUser?.displayName || 'तपाईं', 'AI काशी', 'AI पाटन', 'AI भक्तपुर'];
   }, [mode, room, state.playerCount, currentUser]);
 
-  const isSpectator = Boolean(mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid));
+  const forfeitedUids = Array.isArray(
+    (room?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids
+  )
+    ? ((room?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+    : [];
+  const forfeitedSeats = Array.isArray(
+    (room?.gameState as { _forfeitedSeats?: number[] } | undefined)?._forfeitedSeats
+  )
+    ? ((room?.gameState as { _forfeitedSeats?: number[] })._forfeitedSeats as number[])
+    : [];
+
+  const isSpectator = Boolean(
+    mode === 'online' &&
+      room &&
+      currentUser &&
+      (!room.playerUids.includes(currentUser.uid) || forfeitedUids.includes(currentUser.uid))
+  );
 
   const mySeat = useMemo(() => {
     if (mode !== 'online' || !room || !currentUser) return 0;
@@ -298,7 +323,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
   const processThrow = async (cur: KaudiLudoState, shells: number[], value: number) => {
     const valid = getValidKaudiMoves(cur, cur.turnSeat, value);
     if (valid.length === 0) {
-      const nextTurn = (cur.turnSeat + 1) % cur.playerCount;
+      const nextTurn = nextActiveSeat(cur.turnSeat, cur.playerCount, forfeitedSeats);
       await commitState({
         ...cur,
         shells,
@@ -313,7 +338,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
     const uniquePos = new Set(valid.map((i) => cur.tokens[cur.turnSeat][i]));
     if (valid.length === 1 || uniquePos.size === 1) {
       soundFX.playStep();
-      const next = applyKaudiMove({ ...cur, shells, rollValue: value }, cur.turnSeat, valid[0], value, playerNames);
+      const next = applyKaudiMove({ ...cur, shells, rollValue: value }, cur.turnSeat, valid[0], value, playerNames, forfeitedSeats);
       await commitState(next);
       return;
     }
@@ -344,7 +369,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
     if (!valid.includes(tokenIdx)) return;
 
     soundFX.playStep();
-    const next = applyKaudiMove(state, seat, tokenIdx, state.rollValue, playerNames);
+    const next = applyKaudiMove(state, seat, tokenIdx, state.rollValue, playerNames, forfeitedSeats);
     if (next.lastEvent.includes('पिट्नुभयो')) soundFX.playCapture();
     await commitState(next);
   };
@@ -398,7 +423,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
             }
           }
           soundFX.playStep();
-          const next = applyKaudiMove(state, state.turnSeat, bestIdx, state.rollValue, playerNames);
+          const next = applyKaudiMove(state, state.turnSeat, bestIdx, state.rollValue, playerNames, forfeitedSeats);
           if (mode === 'online') void commitState(next);
           else setLocalState(next);
         }
@@ -467,12 +492,15 @@ export const KaudiLudoGame: React.FC<Props> = ({
     const homeCount = state.tokens[seat].filter((p) => p === 24).length;
     const isTurn = state.turnSeat === seat && state.phase !== 'finished';
     const isMe = seat === mySeat;
+    const isForfeited = forfeitedSeats.includes(seat);
     return (
       <div
         className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
-          isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
-            : 'bg-[#1E1712] border-amber-500/20'
+          isForfeited
+            ? 'bg-[#161210] border-white/10 opacity-55'
+            : isTurn
+              ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+              : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
         <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
@@ -486,7 +514,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
           <span className="text-xs sm:text-sm font-semibold text-[#F5EFE6] truncate">{playerNames[seat]}</span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className="font-mono-tabular text-xs font-bold text-amber-300">{homeCount}/4</span>
+          <span className="font-mono-tabular text-xs font-bold text-amber-300">{isForfeited ? 'छोड्नुभयो' : `${homeCount}/4`}</span>
           {isMe && onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} allowTyping={mode === 'online' && room?.status === 'waiting'} />}
         </div>
       </div>
@@ -497,12 +525,15 @@ export const KaudiLudoGame: React.FC<Props> = ({
     const th = KAUDI_THEMES[state.seatIndices[seat]];
     const homeCount = state.tokens[seat].filter((p) => p === 24).length;
     const isTurn = state.turnSeat === seat && state.phase !== 'finished';
+    const isForfeited = forfeitedSeats.includes(seat);
     return (
       <div
         className={`relative w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
-          isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
-            : 'bg-[#1E1712] border-amber-500/20'
+          isForfeited
+            ? 'bg-[#161210] border-white/10 opacity-55'
+            : isTurn
+              ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+              : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
         <InGameSpeechBubble text={getBubbleForSeat(seat)} side={side} />
@@ -521,7 +552,7 @@ export const KaudiLudoGame: React.FC<Props> = ({
           <span className="w-2 h-2 rounded-full shrink-0 border border-white/80" style={{ backgroundColor: th.hex }} />
           <span className="text-[11px] font-semibold text-[#F5EFE6] truncate max-h-24">{playerNames[seat]}</span>
         </div>
-        <span className="font-mono-tabular text-[11px] font-bold text-amber-300 shrink-0">{homeCount}/4</span>
+        <span className="font-mono-tabular text-[11px] font-bold text-amber-300 shrink-0">{isForfeited ? '×' : `${homeCount}/4`}</span>
       </div>
     );
   };
@@ -708,7 +739,11 @@ export const KaudiLudoGame: React.FC<Props> = ({
                             onClick={onExit}
                             className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
                           >
-                            लबी
+                            {mode === 'online'
+                              ? (room?.gameState as { _groupId?: string } | undefined)?._groupId
+                                ? 'रुममा फर्कनुहोस्'
+                                : 'बाहिर जानुहोस्'
+                              : 'लबी'}
                           </button>
                         </div>
                       </div>

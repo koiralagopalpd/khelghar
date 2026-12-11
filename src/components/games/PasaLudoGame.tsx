@@ -97,12 +97,21 @@ function getValidTokenMoves(state: PasaLudoState, seat: number, roll: number): n
   return valid;
 }
 
+function nextActiveSeat(currentSeat: number, playerCount: number, forfeitedSeats: number[]): number {
+  for (let i = 1; i <= playerCount; i++) {
+    const candidate = (currentSeat + i) % playerCount;
+    if (!forfeitedSeats.includes(candidate)) return candidate;
+  }
+  return (currentSeat + 1) % playerCount;
+}
+
 function applyTokenMove(
   state: PasaLudoState,
   seat: number,
   tokenIdx: number,
   roll: number,
-  playerNames: string[]
+  playerNames: string[],
+  forfeitedSeats: number[] = []
 ): PasaLudoState {
   const tokens = state.tokens.map((arr) => [...arr]);
   const currentPos = tokens[seat][tokenIdx];
@@ -146,7 +155,7 @@ function applyTokenMove(
 
   const reachedHome = nextPos === 56;
   const bonusRoll = roll === 6 || captured || reachedHome;
-  const nextTurn = bonusRoll ? seat : (seat + 1) % state.playerCount;
+  const nextTurn = bonusRoll ? seat : nextActiveSeat(seat, state.playerCount, forfeitedSeats);
 
   let eventMsg = `${playerNames[seat]} ले ${roll} चाल्नुभयो।`;
   if (captured) eventMsg = `${playerNames[seat]} ले ${capturedLabel} को गोटी पिट्नुभयो! बोनस पासा!`;
@@ -231,8 +240,22 @@ export const PasaLudoGame: React.FC<Props> = ({
       : [currentUser?.displayName || 'तपाईं', 'AI पहाड', 'AI हिमाल', 'AI तराई'];
   }, [mode, room, state.playerCount, currentUser]);
 
+  const forfeitedUids = Array.isArray(
+    (room?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids
+  )
+    ? ((room?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+    : [];
+  const forfeitedSeats = Array.isArray(
+    (room?.gameState as { _forfeitedSeats?: number[] } | undefined)?._forfeitedSeats
+  )
+    ? ((room?.gameState as { _forfeitedSeats?: number[] })._forfeitedSeats as number[])
+    : [];
+
   const isSpectator = Boolean(
-    mode === 'online' && room && currentUser && !room.playerUids.includes(currentUser.uid)
+    mode === 'online' &&
+      room &&
+      currentUser &&
+      (!room.playerUids.includes(currentUser.uid) || forfeitedUids.includes(currentUser.uid))
   );
 
   const mySeat = useMemo(() => {
@@ -321,7 +344,7 @@ export const PasaLudoGame: React.FC<Props> = ({
     const nextSixCount = roll === 6 ? curState.consecutiveSixes + 1 : 0;
 
     if (nextSixCount >= 3) {
-      const nextTurn = (seat + 1) % curState.playerCount;
+      const nextTurn = nextActiveSeat(seat, curState.playerCount, forfeitedSeats);
       await commitNextState({
         ...curState,
         dice: roll,
@@ -335,7 +358,7 @@ export const PasaLudoGame: React.FC<Props> = ({
 
     const validMoves = getValidTokenMoves(curState, seat, roll);
     if (validMoves.length === 0) {
-      const nextTurn = (seat + 1) % curState.playerCount;
+      const nextTurn = nextActiveSeat(seat, curState.playerCount, forfeitedSeats);
       await commitNextState({
         ...curState,
         dice: null,
@@ -355,7 +378,8 @@ export const PasaLudoGame: React.FC<Props> = ({
         seat,
         validMoves[0],
         roll,
-        playerNames
+        playerNames,
+        forfeitedSeats
       );
       await commitNextState(afterMove);
       return;
@@ -376,7 +400,7 @@ export const PasaLudoGame: React.FC<Props> = ({
     if (!valid.includes(tokenIdx)) return;
 
     soundFX.playStep();
-    const next = applyTokenMove(state, seat, tokenIdx, state.dice, playerNames);
+    const next = applyTokenMove(state, seat, tokenIdx, state.dice, playerNames, forfeitedSeats);
     if (next.lastEvent.includes('पिट्नुभयो')) soundFX.playCapture();
     await commitNextState(next);
   };
@@ -430,7 +454,7 @@ export const PasaLudoGame: React.FC<Props> = ({
             }
           }
           soundFX.playStep();
-          const next = applyTokenMove(state, state.turnSeat, bestIdx, state.dice, playerNames);
+          const next = applyTokenMove(state, state.turnSeat, bestIdx, state.dice, playerNames, forfeitedSeats);
           if (mode === 'online') void commitNextState(next);
           else setLocalState(next);
         }
@@ -516,13 +540,16 @@ export const PasaLudoGame: React.FC<Props> = ({
         ? currentUser?.uid || 'local'
         : '';
     const bubbleText = seatUid ? chatBubbles?.[seatUid] : undefined;
+    const isForfeited = forfeitedSeats.includes(seat);
 
     return (
       <div
         className={`relative px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 transition-colors ${
-          isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
-            : 'bg-[#1E1712] border-amber-500/20'
+          isForfeited
+            ? 'bg-[#161210] border-white/10 opacity-55'
+            : isTurn
+              ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+              : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
         <InGameSpeechBubble text={bubbleText} side={verticalSide} align={horizSide} />
@@ -542,7 +569,7 @@ export const PasaLudoGame: React.FC<Props> = ({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="font-mono-tabular text-xs font-bold text-amber-300">
-            {homeCount}/4
+            {isForfeited ? 'छोड्नुभयो' : `${homeCount}/4`}
           </span>
           {isMe && onSendInGameChat && (
             <InGameChatTrigger onSend={onSendInGameChat} align={horizSide} allowTyping={mode === 'online' && room?.status === 'waiting'} />
@@ -783,7 +810,11 @@ export const PasaLudoGame: React.FC<Props> = ({
                     onClick={onExit}
                     className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#F5EFE6] text-xs font-medium cursor-pointer"
                   >
-                    लबी
+                    {mode === 'online'
+                      ? (room?.gameState as { _groupId?: string } | undefined)?._groupId
+                        ? 'रुममा फर्कनुहोस्'
+                        : 'बाहिर जानुहोस्'
+                      : 'लबी'}
                   </button>
                 </div>
               </div>

@@ -473,9 +473,9 @@ export const PrivateCall: React.FC<{
 
   useEffect(() => {
     if (phase === "connected") {
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: true } }));
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: true, peerUid: friend.uid } }));
     }
-  }, [phase]);
+  }, [phase, friend.uid]);
 
   useEffect(() => {
     if (!pendingRemoteReq && remoteRole === "none") return;
@@ -510,7 +510,7 @@ export const PrivateCall: React.FC<{
       !missed && !offline && !busy && !rejected && duration
         ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}`
         : "";
-    void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}` }).catch(() => {});
+    void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}`, inviteGameType: "CALL_LOG" }).catch(() => {});
   };
 
   useEffect(() => {
@@ -681,7 +681,7 @@ export const PrivateCall: React.FC<{
     acceptingRef.current = false;
     if (activeCallFriendUid === friend.uid) {
       activeCallFriendUid = null;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false, connected: false } }));
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false, connected: false, peerUid: "" } }));
     }
     clearTimer();
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
@@ -887,7 +887,7 @@ export const PrivateCall: React.FC<{
       }
       callCancelledRef.current = false;
       activeCallFriendUid = friend.uid;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false } }));
+      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false, peerUid: friend.uid } }));
       const incomingMode = incoming.mode || "audio";
       callRef.current = { id: incoming.callId, mode: incomingMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
@@ -1252,7 +1252,7 @@ export const PrivateCall: React.FC<{
     setSpeakerOn(callMode === "video");
     setCallerName(friend.displayName);
     setPhase("outgoing");
-    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false } }));
+    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false, peerUid: friend.uid } }));
 
     try {
       const [stream] = await Promise.all([getCallMedia(callMode), loadIceServers()]);

@@ -59,7 +59,6 @@ import {
 import {
   blockUser,
   clearGChatHistory,
-  createGameRoom,
   addKhelgharToGroupRoom,
   deleteSentMessage,
   findUserByUsername,
@@ -70,19 +69,20 @@ import {
   joinGameRoomByCode,
   markChatRead,
   removeFriendRequest,
+  reportPresenceState,
   reportUser,
   respondFriendRequest,
   retryPrivateChatMessage,
   saveMessageBookmark,
   sendChatMessage,
   sendChatTypingSignal,
+  sendLiveGameChallenge,
   sendPrivateChatFile,
   deleteChatHistory,
   sendFriendRequest,
   shareLocationMessage,
   stopLiveLocation,
   subscribeChatMessages,
-  updateGameRoom,
   updateLiveLocation,
   toMillis,
 } from '../lib/cloudflareService';
@@ -964,6 +964,10 @@ export const SocialDrawer: React.FC<Props> = ({
       lastReadSyncAt = now;
       void markChatRead(chatId).catch(() => {});
     };
+    const onVisibleRead = () => {
+      if (document.visibilityState === 'visible') syncRead();
+    };
+    document.addEventListener('visibilitychange', onVisibleRead);
     syncRead();
     const unsub = subscribeChatMessages(
       chatId,
@@ -988,6 +992,7 @@ export const SocialDrawer: React.FC<Props> = ({
       }
     );
     return () => {
+      document.removeEventListener('visibilitychange', onVisibleRead);
       if (typingSendTimerRef.current) clearTimeout(typingSendTimerRef.current);
       if (peerTypingClearRef.current) clearTimeout(peerTypingClearRef.current);
       if (typingSentStateRef.current) {
@@ -997,6 +1002,27 @@ export const SocialDrawer: React.FC<Props> = ({
       unsub();
     };
   }, [currentUser, activeFriend, tab, chatHistoryEpoch, childMode, gMode]);
+
+  useEffect(() => {
+    const activePrivateChatId =
+      isOpen &&
+      tab === 'chat' &&
+      !childMode &&
+      currentUser &&
+      activeFriend &&
+      activeFriend.uid !== KHELGHAR_CONTACT.uid
+        ? [currentUser.uid, activeFriend.uid].sort().join('_')
+        : '';
+    const view = activePrivateChatId ? 'chat' : 'none';
+    reportPresenceState({ view, targetId: activePrivateChatId });
+    window.dispatchEvent(
+      new CustomEvent('khelghar:social-presence', { detail: { view, targetId: activePrivateChatId } })
+    );
+    return () => {
+      reportPresenceState({ view: 'none', targetId: '' });
+      window.dispatchEvent(new CustomEvent('khelghar:social-presence', { detail: { view: 'none', targetId: '' } }));
+    };
+  }, [isOpen, tab, childMode, currentUser?.uid, activeFriend?.uid]);
 
   const handleDeleteChatHistory = async () => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid || deletingChat) return;
@@ -1375,68 +1401,39 @@ export const SocialDrawer: React.FC<Props> = ({
     setInviteError('');
     try {
       const freshFriend = await getUserProfile(activeFriend.uid);
-      if (!freshFriend || !isUserOnline(freshFriend)) {
-        setInviteError(`${activeFriend.displayName} अहिले अनलाइन हुनुहुन्न (Offline)।`);
+      if (!freshFriend) {
+        setInviteError(`${activeFriend.displayName} अहिले उपलब्ध हुनुहुन्न।`);
         setShowInvitePicker(false);
-        setFriends((prev) => (freshFriend ? prev.map((f) => (f.uid === freshFriend.uid ? freshFriend : f)) : prev));
         return;
       }
-
       setShowInvitePicker(false);
-      const gameMeta = GAMES_CATALOG.find((g) => g.id === gameType)!;
+
       if (invitingIntoWaitingGroup && activeRoom) {
         if (activeRoom.players.length >= activeRoom.maxPlayers) {
           setInviteError('Group Room का सबै सिट भरिएका छन्।');
           return;
         }
-        const expiresAtMs = getServerNowMs() + 45_000;
-        const updated = await updateGameRoom(activeRoom, {
-          gameState: {
-            ...activeRoom.gameState,
-            _invite: {
-              toUid: freshFriend.uid,
-              toName: freshFriend.displayName,
-              fromUid: currentUser.uid,
-              fromName: currentUser.displayName,
-              expiresAtMs,
-              preserveRoom: true,
-            },
-          },
+        const res = await sendLiveGameChallenge({
+          targetUid: freshFriend.uid,
+          gameType: activeRoom.gameType,
+          existingRoomId: activeRoom.id,
+          requireInChat: true,
         });
-        await sendChatMessage({
-          sender: currentUser,
-          recipientUid: freshFriend.uid,
-          text: `👥 ${gameMeta.titleNe} Group Room मा आउन निमन्त्रणा (Room: ${activeRoom.roomCode})`,
-          inviteRoomId: activeRoom.id,
-          inviteGameType: 'CHALLENGE',
-        });
-        onStartOutgoingChallenge(updated, freshFriend, true);
+        onStartOutgoingChallenge(res.room, freshFriend, true);
         setInviteError('');
         setStatusMsg(`${freshFriend.displayName} लाई Group Room मा बोलाइयो।`);
         return;
       }
-      const baseState = buildInitialGameState(gameType);
-      const room = await createGameRoom({
-        host: currentUser,
-        gameType,
-        maxPlayers: 2,
-        isPublic: false,
-        initialGameState: baseState,
-      });
-      const inviteExpiresAtMs = getServerNowMs() + 45_000;
-      const invitedRoom = await updateGameRoom(room, {
-        gameState: {
-          ...room.gameState,
-          _invite: {
-            toUid: freshFriend.uid,
-            toName: freshFriend.displayName,
-            fromUid: currentUser.uid,
-            fromName: currentUser.displayName,
-            expiresAtMs: inviteExpiresAtMs,
-          },
-        },
-      });
 
+      const baseState = buildInitialGameState(gameType);
+      const res = await sendLiveGameChallenge({
+        targetUid: freshFriend.uid,
+        gameType,
+        gameState: baseState,
+        requireInChat: true,
+      });
+      const invitedRoom = res.room;
+      const inviteExpiresAtMs = Number((invitedRoom.gameState as any)?._invite?.expiresAtMs || Date.now() + 45_000);
       try {
         localStorage.setItem(
           'khelghar.outgoingChallenge',
@@ -1448,14 +1445,6 @@ export const SocialDrawer: React.FC<Props> = ({
           })
         );
       } catch {}
-
-      await sendChatMessage({
-        sender: currentUser,
-        recipientUid: freshFriend.uid,
-        text: `🎮 ${gameMeta.titleNe} खेल्न अनुरोध पठाइयो (Room: ${invitedRoom.roomCode})`,
-        inviteRoomId: invitedRoom.id,
-        inviteGameType: 'CHALLENGE',
-      });
 
       onStartOutgoingChallenge(invitedRoom, freshFriend);
       onClose();
@@ -1506,31 +1495,15 @@ export const SocialDrawer: React.FC<Props> = ({
     setInviteError('');
     try {
       const fresh = await getUserProfile(friend.uid);
-      if (!fresh || !isUserOnline(fresh)) throw new Error('यो साथी अहिले अफलाइन हुनुहुन्छ।');
-      const expiresAtMs = getServerNowMs() + 45_000;
-      const updated = await updateGameRoom(activeRoom, {
-        gameState: {
-          ...activeRoom.gameState,
-          _invite: {
-            toUid: fresh.uid,
-            toName: fresh.displayName,
-            fromUid: currentUser.uid,
-            fromName: currentUser.displayName,
-            expiresAtMs,
-            preserveRoom: true,
-          },
-        },
+      if (!fresh) throw new Error('साथी उपलब्ध हुनुहुन्न।');
+      const res = await sendLiveGameChallenge({
+        targetUid: fresh.uid,
+        gameType: activeRoom.gameType,
+        existingRoomId: activeRoom.id,
+        requireInChat: false,
       });
-      const game = GAMES_CATALOG.find((g) => g.id === activeRoom.gameType);
-      await sendChatMessage({
-        sender: currentUser,
-        recipientUid: fresh.uid,
-        text: `👥 ${game?.titleNe || 'गेम'} Group Room मा आउन निमन्त्रणा (Room: ${activeRoom.roomCode})`,
-        inviteRoomId: activeRoom.id,
-        inviteGameType: 'CHALLENGE',
-      });
-      onStartOutgoingChallenge(updated, fresh, true);
-      setStatusMsg(`${fresh.displayName} लाई निमन्त्रणा पठाइयो।`);
+      onStartOutgoingChallenge(res.room, fresh, true);
+      setStatusMsg(`${fresh.displayName} लाई लाइभ निमन्त्रणा पठाइयो।`);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'निमन्त्रणा पठाउन सकिएन।');
     } finally {
@@ -2791,7 +2764,8 @@ export const SocialDrawer: React.FC<Props> = ({
                             const locationPayload =
                               m.inviteGameType === 'LOCATION' ? parseLocationPayload(m.text) : null;
                             const isLocationCard = m.inviteGameType === 'LOCATION' && Boolean(locationPayload);
-                            const isGameSignal = Boolean(m.inviteGameType) && !isLocationCard;
+                            const isCallLog = m.inviteGameType === 'CALL_LOG';
+                            const isGameSignal = Boolean(m.inviteGameType) && !isLocationCard && !isCallLog;
                             const isGMessage = activeFriend.uid === KHELGHAR_CONTACT.uid && !isMe;
                             const suggestedGame =
                               isGMessage && m.suggestedGameType
@@ -2812,7 +2786,7 @@ export const SocialDrawer: React.FC<Props> = ({
                               'INGAME',
                             ].includes(m.inviteGameType);
                             const showJoinBtn =
-                              Boolean(m.inviteRoomId) && !isSystemLog && !isLocationCard && m.inviteGameType !== 'CHALLENGE';
+                              Boolean(m.inviteRoomId) && !isSystemLog && !isLocationCard && !isCallLog && m.inviteGameType !== 'CHALLENGE';
                             const shortSignal = (() => {
                               const raw = String(m.text || '');
                               const relatedChallenge = m.inviteRoomId
@@ -2844,7 +2818,7 @@ export const SocialDrawer: React.FC<Props> = ({
                             })();
                             const timeStr = formatBubbleTime(m.createdAt);
 
-                            const canActOnMessage = !isSystemLog;
+                            const canActOnMessage = !isSystemLog && !isCallLog;
                             const isMenuActive = activeMessageId === m.id;
                             const replyPreviewText = isLocationCard && locationPayload
                               ? `📍 Location (${locationPayload.lat.toFixed(4)}, ${locationPayload.lng.toFixed(4)})`
@@ -2863,6 +2837,14 @@ export const SocialDrawer: React.FC<Props> = ({
                                     </span>
                                   </div>
                                 )}
+                                {isCallLog ? (
+                                  <div className="my-1 flex justify-center">
+                                    <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#131F2C]/90 px-3.5 py-1 text-[11px] text-slate-200 shadow-sm">
+                                      <span className="font-medium">{m.text}</span>
+                                      {timeStr && <span className="text-[10px] text-slate-400">{timeStr}</span>}
+                                    </div>
+                                  </div>
+                                ) : (
                                 <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                                   <div
                                     onClick={() => {
@@ -3105,6 +3087,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     </div>
                                   )}
                                 </div>
+                                )}
                               </React.Fragment>
                             );
                           })
