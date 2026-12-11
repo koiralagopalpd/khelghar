@@ -10,7 +10,15 @@ if not migration_files:
     raise SystemExit("No D1 migration files found.")
 
 # Catch missing or misnumbered migrations before applying the schema.
-numbers = [int(re.match(r"^(\\d+)_", path.name).group(1)) for path in migration_files]
+numbers = []
+for path in migration_files:
+    match = re.match(r"^(\d+)_", path.name)
+    if not match:
+        raise SystemExit(
+            f"Invalid migration filename: {path.name}. "
+            "Expected a numeric prefix such as 0001_."
+        )
+    numbers.append(int(match.group(1)))
 expected_numbers = list(range(1, numbers[-1] + 1))
 if numbers != expected_numbers:
     raise SystemExit(
