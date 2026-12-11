@@ -2307,7 +2307,7 @@ export default {
         if(!already){
           // Capacity is checked inside the INSERT statement so concurrent accepts
           // cannot both claim the final seat based on an earlier COUNT query.
-          const joined=await env.DB.prepare("INSERT OR IGNORE INTO group_room_members(group_id,uid,role,mic_on,joined_at) SELECT ?,?,'member',0,? WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)<gr.max_members)").bind(groupId,user.uid,now,groupId).run();
+          const joined:any=await env.DB.prepare("INSERT OR IGNORE INTO group_room_members(group_id,uid,role,mic_on,joined_at) SELECT ?,?,'member',0,? WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)<gr.max_members)").bind(groupId,user.uid,now,groupId).run();
           if(Number(joined.meta?.changes||0)===0){
             const racedMember=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
             if(!racedMember)return json({error:"यो Group Room पहिले नै भरिइसकेको छ।"},409);
@@ -2358,7 +2358,7 @@ export default {
         const expiresAt=now+60_000;
         // Reserve a seat atomically with the invite; concurrent invite requests
         // cannot overbook the same remaining capacity.
-        const reserved=await env.DB.prepare("INSERT INTO group_room_invites(id,group_id,from_uid,to_uid,status,expires_at,created_at,responded_at) SELECT ?,?,?,?,'pending',?,?,NULL WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)+(SELECT COUNT(*) FROM group_room_invites i WHERE i.group_id=gr.id AND i.status='pending' AND i.expires_at>?)<gr.max_members)").bind(inviteId,groupId,user.uid,targetUid,expiresAt,now,groupId,now).run();
+        const reserved:any=await env.DB.prepare("INSERT INTO group_room_invites(id,group_id,from_uid,to_uid,status,expires_at,created_at,responded_at) SELECT ?,?,?,?,'pending',?,?,NULL WHERE EXISTS (SELECT 1 FROM group_rooms gr WHERE gr.id=? AND (SELECT COUNT(*) FROM group_room_members m WHERE m.group_id=gr.id)+(SELECT COUNT(*) FROM group_room_invites i WHERE i.group_id=gr.id AND i.status='pending' AND i.expires_at>?)<gr.max_members)").bind(inviteId,groupId,user.uid,targetUid,expiresAt,now,groupId,now).run();
         if(Number(reserved.meta?.changes||0)===0){
           return json({error:`यो Group मा सिट खाली छैन (${Number(roomInfo.maxMembers||4)}/${Number(roomInfo.maxMembers||4)} सिट भरिएको वा होल्डमा छ)। सदस्य बाहिरिएपछि फेरि प्रयास गर्नुहोस्।`},409);
         }
