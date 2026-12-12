@@ -52,6 +52,7 @@ required_tables = {
     "friend_events", "live_locations", "group_rooms", "group_room_members",
     "group_room_invites", "group_room_messages", "user_group_quotas",
     "user_room_wallpapers", "wallpaper_daily_usage", "user_e2ee_keys",
+    "group_room_keys",
 }
 missing_tables = required_tables - tables
 if missing_tables:
@@ -78,7 +79,8 @@ required_indexes = {
     "live_locations_chat_idx", "group_rooms_host_idx",
     "group_room_members_uid_idx", "group_room_invites_group_idx",
     "group_room_invites_to_idx", "group_room_messages_group_idx",
-    "user_room_wallpapers_wp_idx",
+    "user_room_wallpapers_wp_idx", "group_room_keys_target_idx",
+    "private_chat_objects_created_idx",
 }
 missing_indexes = required_indexes - indexes
 if missing_indexes:

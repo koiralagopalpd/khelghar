@@ -574,18 +574,26 @@ export const SocialDrawer: React.FC<Props> = ({
   const typingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSentStateRef = useRef(false);
   const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [e2eeInfo, setE2eeInfo] = useState<{ enabled: boolean; myFingerprint?: string; peerFingerprint?: string }>({ enabled: false });
+  const [e2eeInfo, setE2eeInfo] = useState<{ enabled: boolean; myFingerprint?: string; peerFingerprint?: string; recoveryNeeded?: boolean }>({ enabled: false });
   useEffect(() => {
     if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid) {
       setE2eeInfo({ enabled: false });
       return;
     }
     let live = true;
-    void getPairE2eeStatus(currentUser.uid, activeFriend.uid).then((st) => {
-      if (live) setE2eeInfo(st);
-    });
+    const refreshStatus = (force = false) => {
+      void getPairE2eeStatus(currentUser.uid, activeFriend.uid, force).then((st) => {
+        if (live) setE2eeInfo(st);
+      });
+    };
+    refreshStatus(false);
+    const onReady = () => refreshStatus(true);
+    window.addEventListener('gchautari:e2ee-identity-ready', onReady);
+    window.addEventListener('gchautari:e2ee-recovery-needed', onReady);
     return () => {
       live = false;
+      window.removeEventListener('gchautari:e2ee-identity-ready', onReady);
+      window.removeEventListener('gchautari:e2ee-recovery-needed', onReady);
     };
   }, [currentUser?.uid, activeFriend?.uid]);
   const [gMode, setGMode] = useState<'child' | 'adult'>(() => {
@@ -2017,6 +2025,16 @@ export const SocialDrawer: React.FC<Props> = ({
                             >
                               <Lock className="h-2.5 w-2.5" />
                             </span>
+                          )}
+                          {!e2eeInfo.enabled && e2eeInfo.recoveryNeeded && (
+                            <button
+                              type="button"
+                              onClick={onOpenProfile}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
+                              title="Settings > गोपनीयता मा गएर E2EE साँचो Restore गर्नुहोस्"
+                            >
+                              Key Restore
+                            </button>
                           )}
                         </>
                       )}

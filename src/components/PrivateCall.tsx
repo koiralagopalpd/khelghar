@@ -39,7 +39,7 @@ import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
 import { GAMES_CATALOG, type AppFeatures, type GameType, type UserProfile } from "../types/game";
 import { sendChatMessage, sendLiveGameChallenge } from "../lib/cloudflareService";
-import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
+import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken, notifyWsSessionRevoked } from "../lib/cloudflareAuth";
 import { triggerHaptic } from "../lib/haptics";
 import { buildRoomInitialState } from "../lib/gameInitialStates";
 
@@ -267,7 +267,13 @@ function startCallInboxTransport(userUid: string) {
     };
     socket.onmessage = (event) => {
       try {
-        dispatchCallInboxPacket(userUid, JSON.parse(String(event.data)));
+        const packet = JSON.parse(String(event.data));
+        if (packet?.type === "session:revoked") {
+          stopCallInboxTransport();
+          notifyWsSessionRevoked();
+          return;
+        }
+        dispatchCallInboxPacket(userUid, packet);
       } catch {}
     };
     socket.onerror = () => {
@@ -275,12 +281,17 @@ function startCallInboxTransport(userUid: string) {
         socket.close();
       } catch {}
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (callInboxSocket !== socket) return;
       callInboxSocket = null;
       callInboxSocketUid = null;
       if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
       callInboxHeartbeatTimer = null;
+      if (event.code === 4001) {
+        stopCallInboxTransport();
+        notifyWsSessionRevoked();
+        return;
+      }
       if (callInboxSubscribers.size === 0) return;
       if (!callInboxFallbackTimer) {
         callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
@@ -481,6 +492,7 @@ export const PrivateCall: React.FC<{
     { urls: "stun:stun.cloudflare.com:3478" },
     { urls: "stun:stun.l.google.com:19302" },
   ]);
+  const iceServersFetchedAtRef = useRef(0);
 
   const isAndroidNative = typeof window !== "undefined" && Boolean(window.GChautariAndroid?.isAccessibilityEnabled || window.GChautariAndroid?.requestScreenShare);
   const remoteHelpEnabledByAdmin = appFeatures?.remoteHelpEnabled !== false && currentUser.remoteHelpAllowed !== false;
@@ -991,6 +1003,15 @@ export const PrivateCall: React.FC<{
           if (!active || active.role !== "caller" || peerRef.current !== pc || iceRestartAttemptsRef.current >= 2) return;
           iceRestartAttemptsRef.current += 1;
           try {
+            if (
+              Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
+              iceServersRef.current.length <= 2
+            ) {
+              await loadIceServers();
+              try {
+                pc.setConfiguration({ iceServers: iceServersRef.current, iceCandidatePoolSize: 4 });
+              } catch {}
+            }
             const offer = await pc.createOffer({ iceRestart: true });
             await pc.setLocalDescription(offer);
             await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
@@ -1415,7 +1436,10 @@ export const PrivateCall: React.FC<{
       });
       if (!response.ok) return;
       const data = await response.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length) iceServersRef.current = data.iceServers;
+      if (Array.isArray(data.iceServers) && data.iceServers.length) {
+        iceServersRef.current = data.iceServers;
+        iceServersFetchedAtRef.current = Date.now();
+      }
     } catch {}
   };
 

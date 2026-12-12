@@ -906,6 +906,11 @@ public final class IncomingCallHelper {
         int statIcon = appCtx.getResources().getIdentifier("ic_stat_chautari", "drawable", appCtx.getPackageName());
         if (statIcon == 0) statIcon = appCtx.getApplicationInfo().icon;
 
+        NotificationCompat.Builder publicVersion = new NotificationCompat.Builder(appCtx, MESSAGES_CHANNEL_ID)
+            .setSmallIcon(statIcon)
+            .setContentTitle("G CHAUTARI")
+            .setContentText("तपाईंलाई नयाँ सूचना आएको छ।");
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, MESSAGES_CHANNEL_ID)
             .setSmallIcon(statIcon)
             .setContentTitle(safeSender)
@@ -914,6 +919,7 @@ public final class IncomingCallHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion.build())
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setNumber(Math.max(1, unreadCount))

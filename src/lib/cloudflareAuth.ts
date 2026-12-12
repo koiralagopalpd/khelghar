@@ -131,11 +131,19 @@ export async function refreshCloudflareSession() {
   try {
     const r = await cloudflareRequest<{ user: CloudflareUser | null }>('/auth/session');
     current = r.user ? { ...r.user, emailVerified: !!r.user.emailVerified } : null;
+    if (!current && isNative()) {
+      nativeToken = null;
+      await Preferences.remove({ key: 'gchautari.native.session' }).catch(() => {});
+    }
   } catch {
     current = null;
   }
   ready = true;
   listeners.forEach((fn) => fn(current));
+}
+
+export function notifyWsSessionRevoked() {
+  void refreshCloudflareSession();
 }
 
 const refresh = refreshCloudflareSession;

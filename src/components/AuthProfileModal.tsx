@@ -22,9 +22,11 @@ import {
   Download,
   Image as ImageIcon,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   QrCode,
+  RefreshCw,
   Shield,
   ShieldBan,
   ShieldCheck,
@@ -37,13 +39,23 @@ import {
 import {
   AVATAR_COLORS,
   BlockedUserItem,
+  createE2eeBackupWithSavedMigration,
   createUserProfile,
+  formatSafetyCode,
   getBlockedUsers,
   removeProfileAvatar,
   unblockUser,
   updateUserDisplayName,
   uploadProfileAvatar,
 } from '../lib/cloudflareService';
+import {
+  type E2eeBackupStatus,
+  getE2eeBackupStatus,
+  getLocalE2eeIdentitySnapshot,
+  isWebCryptoSupported,
+  resetAndGenerateE2eeIdentity,
+  restoreE2eeBackup,
+} from '../lib/e2ee';
 import { UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import FamilyProfilePanel from './FamilyProfilePanel';
 
@@ -112,9 +124,25 @@ export const AuthProfileModal: React.FC<Props> = ({
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [gMode, setGMode] = useState<'child' | 'adult'>('child');
   const [savingWallpaperId, setSavingWallpaperId] = useState<string | null>(null);
+  const [e2eeFingerprint, setE2eeFingerprint] = useState('');
+  const [e2eeBackup, setE2eeBackup] = useState<E2eeBackupStatus | null>(null);
+  const [e2eePassphrase, setE2eePassphrase] = useState('');
+  const [e2eeBusy, setE2eeBusy] = useState(false);
+  const [e2eeCopied, setE2eeCopied] = useState(false);
+  const [e2eeShowRestoreOld, setE2eeShowRestoreOld] = useState(false);
   const [settingsPage, setSettingsPage] = useState<
     'home' | 'profile' | 'account' | 'privacy' | 'chats' | 'ai' | 'updates'
   >('home');
+
+  const refreshE2eeState = async (uid: string) => {
+    if (!uid || !isWebCryptoSupported()) return;
+    const [localId, backup] = await Promise.all([
+      getLocalE2eeIdentitySnapshot(uid).catch(() => null),
+      getE2eeBackupStatus(true).catch(() => null),
+    ]);
+    setE2eeFingerprint(localId?.fingerprint || '');
+    setE2eeBackup(backup);
+  };
 
   useEffect(() => {
     if (profile) {
@@ -137,6 +165,8 @@ export const AuthProfileModal: React.FC<Props> = ({
       setShowDeleteAccount(false);
       setDeletePassword('');
       setDeleteConfirmText('');
+      setE2eePassphrase('');
+      setE2eeShowRestoreOld(false);
       setError('');
       setInfoMsg('');
       return;
@@ -144,6 +174,7 @@ export const AuthProfileModal: React.FC<Props> = ({
     void getBlockedUsers()
       .then(setBlockedUsers)
       .catch(() => setBlockedUsers([]));
+    void refreshE2eeState(profile.uid);
   }, [isOpen, profile?.uid]);
 
   useEffect(() => {
@@ -961,9 +992,16 @@ export const AuthProfileModal: React.FC<Props> = ({
                       <ShieldBan className="h-5 w-5" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[15px] font-medium text-white">गोपनीयता र ब्लक</div>
+                      <div className="flex items-center gap-2 text-[15px] font-medium text-white">
+                        <span>गोपनीयता र ब्लक</span>
+                        {!e2eeFingerprint && e2eeBackup?.hasBackup && (
+                          <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            Key Restore बाँकी
+                          </span>
+                        )}
+                      </div>
                       <div className="truncate text-xs text-slate-400">
-                        ब्लक गरिएका प्रयोगकर्ता ({blockedUsers.length})
+                        E2EE ब्याकअप · ब्लक गरिएका ({blockedUsers.length})
                       </div>
                     </div>
                     <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
@@ -1244,11 +1282,207 @@ export const AuthProfileModal: React.FC<Props> = ({
 
             {settingsPage === 'privacy' && (
               <div className="divide-y divide-white/[0.07]">
+                {isWebCryptoSupported() && (
+                  <div className="space-y-3 px-4 py-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                          <Lock className="h-4 w-4 text-emerald-300" />
+                          <span>सुरक्षा साँचो र ब्याकअप (E2EE Recovery)</span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                          फोन हराएमा वा ब्राउजर डेटा मेटिएमा पुराना सेभ र गोप्य सन्देश पुनः खोल्न सुरक्षित Recovery Passphrase सेट गर्नुहोस्।
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${
+                          e2eeBackup?.hasBackup
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {e2eeBackup?.hasBackup ? 'ब्याकअप सुरक्षित छ' : 'ब्याकअप छैन'}
+                      </span>
+                    </div>
+
+                    {(e2eeFingerprint || e2eeBackup?.fingerprint) && (
+                      <div className="rounded-xl border border-white/10 bg-[#0E141B] px-3 py-2 text-xs">
+                        <div className="text-[10px] text-slate-400">
+                          {e2eeFingerprint ? 'यो उपकरणको सुरक्षा कोड' : 'ब्याकअपको सुरक्षा कोड'}
+                        </div>
+                        <div className="mt-0.5 font-mono text-xs font-semibold tracking-wider text-emerald-300">
+                          {formatSafetyCode(e2eeFingerprint || e2eeBackup?.fingerprint || '')}
+                        </div>
+                      </div>
+                    )}
+
+                    {(!e2eeFingerprint && e2eeBackup?.hasBackup) || e2eeShowRestoreOld ? (
+                      <div className="space-y-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 p-3">
+                        <div className="text-xs font-semibold text-amber-200">
+                          पुरानो खाताको सुरक्षा साँचो Restore गर्नुहोस्
+                        </div>
+                        <input
+                          type="password"
+                          value={e2eePassphrase}
+                          onChange={(e) => setE2eePassphrase(e.target.value)}
+                          placeholder="तपाईंको Recovery Passphrase / कोड लेख्नुहोस्"
+                          className="w-full rounded-xl border border-white/15 bg-[#0E141B] px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={e2eeBusy || e2eePassphrase.trim().length < 8}
+                            onClick={async () => {
+                              setE2eeBusy(true);
+                              setError('');
+                              setInfoMsg('');
+                              try {
+                                const res = await restoreE2eeBackup(profile.uid, e2eePassphrase);
+                                setE2eeFingerprint(res.fingerprint);
+                                setE2eePassphrase('');
+                                setE2eeShowRestoreOld(false);
+                                await refreshE2eeState(profile.uid);
+                                setInfoMsg('✓ तपाईंको सुरक्षा साँचो सफलतापूर्वक Restore भयो!');
+                              } catch (e) {
+                                setError(e instanceof Error ? e.message : 'साँचो Restore हुन सकेन।');
+                              } finally {
+                                setE2eeBusy(false);
+                              }
+                            }}
+                            className="flex-1 cursor-pointer rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {e2eeBusy ? 'प्रक्रियामा…' : 'साँचो Restore गर्नुहोस्'}
+                          </button>
+                          {!e2eeFingerprint && (
+                            <button
+                              type="button"
+                              disabled={e2eeBusy}
+                              onClick={async () => {
+                                setE2eeBusy(true);
+                                setError('');
+                                try {
+                                  const id = await resetAndGenerateE2eeIdentity(profile.uid);
+                                  if (id) setE2eeFingerprint(id.fingerprint);
+                                  await refreshE2eeState(profile.uid);
+                                  setInfoMsg('नयाँ सुरक्षा साँचो सुरु गरियो।');
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : 'नयाँ साँचो बनाउन सकिएन।');
+                                } finally {
+                                  setE2eeBusy(false);
+                                }
+                              }}
+                              className="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                            >
+                              नयाँ साँचो बनाउनुहोस्
+                            </button>
+                          )}
+                        </div>
+                        {e2eeShowRestoreOld && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setE2eeShowRestoreOld(false);
+                              setE2eePassphrase('');
+                            }}
+                            className="text-[11px] text-slate-300 underline"
+                          >
+                            ब्याकअप बनाउने/बदल्ने विकल्पमा फर्कनुहोस्
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#0E141B] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-200">
+                            {e2eeBackup?.hasBackup ? 'नयाँ ब्याकअप पासफ्रेज अपडेट गर्नुहोस्' : 'नयाँ Recovery ब्याकअप सेट गर्नुहोस्'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+                              const bytes = crypto.getRandomValues(new Uint8Array(20));
+                              const raw = Array.from(bytes, (b) => chars[b % chars.length]).join('');
+                              const formatted = raw.match(/.{1,4}/g)?.join('-') || raw;
+                              setE2eePassphrase(formatted);
+                              setE2eeCopied(false);
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:bg-white/15"
+                          >
+                            <RefreshCw className="h-3 w-3" /> कोड बनाउनुहोस्
+                          </button>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={e2eePassphrase}
+                            onChange={(e) => {
+                              setE2eePassphrase(e.target.value);
+                              setE2eeCopied(false);
+                            }}
+                            placeholder="कम्तीमा ८ अक्षरको गोप्य Passphrase लेख्नुहोस्"
+                            className="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#121D2B] px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                          />
+                          {e2eePassphrase.trim().length >= 8 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(e2eePassphrase.trim());
+                                setE2eeCopied(true);
+                                setTimeout(() => setE2eeCopied(false), 2000);
+                              }}
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-[11px] font-semibold text-slate-200 hover:bg-white/15"
+                            >
+                              {e2eeCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={e2eeBusy || e2eePassphrase.trim().length < 8}
+                            onClick={async () => {
+                              setE2eeBusy(true);
+                              setError('');
+                              setInfoMsg('');
+                              try {
+                                const res = await createE2eeBackupWithSavedMigration(profile.uid, e2eePassphrase);
+                                setE2eeFingerprint(res.fingerprint);
+                                setE2eePassphrase('');
+                                await refreshE2eeState(profile.uid);
+                                setInfoMsg('✓ Encrypted E2EE Backup सुरक्षित भयो! यो पासफ्रेज सुरक्षित राख्नुहोस्।');
+                              } catch (e) {
+                                setError(e instanceof Error ? e.message : 'ब्याकअप सेभ गर्न सकिएन।');
+                              } finally {
+                                setE2eeBusy(false);
+                              }
+                            }}
+                            className="cursor-pointer rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {e2eeBusy ? 'सुरक्षित हुँदैछ…' : 'Encrypted Backup सुरक्षित गर्नुहोस्'}
+                          </button>
+                          {e2eeBackup?.hasBackup && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setE2eeShowRestoreOld(true);
+                                setE2eePassphrase('');
+                              }}
+                              className="cursor-pointer text-[11px] font-medium text-cyan-300 hover:underline"
+                            >
+                              अर्को उपकरणको Backup Restore गर्ने?
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="px-4 py-3 text-xs leading-relaxed text-slate-400">
                   ब्लक गरिएका प्रयोगकर्ताहरूले तपाईंलाई सन्देश पठाउन वा कल गर्न सक्दैनन्।
                 </div>
                 {blockedUsers.length === 0 ? (
-                  <div className="px-4 py-10 text-center text-sm text-slate-400">
+                  <div className="px-4 py-8 text-center text-sm text-slate-400">
                     कुनै प्रयोगकर्ता ब्लक गरिएको छैन।
                   </div>
                 ) : (

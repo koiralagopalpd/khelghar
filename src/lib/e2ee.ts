@@ -18,7 +18,25 @@ export interface E2eeEnvelopeMeta {
   senderPublicJwk: EcPublicJwk;
 }
 
-interface StoredIdentity {
+export interface GroupKeyEnvelope {
+  keyVersion: number;
+  senderUid: string;
+  senderPublicJwk: EcPublicJwk;
+  wrappedKey: string;
+  iv: string;
+}
+
+export interface E2eeBackupStatus {
+  hasBackup: boolean;
+  fingerprint?: string;
+  publicJwk?: EcPublicJwk | null;
+  encryptedBackup?: string;
+  backupSalt?: string;
+  backupKdfIters?: number;
+  backupUpdatedAt?: number | null;
+}
+
+export interface StoredIdentity {
   uid: string;
   privateKey: CryptoKey;
   publicKey: CryptoKey;
@@ -38,11 +56,15 @@ interface PeerKeyRecord {
 const DB_NAME = 'gchautari-e2ee';
 const STORE_NAME = 'keypairs';
 const PEER_TTL_MS = 5 * 60_000;
+const DEFAULT_BACKUP_KDF_ITERS = 210_000;
 
 let keyDbPromise: Promise<IDBDatabase> | null = null;
 const identityCache = new Map<string, StoredIdentity>();
 const publishedInSession = new Set<string>();
 const peerKeyCache = new Map<string, PeerKeyRecord | null>();
+const pendingRecoveryMap = new Map<string, E2eeBackupStatus>();
+const checkedServerBackupMap = new Map<string, E2eeBackupStatus>();
+const groupEpochKeyCache = new Map<string, CryptoKey>();
 
 export function isWebCryptoSupported(): boolean {
   return typeof crypto !== 'undefined' && Boolean(crypto.subtle) && typeof indexedDB !== 'undefined';
@@ -63,7 +85,7 @@ function b64urlDecode(value: string): Uint8Array {
   return out;
 }
 
-function validatePublicJwk(raw: unknown): EcPublicJwk | null {
+export function validatePublicJwk(raw: unknown): EcPublicJwk | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   if (obj.d !== undefined || obj.k !== undefined) return null;
@@ -139,10 +161,70 @@ async function publishPublicKey(publicJwk: EcPublicJwk): Promise<void> {
   if (!res.ok) throw new Error('Failed to publish E2EE public key');
 }
 
+export async function getE2eeBackupStatus(forceRefresh = false): Promise<E2eeBackupStatus> {
+  if (!forceRefresh) {
+    // Callers with a specific uid can query server fresh when unsure; keep lightweight HTTP call
+  }
+  const token = getCloudflareAccessToken();
+  const res = await fetch(apiUrl('/api/e2ee/backup'), {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: token ? { Authorization: 'Bearer ' + token } : {},
+  });
+  if (!res.ok) throw new Error('E2EE backup status could not be loaded');
+  const data = (await res.json().catch(() => ({}))) as E2eeBackupStatus;
+  return {
+    hasBackup: Boolean(data?.hasBackup),
+    fingerprint: data?.fingerprint ? String(data.fingerprint) : undefined,
+    publicJwk: validatePublicJwk(data?.publicJwk),
+    encryptedBackup: data?.encryptedBackup ? String(data.encryptedBackup) : undefined,
+    backupSalt: data?.backupSalt ? String(data.backupSalt) : undefined,
+    backupKdfIters: Number(data?.backupKdfIters) || DEFAULT_BACKUP_KDF_ITERS,
+    backupUpdatedAt: data?.backupUpdatedAt ? Number(data.backupUpdatedAt) : null,
+  };
+}
+
+export function getPendingE2eeRecovery(uid: string): E2eeBackupStatus | null {
+  return pendingRecoveryMap.get(uid) || null;
+}
+
+export async function getLocalE2eeIdentitySnapshot(uid: string): Promise<StoredIdentity | null> {
+  if (!uid || !isWebCryptoSupported()) return null;
+  const cached = identityCache.get(uid);
+  if (cached && cached.privateKey && validatePublicJwk(cached.publicJwk)) return cached;
+  const stored = await readStoredIdentity(uid).catch(() => null);
+  if (stored && stored.privateKey && validatePublicJwk(stored.publicJwk)) {
+    identityCache.set(uid, stored);
+    return stored;
+  }
+  return null;
+}
+
 export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity | null> {
   if (!uid || !isWebCryptoSupported()) return null;
   let identity = identityCache.get(uid) || (await readStoredIdentity(uid).catch(() => null));
   if (!identity || !identity.privateKey || !validatePublicJwk(identity.publicJwk)) {
+    let serverBackup = checkedServerBackupMap.get(uid) || null;
+    if (!serverBackup) {
+      try {
+        serverBackup = await getE2eeBackupStatus(true);
+        checkedServerBackupMap.set(uid, serverBackup);
+      } catch {
+        serverBackup = null;
+      }
+    }
+    if (serverBackup?.hasBackup) {
+      pendingRecoveryMap.set(uid, serverBackup);
+      try {
+        window.dispatchEvent(
+          new CustomEvent('gchautari:e2ee-recovery-needed', {
+            detail: { uid, fingerprint: serverBackup.fingerprint || '' },
+          })
+        );
+      } catch {}
+      return null;
+    }
+
     const pair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
       false,
@@ -162,6 +244,7 @@ export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity 
     };
     await writeStoredIdentity(identity).catch(() => {});
     publishedInSession.delete(uid);
+    pendingRecoveryMap.delete(uid);
   }
   identityCache.set(uid, identity);
   if (!publishedInSession.has(uid)) {
@@ -173,6 +256,263 @@ export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity 
     }
   }
   return identity;
+}
+
+export async function resetAndGenerateE2eeIdentity(uid: string): Promise<StoredIdentity | null> {
+  if (!uid || !isWebCryptoSupported()) return null;
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const publicJwk = validatePublicJwk(exported);
+  if (!publicJwk) return null;
+  const fingerprint = await computeJwkFingerprint(publicJwk);
+  const identity: StoredIdentity = {
+    uid,
+    privateKey: pair.privateKey,
+    publicKey: pair.publicKey,
+    publicJwk,
+    fingerprint,
+    updatedAt: Date.now(),
+  };
+  await writeStoredIdentity(identity);
+  identityCache.set(uid, identity);
+  pendingRecoveryMap.delete(uid);
+  checkedServerBackupMap.set(uid, { hasBackup: false });
+  groupEpochKeyCache.clear();
+  await publishPublicKey(identity.publicJwk);
+  publishedInSession.add(uid);
+  try {
+    window.dispatchEvent(new CustomEvent('gchautari:e2ee-identity-ready', { detail: { uid, fingerprint } }));
+  } catch {}
+  return identity;
+}
+
+async function deriveBackupWrapKey(passphrase: string, salt: Uint8Array, iterations: number, usage: 'encrypt' | 'decrypt'): Promise<CryptoKey> {
+  const pbkdf2Key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: salt as BufferSource,
+      iterations,
+    },
+    pbkdf2Key,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    [usage]
+  );
+}
+
+export async function createAndUploadE2eeBackup(
+  uid: string,
+  passphrase: string
+): Promise<{ fingerprint: string; publicJwk: EcPublicJwk }> {
+  if (!uid || !isWebCryptoSupported()) {
+    throw new Error('यो उपकरणमा WebCrypto उपलब्ध छैन।');
+  }
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 8) {
+    throw new Error('Recovery Passphrase कम्तीमा ८ अक्षरको हुनुपर्छ।');
+  }
+
+  // Generate an extractable keypair briefly only to wrap its private JWK with user's passphrase,
+  // then immediately store the private key in IndexedDB as non-extractable.
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const exportedPriv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  const exportedPub = validatePublicJwk(await crypto.subtle.exportKey('jwk', pair.publicKey));
+  if (!exportedPub || !exportedPriv?.d) {
+    throw new Error('E2EE साँचो तयार पार्न सकिएन।');
+  }
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const wrapKey = await deriveBackupWrapKey(cleanPass, salt, DEFAULT_BACKUP_KDF_ITERS, 'encrypt');
+  const payload = JSON.stringify({ v: 1, uid, privJwk: exportedPriv });
+  const aad = new TextEncoder().encode(`gchautari-e2ee-backup-v1:${uid}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+    wrapKey,
+    new TextEncoder().encode(payload)
+  );
+  const encryptedBackup = JSON.stringify({
+    v: 1,
+    iv: b64urlEncode(iv),
+    ct: b64urlEncode(new Uint8Array(cipherBuf)),
+  });
+
+  const token = getCloudflareAccessToken();
+  const res = await fetch(apiUrl('/api/e2ee/backup'), {
+    method: 'PUT',
+    credentials: 'include',
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: JSON.stringify({
+      publicJwk: exportedPub,
+      encryptedBackup,
+      backupSalt: b64urlEncode(salt),
+      backupKdfIters: DEFAULT_BACKUP_KDF_ITERS,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(String(data?.error || 'ब्याकअप सुरक्षित गर्न सकिएन।'));
+  }
+
+  const nonExtractablePriv = await crypto.subtle.importKey(
+    'jwk',
+    exportedPriv,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    exportedPub,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    []
+  );
+  const fingerprint = await computeJwkFingerprint(exportedPub);
+  const identity: StoredIdentity = {
+    uid,
+    privateKey: nonExtractablePriv,
+    publicKey,
+    publicJwk: exportedPub,
+    fingerprint,
+    updatedAt: Date.now(),
+  };
+  await writeStoredIdentity(identity);
+  identityCache.set(uid, identity);
+  publishedInSession.add(uid);
+  pendingRecoveryMap.delete(uid);
+  checkedServerBackupMap.set(uid, {
+    hasBackup: true,
+    fingerprint,
+    publicJwk: exportedPub,
+    backupUpdatedAt: Date.now(),
+  });
+  groupEpochKeyCache.clear();
+  try {
+    window.dispatchEvent(new CustomEvent('gchautari:e2ee-identity-ready', { detail: { uid, fingerprint } }));
+  } catch {}
+  return { fingerprint, publicJwk: exportedPub };
+}
+
+export async function restoreE2eeBackup(
+  uid: string,
+  passphrase: string
+): Promise<{ fingerprint: string; publicJwk: EcPublicJwk }> {
+  if (!uid || !isWebCryptoSupported()) {
+    throw new Error('यो उपकरणमा WebCrypto उपलब्ध छैन।');
+  }
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 8) {
+    throw new Error('Recovery Passphrase कम्तीमा ८ अक्षरको हुनुपर्छ।');
+  }
+
+  const backup = await getE2eeBackupStatus(true);
+  if (!backup.hasBackup || !backup.encryptedBackup || !backup.backupSalt) {
+    throw new Error('यो खातामा सुरक्षित गरिएको E2EE Backup भेटिएन।');
+  }
+
+  let envelope: { v?: number; iv?: string; ct?: string } = {};
+  try {
+    envelope = JSON.parse(backup.encryptedBackup);
+  } catch {
+    throw new Error('Backup ढाँचा अमान्य छ।');
+  }
+  if (envelope.v !== 1 || !envelope.iv || !envelope.ct) {
+    throw new Error('Backup ढाँचा अमान्य छ।');
+  }
+
+  const salt = b64urlDecode(backup.backupSalt);
+  const iv = b64urlDecode(envelope.iv);
+  const ct = b64urlDecode(envelope.ct);
+  const iters = Math.min(1_000_000, Math.max(100_000, Number(backup.backupKdfIters) || DEFAULT_BACKUP_KDF_ITERS));
+  const wrapKey = await deriveBackupWrapKey(cleanPass, salt, iters, 'decrypt');
+  const aad = new TextEncoder().encode(`gchautari-e2ee-backup-v1:${uid}`);
+
+  let plainBuf: ArrayBuffer;
+  try {
+    plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      wrapKey,
+      ct as BufferSource
+    );
+  } catch {
+    throw new Error('Recovery Passphrase मिलेन। कृपया सही कोड लेख्नुहोस्।');
+  }
+
+  const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+    v?: number;
+    uid?: string;
+    privJwk?: JsonWebKey;
+  };
+  if (parsed?.v !== 1 || !parsed.privJwk || (parsed.uid && parsed.uid !== uid)) {
+    throw new Error('Backup डेटा यो खातासँग मेल खाएन।');
+  }
+
+  const publicJwk = validatePublicJwk({
+    kty: parsed.privJwk.kty,
+    crv: parsed.privJwk.crv,
+    x: parsed.privJwk.x,
+    y: parsed.privJwk.y,
+  });
+  if (!publicJwk || !parsed.privJwk.d) {
+    throw new Error('Backup साँचो अमान्य छ।');
+  }
+
+  const nonExtractablePriv = await crypto.subtle.importKey(
+    'jwk',
+    parsed.privJwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    publicJwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    []
+  );
+  const fingerprint = await computeJwkFingerprint(publicJwk);
+  const identity: StoredIdentity = {
+    uid,
+    privateKey: nonExtractablePriv,
+    publicKey,
+    publicJwk,
+    fingerprint,
+    updatedAt: Date.now(),
+  };
+  await writeStoredIdentity(identity);
+  identityCache.set(uid, identity);
+  pendingRecoveryMap.delete(uid);
+  checkedServerBackupMap.set(uid, backup);
+  groupEpochKeyCache.clear();
+  try {
+    await publishPublicKey(publicJwk);
+    publishedInSession.add(uid);
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent('gchautari:e2ee-identity-ready', { detail: { uid, fingerprint } }));
+  } catch {}
+  return { fingerprint, publicJwk };
 }
 
 export function invalidatePeerE2eeKey(peerUid: string): void {
@@ -215,7 +555,8 @@ export async function getPeerE2eeKey(peerUid: string, forceRefresh = false): Pro
 async function deriveSharedAesKey(
   myPrivateKey: CryptoKey,
   peerPublicJwk: EcPublicJwk,
-  chatId: string
+  saltContext: string,
+  infoLabel = 'gchautari-e2ee-v1'
 ): Promise<CryptoKey> {
   const peerPubKey = await crypto.subtle.importKey(
     'jwk',
@@ -235,8 +576,8 @@ async function deriveSharedAesKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
-      salt: enc.encode(chatId),
-      info: enc.encode('gchautari-e2ee-v1'),
+      salt: enc.encode(saltContext),
+      info: enc.encode(infoLabel),
     },
     hkdfKey,
     { name: 'AES-GCM', length: 256 },
@@ -254,10 +595,11 @@ export async function encryptPrivatePayload(input: {
   origContentType: string;
 }): Promise<{ cipherBlob: Blob; encodedMetaHeader: string } | null> {
   if (!isWebCryptoSupported()) return null;
-  const [myIdentity, peerKey] = await Promise.all([
+  const [myIdentity, initialPeerKey] = await Promise.all([
     ensureMyE2eeIdentity(input.myUid),
     getPeerE2eeKey(input.peerUid),
   ]);
+  const peerKey = initialPeerKey || (await getPeerE2eeKey(input.peerUid, true));
   if (!myIdentity || !peerKey) return null;
 
   const aesKey = await deriveSharedAesKey(myIdentity.privateKey, peerKey.publicJwk, input.chatId);
@@ -318,16 +660,21 @@ export async function decryptPrivatePayload(input: {
 
 export async function getPairE2eeStatus(
   myUid: string,
-  peerUid: string
-): Promise<{ enabled: boolean; myFingerprint?: string; peerFingerprint?: string }> {
+  peerUid: string,
+  forceRefresh = false
+): Promise<{ enabled: boolean; myFingerprint?: string; peerFingerprint?: string; recoveryNeeded?: boolean }> {
   if (!myUid || !peerUid || !isWebCryptoSupported()) return { enabled: false };
   try {
-    const [mine, peer] = await Promise.all([
+    const [mine, initialPeer] = await Promise.all([
       ensureMyE2eeIdentity(myUid),
-      getPeerE2eeKey(peerUid),
+      getPeerE2eeKey(peerUid, forceRefresh),
     ]);
-    if (!mine || !peer) {
-      return { enabled: false, myFingerprint: mine?.fingerprint };
+    const peer = initialPeer || (!forceRefresh ? await getPeerE2eeKey(peerUid, true) : null);
+    if (!mine) {
+      return { enabled: false, recoveryNeeded: Boolean(pendingRecoveryMap.get(myUid)?.hasBackup) };
+    }
+    if (!peer) {
+      return { enabled: false, myFingerprint: mine.fingerprint };
     }
     return {
       enabled: true,
@@ -336,5 +683,351 @@ export async function getPairE2eeStatus(
     };
   } catch {
     return { enabled: false };
+  }
+}
+
+// ---- Saved Messages Self-Encryption ("e2ee_self_v1:") ----
+
+const SAVED_E2EE_PREFIX = 'e2ee_self_v1:';
+
+export async function encryptSavedNote(uid: string, plaintext: string): Promise<string> {
+  if (!uid || !plaintext || !isWebCryptoSupported()) return plaintext;
+  const myIdentity = await ensureMyE2eeIdentity(uid);
+  if (!myIdentity) return plaintext;
+  const aesKey = await deriveSharedAesKey(
+    myIdentity.privateKey,
+    myIdentity.publicJwk,
+    `saved:${uid}`,
+    'gchautari-saved-v1'
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(`saved:${uid}:${myIdentity.fingerprint}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+    aesKey,
+    new TextEncoder().encode(plaintext)
+  );
+  return (
+    SAVED_E2EE_PREFIX +
+    JSON.stringify({
+      v: 1,
+      fp: myIdentity.fingerprint,
+      iv: b64urlEncode(iv),
+      ct: b64urlEncode(new Uint8Array(cipherBuf)),
+    })
+  );
+}
+
+export async function decryptSavedNote(
+  uid: string,
+  storedContent: string,
+  overrideIdentity?: StoredIdentity | null
+): Promise<string> {
+  if (!storedContent || !storedContent.startsWith(SAVED_E2EE_PREFIX)) return storedContent;
+  if (!uid || !isWebCryptoSupported()) {
+    return '🔒 यो सेभ सन्देश सुरक्षित छ।';
+  }
+  const myIdentity = overrideIdentity || (await ensureMyE2eeIdentity(uid));
+  if (!myIdentity) {
+    return pendingRecoveryMap.get(uid)?.hasBackup
+      ? '🔒 पुराना सेभ सन्देश खोल्न Settings > गोपनीयता मा गएर Recovery साँचो Restore गर्नुहोस्।'
+      : '🔒 यो सेभ सन्देश अर्को साँचोबाट सुरक्षित छ।';
+  }
+  try {
+    const parsed = JSON.parse(storedContent.slice(SAVED_E2EE_PREFIX.length)) as {
+      v?: number;
+      fp?: string;
+      iv?: string;
+      ct?: string;
+    };
+    if (parsed?.v !== 1 || !parsed.iv || !parsed.ct) return storedContent;
+    const fp = String(parsed.fp || myIdentity.fingerprint);
+    const aesKey = await deriveSharedAesKey(
+      myIdentity.privateKey,
+      myIdentity.publicJwk,
+      `saved:${uid}`,
+      'gchautari-saved-v1'
+    );
+    const iv = b64urlDecode(parsed.iv);
+    const ct = b64urlDecode(parsed.ct);
+    const aad = new TextEncoder().encode(`saved:${uid}:${fp}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      aesKey,
+      ct as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '🔒 यो सेभ सन्देश अर्को यन्त्रको साँचोबाट सुरक्षित भएकाले खोल्न सकिएन।';
+  }
+}
+
+// ---- Scheduled Messages Pre-Encryption ----
+
+export async function encryptScheduledPayload(input: {
+  myUid: string;
+  peerUid: string;
+  chatId: string;
+  text: string;
+}): Promise<{ e2eeMeta: string; e2eeCiphertext: string } | null> {
+  if (!isWebCryptoSupported()) return null;
+  const [myIdentity, peerKey] = await Promise.all([
+    ensureMyE2eeIdentity(input.myUid),
+    getPeerE2eeKey(input.peerUid, true),
+  ]);
+  if (!myIdentity || !peerKey) return null;
+  const encrypted = await encryptPrivatePayload({
+    myUid: input.myUid,
+    chatId: input.chatId,
+    peerUid: input.peerUid,
+    plainBytes: new TextEncoder().encode(input.text),
+    payloadKind: 'text',
+    origContentType: 'text/plain; charset=utf-8',
+  });
+  if (!encrypted) return null;
+  const cipherBytes = new Uint8Array(await encrypted.cipherBlob.arrayBuffer());
+  const e2eeCiphertext = b64urlEncode(cipherBytes);
+  const e2eeMeta = decodeURIComponent(encrypted.encodedMetaHeader);
+  if (e2eeMeta.length > 2048 || e2eeCiphertext.length > 4096) return null;
+  return { e2eeMeta, e2eeCiphertext };
+}
+
+export async function decryptScheduledForSender(input: {
+  myUid: string;
+  recipientUid: string;
+  chatId: string;
+  e2eeMeta: string;
+  e2eeCiphertext: string;
+}): Promise<string> {
+  if (!isWebCryptoSupported()) return '🔒 गोप्य निर्धारित सन्देश';
+  try {
+    const meta = JSON.parse(input.e2eeMeta) as E2eeEnvelopeMeta;
+    const myIdentity = await ensureMyE2eeIdentity(input.myUid);
+    const peerKey = await getPeerE2eeKey(input.recipientUid);
+    if (!myIdentity || !peerKey || meta?.v !== 1 || !meta.iv) {
+      return '🔒 गोप्य निर्धारित सन्देश';
+    }
+    const aesKey = await deriveSharedAesKey(myIdentity.privateKey, peerKey.publicJwk, input.chatId);
+    const iv = b64urlDecode(meta.iv);
+    const cipherBytes = b64urlDecode(input.e2eeCiphertext);
+    const aad = new TextEncoder().encode(`${input.chatId}|${input.myUid}|${input.recipientUid}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      aesKey,
+      cipherBytes as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '🔒 गोप्य निर्धारित सन्देश';
+  }
+}
+
+// ---- Group Chat E2EE ("e2ee_grp_v1:") & Key Rotation ----
+
+const GROUP_E2EE_PREFIX = 'e2ee_grp_v1:';
+
+async function unwrapGroupEpochKey(
+  groupId: string,
+  myUid: string,
+  myIdentity: StoredIdentity,
+  envelope: GroupKeyEnvelope
+): Promise<CryptoKey | null> {
+  const senderJwk = validatePublicJwk(envelope.senderPublicJwk);
+  if (!senderJwk || !envelope.wrappedKey || !envelope.iv) return null;
+  try {
+    const wrapAes = await deriveSharedAesKey(
+      myIdentity.privateKey,
+      senderJwk,
+      `group:${groupId}:v${envelope.keyVersion}`,
+      'gchautari-group-key-v1'
+    );
+    const iv = b64urlDecode(envelope.iv);
+    const wrapped = b64urlDecode(envelope.wrappedKey);
+    const aad = new TextEncoder().encode(`group-key|${groupId}|${envelope.keyVersion}|${myUid}`);
+    const rawBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      wrapAes,
+      wrapped as BufferSource
+    );
+    const key = await crypto.subtle.importKey(
+      'raw',
+      rawBuf,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    groupEpochKeyCache.set(`${groupId}:${envelope.keyVersion}`, key);
+    return key;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveGroupEpochKeyFromEnvelopes(input: {
+  groupId: string;
+  myUid: string;
+  keyVersion: number;
+  groupKeys?: GroupKeyEnvelope[];
+}): Promise<CryptoKey | null> {
+  if (!isWebCryptoSupported()) return null;
+  const cacheKey = `${input.groupId}:${input.keyVersion}`;
+  const cached = groupEpochKeyCache.get(cacheKey);
+  if (cached) return cached;
+  const env = (input.groupKeys || []).find((k) => Number(k.keyVersion) === Number(input.keyVersion));
+  if (!env) return null;
+  const myIdentity = await ensureMyE2eeIdentity(input.myUid);
+  if (!myIdentity) return null;
+  return unwrapGroupEpochKey(input.groupId, input.myUid, myIdentity, env);
+}
+
+export async function ensureGroupEpochAesKey(input: {
+  groupId: string;
+  myUid: string;
+  keyVersion: number;
+  members: Array<{ uid: string; e2eePublicJwk?: EcPublicJwk | null }>;
+  existingGroupKeys?: GroupKeyEnvelope[];
+  onUploadKeys: (payload: {
+    keyVersion: number;
+    senderPublicJwk: EcPublicJwk;
+    envelopes: Array<{ targetUid: string; wrappedKey: string; iv: string }>;
+  }) => Promise<{ groupKeys?: GroupKeyEnvelope[] }>;
+}): Promise<CryptoKey | null> {
+  if (!isWebCryptoSupported()) return null;
+  const existing = await resolveGroupEpochKeyFromEnvelopes({
+    groupId: input.groupId,
+    myUid: input.myUid,
+    keyVersion: input.keyVersion,
+    groupKeys: input.existingGroupKeys,
+  });
+  if (existing) return existing;
+
+  const myIdentity = await ensureMyE2eeIdentity(input.myUid);
+  if (!myIdentity) return null;
+
+  const rawGroupKey = crypto.getRandomValues(new Uint8Array(32));
+  const saltContext = `group:${input.groupId}:v${input.keyVersion}`;
+  const envelopes: Array<{ targetUid: string; wrappedKey: string; iv: string }> = [];
+
+  for (const member of input.members) {
+    const memberJwk =
+      member.uid === input.myUid
+        ? myIdentity.publicJwk
+        : validatePublicJwk(member.e2eePublicJwk) ||
+          (await getPeerE2eeKey(member.uid, true).catch(() => null))?.publicJwk ||
+          null;
+    if (!memberJwk) continue;
+    try {
+      const wrapAes = await deriveSharedAesKey(
+        myIdentity.privateKey,
+        memberJwk,
+        saltContext,
+        'gchautari-group-key-v1'
+      );
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const aad = new TextEncoder().encode(`group-key|${input.groupId}|${input.keyVersion}|${member.uid}`);
+      const wrappedBuf = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+        wrapAes,
+        rawGroupKey as BufferSource
+      );
+      envelopes.push({
+        targetUid: member.uid,
+        wrappedKey: b64urlEncode(new Uint8Array(wrappedBuf)),
+        iv: b64urlEncode(iv),
+      });
+    } catch {}
+  }
+
+  if (!envelopes.some((e) => e.targetUid === input.myUid)) return null;
+
+  const result = await input.onUploadKeys({
+    keyVersion: input.keyVersion,
+    senderPublicJwk: myIdentity.publicJwk,
+    envelopes,
+  });
+  const serverKey = await resolveGroupEpochKeyFromEnvelopes({
+    groupId: input.groupId,
+    myUid: input.myUid,
+    keyVersion: input.keyVersion,
+    groupKeys: result?.groupKeys,
+  });
+  if (serverKey) return serverKey;
+
+  const localKey = await crypto.subtle.importKey(
+    'raw',
+    rawGroupKey as BufferSource,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  groupEpochKeyCache.set(`${input.groupId}:${input.keyVersion}`, localKey);
+  return localKey;
+}
+
+export async function encryptGroupMessage(input: {
+  groupId: string;
+  myUid: string;
+  keyVersion: number;
+  aesKey: CryptoKey;
+  plaintext: string;
+}): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(`group:${input.groupId}:v${input.keyVersion}:${input.myUid}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+    input.aesKey,
+    new TextEncoder().encode(input.plaintext)
+  );
+  return (
+    GROUP_E2EE_PREFIX +
+    JSON.stringify({
+      v: 1,
+      kv: input.keyVersion,
+      iv: b64urlEncode(iv),
+      ct: b64urlEncode(new Uint8Array(cipherBuf)),
+    })
+  );
+}
+
+export async function decryptGroupMessage(input: {
+  groupId: string;
+  myUid: string;
+  senderUid: string;
+  rawText: string;
+  groupKeys?: GroupKeyEnvelope[];
+}): Promise<string> {
+  if (!input.rawText || !input.rawText.startsWith(GROUP_E2EE_PREFIX)) return input.rawText;
+  if (!isWebCryptoSupported()) return '🔒 यो समूह सन्देश सुरक्षित छ।';
+  try {
+    const parsed = JSON.parse(input.rawText.slice(GROUP_E2EE_PREFIX.length)) as {
+      v?: number;
+      kv?: number;
+      iv?: string;
+      ct?: string;
+    };
+    const kv = Number(parsed?.kv || 0);
+    if (parsed?.v !== 1 || !Number.isInteger(kv) || kv < 1 || !parsed.iv || !parsed.ct) {
+      return '🔒 अमान्य गोप्य सन्देश।';
+    }
+    const aesKey = await resolveGroupEpochKeyFromEnvelopes({
+      groupId: input.groupId,
+      myUid: input.myUid,
+      keyVersion: kv,
+      groupKeys: input.groupKeys,
+    });
+    if (!aesKey) {
+      return '🔒 यो समूह सन्देशको साँचो उपलब्ध छैन (सदस्य परिवर्तन वा पुरानो उपकरण)।';
+    }
+    const iv = b64urlDecode(parsed.iv);
+    const ct = b64urlDecode(parsed.ct);
+    const aad = new TextEncoder().encode(`group:${input.groupId}:v${kv}:${input.senderUid}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      aesKey,
+      ct as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '🔒 यो समूह सन्देश यस उपकरणबाट खोल्न सकिएन।';
   }
 }

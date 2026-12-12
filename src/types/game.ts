@@ -51,6 +51,7 @@ export interface SocialGroupRoom {
   hostName?: string;
   maxMembers: number;
   activeGameRoomId: string;
+  keyVersion?: number;
   memberCount?: number;
   pendingInviteCount?: number;
   createdAt: number;
@@ -67,6 +68,16 @@ export interface GroupRoomMember {
   avatarColor: string;
   avatarUrl?: string;
   lastSeenAt?: number;
+  e2eePublicJwk?: { kty: 'EC'; crv: 'P-256'; x: string; y: string } | null;
+  e2eeFingerprint?: string;
+}
+
+export interface GroupRoomKeyEnvelope {
+  keyVersion: number;
+  senderUid: string;
+  senderPublicJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string };
+  wrappedKey: string;
+  iv: string;
 }
 
 export interface GroupRoomInvite {
@@ -173,6 +184,8 @@ export interface ScheduledMessageItem {
   errorMsg?: string;
   sentAt?: number | null;
   createdAt: number;
+  e2eeMeta?: string | null;
+  e2eeCiphertext?: string | null;
 }
 
 export interface FriendEventItem {

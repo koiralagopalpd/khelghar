@@ -7,6 +7,7 @@ import {
   Eye,
   Gamepad2,
   Image as ImageIcon,
+  Lock,
   LogOut,
   Mic,
   MicOff,
@@ -24,6 +25,7 @@ import {
   apiUrl,
   buildAuthenticatedWsUrl,
   getCloudflareAccessToken,
+  notifyWsSessionRevoked,
   sanitizeWallpaperCss,
   sanitizeWallpaperImageUrl,
 } from '../lib/cloudflareAuth';
@@ -44,7 +46,15 @@ import {
   sendSocialGroupChat,
   setSocialGroupMic,
   startSocialGroupGame,
+  uploadGroupRoomKeys,
 } from '../lib/cloudflareService';
+import {
+  decryptGroupMessage,
+  encryptGroupMessage,
+  ensureGroupEpochAesKey,
+  ensureMyE2eeIdentity,
+  isWebCryptoSupported,
+} from '../lib/e2ee';
 import { triggerHaptic } from '../lib/haptics';
 import { soundFX } from '../lib/sound';
 import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
@@ -121,6 +131,7 @@ export const GroupRoomView: React.FC<Props> = ({
 
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
+  const [decryptedMsgs, setDecryptedMsgs] = useState<Record<string, string>>({});
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [showGamePicker, setShowGamePicker] = useState(false);
@@ -141,7 +152,19 @@ export const GroupRoomView: React.FC<Props> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
-  const pcsRef = useRef<Map<string, { pc: RTCPeerConnection; makingOffer: boolean; ignoreOffer: boolean }>>(new Map());
+  const iceServersFetchedAtRef = useRef(0);
+  const pcsRef = useRef<
+    Map<
+      string,
+      {
+        pc: RTCPeerConnection;
+        makingOffer: boolean;
+        ignoreOffer: boolean;
+        recoveryTimer: ReturnType<typeof setTimeout> | null;
+        restartAttempts: number;
+      }
+    >
+  >(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const myMicOnRef = useRef(false);
   myMicOnRef.current = myMicOn;
@@ -172,6 +195,7 @@ export const GroupRoomView: React.FC<Props> = ({
     setDetail(null);
     setErr('');
     setStatusMsg('');
+    setDecryptedMsgs({});
     setMyMicOn(false);
     setShowGroupMenu(false);
     setShowMusicBar(false);
@@ -179,8 +203,11 @@ export const GroupRoomView: React.FC<Props> = ({
     setShowWallpaperPicker(false);
     lastAnnouncedGameRoomIdRef.current = null;
     lastAutoOpenedGameIdRef.current = null;
+    if (isWebCryptoSupported()) {
+      void ensureMyE2eeIdentity(currentUser.uid).catch(() => {});
+    }
     void refreshDetail(false);
-  }, [groupId, refreshDetail]);
+  }, [groupId, currentUser.uid, refreshDetail]);
 
   useEffect(() => {
     if (!showGroupMenu) return;
@@ -228,29 +255,65 @@ export const GroupRoomView: React.FC<Props> = ({
     return () => clearInterval(t);
   }, [detail?.invites, detail?.activeGameRoom?.id, detail?.activeGameRoom?.status, detail?.activeGameRoom?.gameState, refreshDetail]);
 
+  const loadIceServers = useCallback(async () => {
+    try {
+      const token = getCloudflareAccessToken();
+      const res = await fetch(apiUrl('/api/turn-credentials'), {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.iceServers) && data.iceServers.length) {
+        iceServersRef.current = data.iceServers;
+        iceServersFetchedAtRef.current = Date.now();
+        for (const entry of pcsRef.current.values()) {
+          try {
+            entry.pc.setConfiguration({ iceServers: data.iceServers });
+          } catch {}
+        }
+      }
+    } catch {}
+  }, []);
+
   // Load ICE servers cleanly
   useEffect(() => {
     if (!groupId) return;
+    void loadIceServers();
+  }, [groupId, loadIceServers]);
+
+  // Decrypt incoming or loaded E2EE group messages
+  useEffect(() => {
+    if (!groupId || !detail?.messages?.length) return;
+    const encryptedItems = detail.messages.filter((m) => typeof m.text === 'string' && m.text.startsWith('e2ee_grp_v1:'));
+    if (!encryptedItems.length) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const token = getCloudflareAccessToken();
-        const res = await fetch(apiUrl('/api/turn-credentials'), {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+    void (async () => {
+      const updates: Record<string, string> = {};
+      let missingKey = false;
+      for (const m of encryptedItems) {
+        const plain = await decryptGroupMessage({
+          groupId,
+          myUid: currentUser.uid,
+          senderUid: m.senderUid,
+          rawText: m.text,
+          groupKeys: detail.groupKeys,
         });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled && Array.isArray(data.iceServers) && data.iceServers.length) {
-          iceServersRef.current = data.iceServers;
+        updates[m.id] = plain;
+        if (plain.includes('साँचो उपलब्ध छैन')) missingKey = true;
+      }
+      if (!cancelled) {
+        setDecryptedMsgs((prev) => ({ ...prev, ...updates }));
+        if (missingKey) {
+          void refreshDetail(true);
         }
-      } catch {}
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [groupId]);
+  }, [groupId, currentUser.uid, detail?.messages, detail?.groupKeys, refreshDetail]);
 
   const sendRtcSignal = useCallback(
     (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'bye', payload?: unknown) => {
@@ -264,9 +327,11 @@ export const GroupRoomView: React.FC<Props> = ({
   const closePeer = useCallback((peerUid: string) => {
     const entry = pcsRef.current.get(peerUid);
     if (entry) {
+      if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
       try {
         entry.pc.onnegotiationneeded = null;
         entry.pc.onicecandidate = null;
+        entry.pc.oniceconnectionstatechange = null;
         entry.pc.ontrack = null;
         entry.pc.close();
       } catch {}
@@ -314,7 +379,13 @@ export const GroupRoomView: React.FC<Props> = ({
       if (existing) return existing;
 
       const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
-      const entry = { pc, makingOffer: false, ignoreOffer: false };
+      const entry = {
+        pc,
+        makingOffer: false,
+        ignoreOffer: false,
+        recoveryTimer: null as ReturnType<typeof setTimeout> | null,
+        restartAttempts: 0,
+      };
       pcsRef.current.set(peerUid, entry);
 
       syncLocalTracksToPeer(pc, localStreamRef.current);
@@ -326,6 +397,41 @@ export const GroupRoomView: React.FC<Props> = ({
       pc.ontrack = (e) => {
         const stream = e.streams?.[0] || new MediaStream([e.track]);
         setRemoteStreams((prev) => ({ ...prev, [peerUid]: stream }));
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          if (entry.recoveryTimer) {
+            clearTimeout(entry.recoveryTimer);
+            entry.recoveryTimer = null;
+          }
+          entry.restartAttempts = 0;
+          return;
+        }
+        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+          if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
+          const delay = pc.iceConnectionState === 'failed' ? 250 : 5000;
+          entry.recoveryTimer = setTimeout(async () => {
+            entry.recoveryTimer = null;
+            if (pcsRef.current.get(peerUid) !== entry || entry.restartAttempts >= 3) return;
+            entry.restartAttempts += 1;
+            try {
+              if (
+                Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
+                iceServersRef.current.length <= 1
+              ) {
+                await loadIceServers();
+              }
+              entry.makingOffer = true;
+              const offer = await pc.createOffer({ iceRestart: true });
+              await pc.setLocalDescription(offer);
+              sendRtcSignal(peerUid, 'offer', pc.localDescription);
+            } catch {
+            } finally {
+              entry.makingOffer = false;
+            }
+          }, delay);
+        }
       };
 
       pc.onnegotiationneeded = async () => {
@@ -341,7 +447,7 @@ export const GroupRoomView: React.FC<Props> = ({
 
       return entry;
     },
-    [sendRtcSignal, syncLocalTracksToPeer]
+    [loadIceServers, sendRtcSignal, syncLocalTracksToPeer]
   );
 
   // Clean up all mic & peer connections on unmount or groupId change
@@ -385,8 +491,19 @@ export const GroupRoomView: React.FC<Props> = ({
         ws.onmessage = async (ev) => {
           try {
             const data = JSON.parse(String(ev.data || '{}')) as Record<string, any>;
+            if (data.type === 'session:revoked') {
+              alive = false;
+              try { ws.close(); } catch {}
+              notifyWsSessionRevoked();
+              onClose();
+              return;
+            }
             if (data.type === 'group:deleted' || data.closeUid === currentUser.uid || data.kickedUid === currentUser.uid) {
               onClose();
+              return;
+            }
+            if (data.type === 'group:keys-updated') {
+              void refreshDetail(true);
               return;
             }
             if (data.type === 'group:connected' || data.type === 'group:presence') {
@@ -399,7 +516,7 @@ export const GroupRoomView: React.FC<Props> = ({
               if (Array.isArray(data.onlineUids)) {
                 setOnlineUids(Array.from(new Set([currentUser.uid, ...data.onlineUids.map(String)])));
               }
-              if (data.room && Array.isArray(data.members)) {
+              if (data.room && Array.isArray(data.members) && !data.keyRotated) {
                 setDetail((prev) => ({
                   room: data.room,
                   members: data.members,
@@ -407,6 +524,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   messages: prev?.messages || data.messages || [],
                   activeGameRoom: data.activeGameRoom ?? null,
                   onlineUids: Array.isArray(data.onlineUids) ? data.onlineUids : prev?.onlineUids,
+                  groupKeys: Array.isArray(data.groupKeys) ? data.groupKeys : prev?.groupKeys,
                 }));
               } else {
                 void refreshDetail(true);
@@ -496,8 +614,14 @@ export const GroupRoomView: React.FC<Props> = ({
           } catch {}
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+          if (ev.code === 4001) {
+            alive = false;
+            notifyWsSessionRevoked();
+            onClose();
+            return;
+          }
           if (!alive) return;
           reconnectTimer = setTimeout(connect, 2500);
         };
@@ -646,8 +770,39 @@ export const GroupRoomView: React.FC<Props> = ({
     if (!clean || sendingChat) return;
     setSendingChat(true);
     try {
-      const res = await sendSocialGroupChat(groupId, clean, kind);
+      let payloadText = clean;
+      let encrypted = false;
+      if (isWebCryptoSupported() && detail?.room) {
+        const kv = Number(detail.room.keyVersion || 1);
+        try {
+          const aesKey = await ensureGroupEpochAesKey({
+            groupId,
+            myUid: currentUser.uid,
+            keyVersion: kv,
+            members: detail.members || [],
+            existingGroupKeys: detail.groupKeys,
+            onUploadKeys: (payload) => uploadGroupRoomKeys(groupId, payload),
+          });
+          if (aesKey) {
+            payloadText = await encryptGroupMessage({
+              groupId,
+              myUid: currentUser.uid,
+              keyVersion: kv,
+              aesKey,
+              plaintext: clean,
+            });
+            encrypted = true;
+          }
+        } catch {
+          // If epoch changed concurrently, refresh details for next attempt
+          void refreshDetail(true);
+        }
+      }
+      const res = await sendSocialGroupChat(groupId, payloadText, kind, encrypted);
       if (kind === 'text') setChatText('');
+      if (encrypted) {
+        setDecryptedMsgs((prev) => ({ ...prev, [res.message.id]: clean }));
+      }
       setDetail((prev) => {
         if (!prev) return prev;
         if (prev.messages.some((m) => m.id === res.message.id)) return prev;
@@ -799,8 +954,18 @@ export const GroupRoomView: React.FC<Props> = ({
             <h2 className="truncate text-sm font-bold text-white sm:text-base">
               {detail?.room.name || 'Group Room'}
             </h2>
-            <p className="text-[11px] text-emerald-200/80">
-              {members.length}/{maxSlots} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} प्रतीक्षामा` : 'लाइभ चौतारी'}
+            <p className="flex items-center gap-1.5 text-[11px] text-emerald-200/80">
+              <span>
+                {members.length}/{maxSlots} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} प्रतीक्षामा` : 'लाइभ चौतारी'}
+              </span>
+              {isWebCryptoSupported() && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-300"
+                  title={`Group End-to-End Encrypted (Key v${detail?.room.keyVersion || 1})`}
+                >
+                  <Lock className="h-2.5 w-2.5" /> E2EE
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -1283,6 +1448,9 @@ export const GroupRoomView: React.FC<Props> = ({
               ) : (
                 detail?.messages.map((m) => {
                   const isMe = m.senderUid === currentUser.uid;
+                  const displayText = m.text.startsWith('e2ee_grp_v1:')
+                    ? (decryptedMsgs[m.id] ?? '🔓 सन्देश खुल्दैछ…')
+                    : m.text;
                   return (
                     <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
                       <div
@@ -1302,7 +1470,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         {!isMe && (
                           <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
                         )}
-                        <p className="break-words text-xs leading-relaxed">{m.text}</p>
+                        <p className="break-words text-xs leading-relaxed">{displayText}</p>
                         <div className="mt-0.5 text-right text-[9px] text-white/65">
                           {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </div>
