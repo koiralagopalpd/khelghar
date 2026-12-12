@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { ChautariLogo } from './ChautariLogo';
@@ -17,6 +17,7 @@ import {
   Flag,
   Gamepad2,
   Image as ImageIcon,
+  Lock,
   MapPin,
   MessageSquare,
   MoreVertical,
@@ -62,7 +63,9 @@ import {
   addKhelgharToGroupRoom,
   deleteSentMessage,
   findUserByUsername,
+  formatSafetyCode,
   getFriendsProfiles,
+  getPairE2eeStatus,
   getServerNowMs,
   getUserProfile,
   isUserOnline,
@@ -87,21 +90,29 @@ import {
   toMillis,
 } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
-import { createInitialPasaLudoState } from './games/PasaLudoGame';
-import { createInitialKaudiLudoState } from './games/KaudiLudoGame';
-import { createInitialBaghChalState } from './games/BaghChalGame';
-import { createInitialCarromState } from './games/CarromGame';
-import { createInitialTayalChalState } from './games/TayalChalGame';
-import { PrivateRoomMusic } from './PrivateRoomMusic';
-import { PrivateCall } from './PrivateCall';
-import { NotificationsCenter } from './NotificationsCenter';
+import {
+  createInitialBaghChalState,
+  createInitialCarromState,
+  createInitialKaudiLudoState,
+  createInitialPasaLudoState,
+  createInitialTayalChalState,
+} from '../lib/gameInitialStates';
 import type { AppNotification } from '../lib/cloudflareService';
-import { GOnboarding } from './GOnboarding';
+const PrivateRoomMusic = lazy(() => import('./PrivateRoomMusic').then((m) => ({ default: m.PrivateRoomMusic })));
+const PrivateCall = lazy(() => import('./PrivateCall').then((m) => ({ default: m.PrivateCall })));
+const NotificationsCenter = lazy(() => import('./NotificationsCenter').then((m) => ({ default: m.NotificationsCenter })));
+const GOnboarding = lazy(() => import('./GOnboarding').then((m) => ({ default: m.GOnboarding })));
 import { GVoiceChatBar, speakGText, stopGSpeech } from './GVoiceChatBar';
-import { QrContactModal } from './QrContactModal';
-import { ChatProductivityModal } from './ChatProductivityModal';
-import { WallpaperPickerModal } from './WallpaperPickerModal';
-import { apiUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
+const QrContactModal = lazy(() => import('./QrContactModal').then((m) => ({ default: m.QrContactModal })));
+const ChatProductivityModal = lazy(() => import('./ChatProductivityModal').then((m) => ({ default: m.ChatProductivityModal })));
+const WallpaperPickerModal = lazy(() => import('./WallpaperPickerModal').then((m) => ({ default: m.WallpaperPickerModal })));
+import {
+  apiUrl,
+  getCloudflareAccessToken,
+  isSafeExternalHttpUrl,
+  sanitizeWallpaperCss,
+  sanitizeWallpaperImageUrl,
+} from '../lib/cloudflareAuth';
 
 const KHELGHAR_CONTACT: UserProfile = {
   uid: 'khelghar-ai',
@@ -311,7 +322,7 @@ const PrivateAttachment: React.FC<{
 };
 
 function openExternalUrl(url: string) {
-  if (!url) return;
+  if (!isSafeExternalHttpUrl(url)) return;
   const openViaAnchor = () => {
     const link = document.createElement('a');
     link.href = url;
@@ -411,7 +422,12 @@ async function requestRealLocationFix(): Promise<{ lat: number; lng: number; acc
 function parseLocationPayload(raw: string): LocationSharePayload | null {
   try {
     const parsed = JSON.parse(raw) as Partial<LocationSharePayload>;
-    if (typeof parsed.lat === 'number' && typeof parsed.lng === 'number' && parsed.mapsUrl) {
+    if (
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lng === 'number' &&
+      typeof parsed.mapsUrl === 'string' &&
+      isSafeExternalHttpUrl(parsed.mapsUrl)
+    ) {
       return parsed as LocationSharePayload;
     }
   } catch {}
@@ -558,6 +574,20 @@ export const SocialDrawer: React.FC<Props> = ({
   const typingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSentStateRef = useRef(false);
   const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [e2eeInfo, setE2eeInfo] = useState<{ enabled: boolean; myFingerprint?: string; peerFingerprint?: string }>({ enabled: false });
+  useEffect(() => {
+    if (!currentUser || !activeFriend || activeFriend.uid === KHELGHAR_CONTACT.uid) {
+      setE2eeInfo({ enabled: false });
+      return;
+    }
+    let live = true;
+    void getPairE2eeStatus(currentUser.uid, activeFriend.uid).then((st) => {
+      if (live) setE2eeInfo(st);
+    });
+    return () => {
+      live = false;
+    };
+  }, [currentUser?.uid, activeFriend?.uid]);
   const [gMode, setGMode] = useState<'child' | 'adult'>(() => {
     try {
       const saved = localStorage.getItem(`gchautari.gMode.${currentUser?.uid || 'default'}`);
@@ -1695,15 +1725,19 @@ export const SocialDrawer: React.FC<Props> = ({
     <>
       {currentUser &&
         !childMode &&
-        callableContacts.map((friend) => (
-          <PrivateCall
-            key={'global-call-' + friend.uid}
-            currentUser={currentUser}
-            friend={friend}
-            backgroundOnly
-            appFeatures={appFeatures}
-          />
-        ))}
+        callableContacts.length > 0 && (
+          <Suspense fallback={null}>
+            {callableContacts.map((friend) => (
+              <PrivateCall
+                key={'global-call-' + friend.uid}
+                currentUser={currentUser}
+                friend={friend}
+                backgroundOnly
+                appFeatures={appFeatures}
+              />
+            ))}
+          </Suspense>
+        )}
 
       {isOpen && (
         <div className="gchautari-social-overlay chautari-canopy-bg fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0A1420]">
@@ -1955,7 +1989,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <p className="text-[11px] font-medium text-emerald-300/75">Messages · Calls · G</p>
                   ) : activeFriend ? (
                     <p
-                      className={`truncate text-[11px] font-medium ${
+                      className={`flex items-center gap-1 truncate text-[11px] font-medium ${
                         activeFriend.uid === KHELGHAR_CONTACT.uid
                           ? 'text-violet-300'
                           : peerTyping || isUserOnline(activeFriend, nowTick)
@@ -1963,13 +1997,29 @@ export const SocialDrawer: React.FC<Props> = ({
                             : 'text-slate-400'
                       }`}
                     >
-                      {activeFriend.uid === KHELGHAR_CONTACT.uid
-                        ? childMode || gMode === 'child'
+                      {activeFriend.uid === KHELGHAR_CONTACT.uid ? (
+                        childMode || gMode === 'child'
                           ? 'बच्चा मोड · सधैँ उपलब्ध'
                           : 'AI साथी · सधैँ उपलब्ध'
-                        : peerTyping
-                          ? 'लेख्दै हुनुहुन्छ…'
-                          : formatLastSeen(activeFriend, nowTick)}
+                      ) : (
+                        <>
+                          <span className="truncate">
+                            {peerTyping ? 'लेख्दै हुनुहुन्छ…' : formatLastSeen(activeFriend, nowTick)}
+                          </span>
+                          {e2eeInfo.enabled && (
+                            <span
+                              title={
+                                e2eeInfo.peerFingerprint
+                                  ? `End-to-End Encrypted · सुरक्षा कोड: ${formatSafetyCode(e2eeInfo.peerFingerprint)}`
+                                  : 'End-to-End Encrypted'
+                              }
+                              className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-emerald-300/85"
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                        </>
+                      )}
                     </p>
                   ) : null}
                 </div>
@@ -2008,37 +2058,39 @@ export const SocialDrawer: React.FC<Props> = ({
                 )}
                 {currentUser && (
                   <div className={tab === 'chat' ? 'hidden' : 'contents'}>
-                    <NotificationsCenter
-                      currentUser={currentUser}
-                      onOpenNotification={async (item: AppNotification) => {
-                        if (item.type === 'group_invite') {
-                          onOpenGroupRooms?.();
-                          return;
-                        }
-                        if (item.type === 'friend_request') {
-                          setTab('friends');
-                          setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
-                          return;
-                        }
-                        if (item.type === 'event_reminder') {
-                          setProductivityTab('events');
-                          setShowProductivityModal(true);
-                          return;
-                        }
-                        if (item.type === 'admin_broadcast') {
-                          setStatusMsg(item.body || item.title);
-                          return;
-                        }
-                        const uid = item.actorUid;
-                        if (uid) {
-                          const friend = await getUserProfile(uid).catch(() => null);
-                          if (friend) {
-                            setActiveFriend(friend);
-                            setTab('chat');
+                    <Suspense fallback={null}>
+                      <NotificationsCenter
+                        currentUser={currentUser}
+                        onOpenNotification={async (item: AppNotification) => {
+                          if (item.type === 'group_invite') {
+                            onOpenGroupRooms?.();
+                            return;
                           }
-                        }
-                      }}
-                    />
+                          if (item.type === 'friend_request') {
+                            setTab('friends');
+                            setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
+                            return;
+                          }
+                          if (item.type === 'event_reminder') {
+                            setProductivityTab('events');
+                            setShowProductivityModal(true);
+                            return;
+                          }
+                          if (item.type === 'admin_broadcast') {
+                            setStatusMsg(item.body || item.title);
+                            return;
+                          }
+                          const uid = item.actorUid;
+                          if (uid) {
+                            const friend = await getUserProfile(uid).catch(() => null);
+                            if (friend) {
+                              setActiveFriend(friend);
+                              setTab('chat');
+                            }
+                          }
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 )}
                 {tab !== 'chat' && (
@@ -2660,22 +2712,26 @@ export const SocialDrawer: React.FC<Props> = ({
 
                       {activeFriend.uid !== KHELGHAR_CONTACT.uid && currentUser && (
                         <div className={showMusicBar ? 'mb-1.5' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
-                          <PrivateRoomMusic
-                            key={[currentUser.uid, activeFriend.uid].sort().join('_')}
-                            chatId={[currentUser.uid, activeFriend.uid].sort().join('_')}
-                            currentUserUid={currentUser.uid}
-                          />
+                          <Suspense fallback={null}>
+                            <PrivateRoomMusic
+                              key={[currentUser.uid, activeFriend.uid].sort().join('_')}
+                              chatId={[currentUser.uid, activeFriend.uid].sort().join('_')}
+                              currentUserUid={currentUser.uid}
+                            />
+                          </Suspense>
                         </div>
                       )}
 
                       {activeFriend.uid === KHELGHAR_CONTACT.uid && (
                         <div className="mb-2 space-y-2">
-                          <GOnboarding
-                            onComplete={setGProfileComplete}
-                            onChildModeChange={(active) => {
-                              setChildMode(active);
-                            }}
-                          />
+                          <Suspense fallback={null}>
+                            <GOnboarding
+                              onComplete={setGProfileComplete}
+                              onChildModeChange={(active) => {
+                                setChildMode(active);
+                              }}
+                            />
+                          </Suspense>
                           {inviteError && (
                             <div
                               role="alert"
@@ -2737,9 +2793,9 @@ export const SocialDrawer: React.FC<Props> = ({
                         style={
                           activeFriend.uid !== KHELGHAR_CONTACT.uid && activeChatWallpaper
                             ? {
-                                background: activeChatWallpaper.imageUrl
-                                  ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(activeChatWallpaper.imageUrl)}) center/cover no-repeat`
-                                  : activeChatWallpaper.bgCss,
+                                background: sanitizeWallpaperImageUrl(activeChatWallpaper.imageUrl)
+                                  ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${sanitizeWallpaperImageUrl(activeChatWallpaper.imageUrl)}) center/cover no-repeat`
+                                  : sanitizeWallpaperCss(activeChatWallpaper.bgCss),
                               }
                             : undefined
                         }
@@ -3415,49 +3471,55 @@ export const SocialDrawer: React.FC<Props> = ({
         </div>
       )}
 
-      {currentUser && (
-        <QrContactModal
-          open={showQrModal}
-          onClose={() => setShowQrModal(false)}
-          currentUser={currentUser}
-          initialTab={qrInitialTab}
-          onFriendAdded={(fr) => {
-            setStatusMsg(`@${fr.username} लाई फ्रेन्ड रिक्वेस्ट पठाइयो!`);
-          }}
-        />
+      {currentUser && showQrModal && (
+        <Suspense fallback={null}>
+          <QrContactModal
+            open={showQrModal}
+            onClose={() => setShowQrModal(false)}
+            currentUser={currentUser}
+            initialTab={qrInitialTab}
+            onFriendAdded={(fr) => {
+              setStatusMsg(`@${fr.username} लाई फ्रेन्ड रिक्वेस्ट पठाइयो!`);
+            }}
+          />
+        </Suspense>
       )}
 
-      {currentUser && (
-        <ChatProductivityModal
-          open={showProductivityModal}
-          onClose={() => setShowProductivityModal(false)}
-          friends={friends}
-          initialTab={productivityTab}
-          defaultFriendUid={activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid ? activeFriend.uid : ''}
-          defaultDraftText={chatText}
-          onOpenChatWithFriend={(fr) => {
-            setActiveFriend(fr);
-            setTab('chat');
-            setShowProductivityModal(false);
-          }}
-        />
+      {currentUser && showProductivityModal && (
+        <Suspense fallback={null}>
+          <ChatProductivityModal
+            open={showProductivityModal}
+            onClose={() => setShowProductivityModal(false)}
+            friends={friends}
+            initialTab={productivityTab}
+            defaultFriendUid={activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid ? activeFriend.uid : ''}
+            defaultDraftText={chatText}
+            onOpenChatWithFriend={(fr) => {
+              setActiveFriend(fr);
+              setTab('chat');
+              setShowProductivityModal(false);
+            }}
+          />
+        </Suspense>
       )}
 
-      {currentUser && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && onSelectRoomWallpaper && (() => {
+      {currentUser && showWallpaperPicker && activeFriend && activeFriend.uid !== KHELGHAR_CONTACT.uid && onSelectRoomWallpaper && (() => {
         const activeChatKey = 'chat:' + [currentUser.uid, activeFriend.uid].sort().join('_');
         const overrideId = roomWallpapers[activeChatKey] || '';
         const currentWp = (overrideId && wallpapers.find((w) => w.id === overrideId)) || selectedWallpaper || null;
         return (
-          <WallpaperPickerModal
-            isOpen={showWallpaperPicker}
-            onClose={() => setShowWallpaperPicker(false)}
-            title={`${activeFriend.displayName} सँगको Wallpaper`}
-            wallpapers={wallpapers}
-            activeWallpaperId={currentWp?.id || ''}
-            hasCustomRoomOverride={Boolean(overrideId)}
-            quota={wallpaperQuota}
-            onSelect={(wpId) => onSelectRoomWallpaper(wpId, activeChatKey)}
-          />
+          <Suspense fallback={null}>
+            <WallpaperPickerModal
+              isOpen={showWallpaperPicker}
+              onClose={() => setShowWallpaperPicker(false)}
+              title={`${activeFriend.displayName} सँगको Wallpaper`}
+              wallpapers={wallpapers}
+              activeWallpaperId={currentWp?.id || ''}
+              hasCustomRoomOverride={Boolean(overrideId)}
+              quota={wallpaperQuota}
+              onSelect={(wpId) => onSelectRoomWallpaper(wpId, activeChatKey)}
+            />
+          </Suspense>
         );
       })()}
     </>

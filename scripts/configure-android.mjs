@@ -40,6 +40,7 @@ const requiredPermissions = [
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />',
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />',
   '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
+  '<uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />',
 ];
 
 const optionalFeatures = [
@@ -170,6 +171,17 @@ const appComponents = [
                 android:value="remote_assistance_emergency_stop" />
         </service>`,
   },
+  {
+    key: 'android:name=".GChautariConnectionService"',
+    xml: `        <service
+            android:name=".GChautariConnectionService"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>`,
+  },
 ];
 
 for (const comp of appComponents) {
@@ -228,6 +240,8 @@ for (const token of [
   '.CallForegroundService',
   '.ScreenCaptureService',
   '.RemoteHelpOverlayService',
+  '.GChautariConnectionService',
+  'MANAGE_OWN_CALLS',
   '.GChautariMessagingService',
   'default_notification_channel_id',
 ]) {
@@ -489,6 +503,7 @@ public final class IncomingCallHelper {
     private static Vibrator activeVibrator = null;
     private static String activeRingingCallId = null;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final java.util.Map<String, Runnable> TELECOM_FALLBACKS = new java.util.concurrent.ConcurrentHashMap<>();
     private static Runnable autoTimeoutRunnable = null;
 
     private IncomingCallHelper() {}
@@ -672,6 +687,14 @@ public final class IncomingCallHelper {
         }
     }
 
+    public static void markTelecomUiPresented(String callId) {
+        if (callId == null || callId.trim().isEmpty()) return;
+        Runnable pending = TELECOM_FALLBACKS.remove(callId.trim());
+        if (pending != null) {
+            MAIN_HANDLER.removeCallbacks(pending);
+        }
+    }
+
     public static void showIncomingCall(
         Context context,
         String callId,
@@ -681,7 +704,44 @@ public final class IncomingCallHelper {
         String mode
     ) {
         if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        ensureNotificationChannels(appCtx);
+
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        if (!cleanCallId.isEmpty() && isCallEnded(appCtx, cleanCallId)) {
+            return;
+        }
+        if (CallForegroundService.isRunning()) {
+            return;
+        }
+
+        if (!cleanCallId.isEmpty() && TelecomCallManager.reportIncomingCall(appCtx, cleanCallId, chatId, callerUid, callerName, mode)) {
+            markTelecomUiPresented(cleanCallId);
+            Runnable watchdog = () -> {
+                TELECOM_FALLBACKS.remove(cleanCallId);
+                if (!isCallEnded(appCtx, cleanCallId) && !CallForegroundService.isRunning()) {
+                    presentIncomingCallUi(appCtx, cleanCallId, chatId, callerUid, callerName, mode);
+                }
+            };
+            TELECOM_FALLBACKS.put(cleanCallId, watchdog);
+            MAIN_HANDLER.postDelayed(watchdog, 650L);
+            return;
+        }
+
+        presentIncomingCallUi(appCtx, cleanCallId, chatId, callerUid, callerName, mode);
+    }
+
+    public static void presentIncomingCallUi(
+        Context context,
+        String callId,
+        String chatId,
+        String callerUid,
+        String callerName,
+        String mode
+    ) {
+        if (context == null) return;
         Context appCtx = context.getApplicationContext();
+        markTelecomUiPresented(callId);
         ensureNotificationChannels(appCtx);
 
         if (callId != null && !callId.trim().isEmpty() && isCallEnded(appCtx, callId)) {
@@ -775,8 +835,10 @@ public final class IncomingCallHelper {
     public static void dismissIncomingCall(Context context, String callId, boolean markEnded) {
         if (context == null) return;
         Context appCtx = context.getApplicationContext();
+        markTelecomUiPresented(callId);
         if (markEnded) {
             markCallEnded(appCtx, callId);
+            TelecomCallManager.endCall(callId);
         }
         synchronized (LOCK) {
             if (callId == null || callId.trim().isEmpty() || activeRingingCallId == null || callId.equals(activeRingingCallId)) {
@@ -825,7 +887,7 @@ public final class IncomingCallHelper {
         String cleanChatId = chatId.trim();
         String safeSender = (senderName != null && !senderName.trim().isEmpty()) ? senderName.trim() : "साथी";
         String safePreview = (preview != null && !preview.trim().isEmpty()) ? preview.trim() : "नयाँ सन्देश";
-        String bodyText = unreadCount > 1
+        String bodyText = (unreadCount > 1 && !safePreview.contains("नयाँ सन्देश"))
             ? ("(" + unreadCount + " नयाँ सन्देश) · " + safePreview)
             : safePreview;
 
@@ -2295,7 +2357,11 @@ const appUpdaterCode = `package ${pkgName};
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
+import android.os.Build;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileInputStream;
@@ -2303,6 +2369,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -2324,6 +2391,52 @@ public final class AppUpdater {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.US);
         return "github.com".equals(h) || h.endsWith(".githubusercontent.com");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String extractSigningSha256(PackageInfo pInfo) {
+        if (pInfo == null) return "";
+        try {
+            Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= 28 && pInfo.signingInfo != null) {
+                sigs = pInfo.signingInfo.hasMultipleSigners()
+                    ? pInfo.signingInfo.getApkContentsSigners()
+                    : pInfo.signingInfo.getSigningCertificateHistory();
+            }
+            if ((sigs == null || sigs.length == 0) && pInfo.signatures != null) {
+                sigs = pInfo.signatures;
+            }
+            if (sigs == null || sigs.length == 0 || sigs[0] == null) return "";
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format(Locale.US, "%02x", b));
+            }
+            return hex.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean verifyDownloadedApkSignature(Context appCtx, File apkFile, String expectedPkg) {
+        try {
+            PackageManager pm = appCtx.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= 28
+                ? (PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES)
+                : PackageManager.GET_SIGNATURES;
+            PackageInfo selfInfo = pm.getPackageInfo(appCtx.getPackageName(), flags);
+            String selfSig = extractSigningSha256(selfInfo);
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (archiveInfo == null || archiveInfo.packageName == null || !expectedPkg.equals(archiveInfo.packageName)) {
+                return false;
+            }
+            String archiveSig = extractSigningSha256(archiveInfo);
+            if (selfSig.isEmpty()) return !archiveSig.isEmpty();
+            return selfSig.equalsIgnoreCase(archiveSig);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static String getStatusJson() {
@@ -2424,6 +2537,12 @@ public final class AppUpdater {
                     if (b0 != 0x50 || b1 != 0x4B) {
                         throw new IllegalStateException("डाउनलोड गरिएको फाइल वैध APK होइन।");
                     }
+                }
+                String expectedPkg = "g-chautari-helper.apk".equals(targetFilename)
+                    ? "com.gchautari.helper"
+                    : appCtx.getPackageName();
+                if (!verifyDownloadedApkSignature(appCtx, tmpFile, expectedPkg)) {
+                    throw new SecurityException("APK डिजिटल हस्ताक्षर (Signature) प्रमाणित हुन सकेन।");
                 }
 
                 if (apkFile.exists()) apkFile.delete();
@@ -3161,7 +3280,476 @@ public class RemoteHelpOverlayService extends Service {
 }
 `;
 
+const telecomCallManagerCode = `package ${pkgName};
+
+import android.annotation.SuppressLint;
+import android.content.ComponentName;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.telecom.DisconnectCause;
+import android.telecom.PhoneAccount;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class TelecomCallManager {
+    public interface Listener {
+        void onTelecomAnswer(String callId, String chatId, String peerUid, String callerName, String mode);
+        void onTelecomDisconnect(String callId, String chatId, String peerUid, boolean isReject);
+        void onTelecomHoldChanged(String callId, boolean held);
+        void onTelecomAudioRoute(String route);
+    }
+
+    private static final String ACCOUNT_ID = "gchautari_self_managed_voip";
+    private static final Map<String, GChautariCallConnection> ACTIVE_CONNECTIONS = new ConcurrentHashMap<>();
+    private static volatile Listener listener = null;
+
+    private TelecomCallManager() {}
+
+    public static boolean isSupported() {
+        return Build.VERSION.SDK_INT >= 26;
+    }
+
+    public static void setListener(Listener nextListener) {
+        listener = nextListener;
+    }
+
+    public static PhoneAccountHandle getAccountHandle(Context context) {
+        return new PhoneAccountHandle(
+            new ComponentName(context.getApplicationContext(), GChautariConnectionService.class),
+            ACCOUNT_ID
+        );
+    }
+
+    public static void registerPhoneAccount(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 26) return;
+        try {
+            Context appCtx = context.getApplicationContext();
+            TelecomManager tm = (TelecomManager) appCtx.getSystemService(Context.TELECOM_SERVICE);
+            if (tm == null) return;
+            PhoneAccountHandle handle = getAccountHandle(appCtx);
+            int caps = PhoneAccount.CAPABILITY_SELF_MANAGED | PhoneAccount.CAPABILITY_SUPPORTS_VIDEO_CALLING;
+            PhoneAccount account = PhoneAccount.builder(handle, "G CHAUTARI")
+                .setCapabilities(caps)
+                .setShortDescription("G CHAUTARI Calls")
+                .build();
+            tm.registerPhoneAccount(account);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean reportIncomingCall(
+        Context context,
+        String callId,
+        String chatId,
+        String peerUid,
+        String callerName,
+        String mode
+    ) {
+        if (context == null || callId == null || callId.trim().isEmpty() || Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        try {
+            Context appCtx = context.getApplicationContext();
+            registerPhoneAccount(appCtx);
+            TelecomManager tm = (TelecomManager) appCtx.getSystemService(Context.TELECOM_SERVICE);
+            if (tm == null) return false;
+            PhoneAccountHandle handle = getAccountHandle(appCtx);
+            if (!tm.isIncomingCallPermitted(handle)) {
+                return false;
+            }
+            Bundle extras = new Bundle();
+            extras.putString("callId", callId.trim());
+            extras.putString("chatId", chatId != null ? chatId.trim() : "");
+            extras.putString("peerUid", peerUid != null ? peerUid.trim() : "");
+            extras.putString("callerName", (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "साथी");
+            extras.putString("mode", "video".equalsIgnoreCase(mode) ? "video" : "audio");
+            extras.putInt(
+                TelecomManager.EXTRA_INCOMING_VIDEO_STATE,
+                "video".equalsIgnoreCase(mode) ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY
+            );
+            String safeHandle = (peerUid != null && !peerUid.trim().isEmpty()) ? peerUid.trim() : callId.trim();
+            extras.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, Uri.fromParts("sip", safeHandle, null));
+            tm.addNewIncomingCall(handle, extras);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static boolean reportOutgoingCall(
+        Context context,
+        String callId,
+        String chatId,
+        String peerUid,
+        String peerName,
+        String mode
+    ) {
+        if (context == null || callId == null || callId.trim().isEmpty() || Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        try {
+            Context appCtx = context.getApplicationContext();
+            registerPhoneAccount(appCtx);
+            TelecomManager tm = (TelecomManager) appCtx.getSystemService(Context.TELECOM_SERVICE);
+            if (tm == null) return false;
+            PhoneAccountHandle handle = getAccountHandle(appCtx);
+            if (!tm.isOutgoingCallPermitted(handle)) {
+                return false;
+            }
+            Bundle callExtras = new Bundle();
+            callExtras.putString("callId", callId.trim());
+            callExtras.putString("chatId", chatId != null ? chatId.trim() : "");
+            callExtras.putString("peerUid", peerUid != null ? peerUid.trim() : "");
+            callExtras.putString("callerName", (peerName != null && !peerName.trim().isEmpty()) ? peerName.trim() : "साथी");
+            callExtras.putString("mode", "video".equalsIgnoreCase(mode) ? "video" : "audio");
+
+            Bundle rootExtras = new Bundle();
+            rootExtras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+            rootExtras.putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, callExtras);
+            rootExtras.putInt(
+                TelecomManager.EXTRA_START_CALL_WITH_VIDEO_STATE,
+                "video".equalsIgnoreCase(mode) ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY
+            );
+            String safeHandle = (peerUid != null && !peerUid.trim().isEmpty()) ? peerUid.trim() : callId.trim();
+            tm.placeCall(Uri.fromParts("sip", safeHandle, null), rootExtras);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void registerConnection(String callId, GChautariCallConnection conn) {
+        if (callId != null && !callId.trim().isEmpty() && conn != null) {
+            ACTIVE_CONNECTIONS.put(callId.trim(), conn);
+        }
+    }
+
+    static void unregisterConnection(String callId) {
+        if (callId != null && !callId.trim().isEmpty()) {
+            ACTIVE_CONNECTIONS.remove(callId.trim());
+        }
+    }
+
+    public static void setCallActive(String callId) {
+        if (callId == null || callId.trim().isEmpty() || Build.VERSION.SDK_INT < 26) return;
+        GChautariCallConnection conn = ACTIVE_CONNECTIONS.get(callId.trim());
+        if (conn != null) {
+            try {
+                conn.markActiveSafe();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void endCall(String callId) {
+        if (callId == null || callId.trim().isEmpty() || Build.VERSION.SDK_INT < 26) return;
+        GChautariCallConnection conn = ACTIVE_CONNECTIONS.remove(callId.trim());
+        if (conn != null) {
+            try {
+                conn.disconnectLocallySafe();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void notifyAnswer(String callId, String chatId, String peerUid, String callerName, String mode) {
+        Listener current = listener;
+        if (current != null) {
+            try {
+                current.onTelecomAnswer(callId, chatId, peerUid, callerName, mode);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void notifyDisconnect(String callId, String chatId, String peerUid, boolean isReject) {
+        Listener current = listener;
+        if (current != null) {
+            try {
+                current.onTelecomDisconnect(callId, chatId, peerUid, isReject);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void notifyHoldChanged(String callId, boolean held) {
+        Listener current = listener;
+        if (current != null) {
+            try {
+                current.onTelecomHoldChanged(callId, held);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void notifyAudioRoute(String route) {
+        Listener current = listener;
+        if (current != null) {
+            try {
+                current.onTelecomAudioRoute(route);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+}
+`;
+
+const gchautariCallConnectionCode = `package ${pkgName};
+
+import android.annotation.TargetApi;
+import android.content.Context;
+import android.os.Build;
+import android.telecom.CallAudioState;
+import android.telecom.Connection;
+import android.telecom.DisconnectCause;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@TargetApi(Build.VERSION_CODES.O)
+public class GChautariCallConnection extends Connection {
+    private final Context appContext;
+    private final String callId;
+    private final String chatId;
+    private final String peerUid;
+    private final String callerName;
+    private final String mode;
+    private final AtomicBoolean cleanedUp = new AtomicBoolean(false);
+
+    public GChautariCallConnection(
+        Context context,
+        String callId,
+        String chatId,
+        String peerUid,
+        String callerName,
+        String mode
+    ) {
+        this.appContext = context.getApplicationContext();
+        this.callId = callId != null ? callId.trim() : "";
+        this.chatId = chatId != null ? chatId.trim() : "";
+        this.peerUid = peerUid != null ? peerUid.trim() : "";
+        this.callerName = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "साथी";
+        this.mode = "video".equalsIgnoreCase(mode) ? "video" : "audio";
+        setConnectionProperties(PROPERTY_SELF_MANAGED);
+        setConnectionCapabilities(CAPABILITY_HOLD | CAPABILITY_SUPPORT_HOLD | CAPABILITY_MUTE);
+        setAudioModeIsVoip(true);
+        setCallerDisplayName(this.callerName, android.telecom.TelecomManager.PRESENTATION_ALLOWED);
+    }
+
+    public void markActiveSafe() {
+        if (!cleanedUp.get()) {
+            setActive();
+        }
+    }
+
+    public void disconnectLocallySafe() {
+        if (cleanedUp.compareAndSet(false, true)) {
+            TelecomCallManager.unregisterConnection(callId);
+            setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
+            destroy();
+        }
+    }
+
+    @Override
+    public void onShowIncomingCallUi() {
+        IncomingCallHelper.markTelecomUiPresented(callId);
+        IncomingCallHelper.presentIncomingCallUi(appContext, callId, chatId, peerUid, callerName, mode);
+    }
+
+    @Override
+    public void onAnswer() {
+        onAnswer(0);
+    }
+
+    @Override
+    public void onAnswer(int videoState) {
+        if (cleanedUp.get()) return;
+        IncomingCallHelper.dismissIncomingCall(appContext, callId, false);
+        setActive();
+        TelecomCallManager.notifyAnswer(callId, chatId, peerUid, callerName, mode);
+    }
+
+    @Override
+    public void onReject() {
+        if (cleanedUp.compareAndSet(false, true)) {
+            TelecomCallManager.unregisterConnection(callId);
+            setDisconnected(new DisconnectCause(DisconnectCause.REJECTED));
+            destroy();
+            CallActionReceiver.handleDecline(appContext, callId, chatId, peerUid);
+            TelecomCallManager.notifyDisconnect(callId, chatId, peerUid, true);
+        }
+    }
+
+    @Override
+    public void onDisconnect() {
+        if (cleanedUp.compareAndSet(false, true)) {
+            TelecomCallManager.unregisterConnection(callId);
+            setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
+            destroy();
+            IncomingCallHelper.dismissIncomingCall(appContext, callId, true);
+            TelecomCallManager.notifyDisconnect(callId, chatId, peerUid, false);
+        }
+    }
+
+    @Override
+    public void onAbort() {
+        if (cleanedUp.compareAndSet(false, true)) {
+            TelecomCallManager.unregisterConnection(callId);
+            setDisconnected(new DisconnectCause(DisconnectCause.CANCELED));
+            destroy();
+            IncomingCallHelper.dismissIncomingCall(appContext, callId, true);
+            TelecomCallManager.notifyDisconnect(callId, chatId, peerUid, false);
+        }
+    }
+
+    @Override
+    public void onSilence() {
+        IncomingCallHelper.stopRingingOnly();
+    }
+
+    @Override
+    public void onHold() {
+        setOnHold();
+        TelecomCallManager.notifyHoldChanged(callId, true);
+    }
+
+    @Override
+    public void onUnhold() {
+        setActive();
+        TelecomCallManager.notifyHoldChanged(callId, false);
+    }
+
+    @Override
+    public void onCallAudioStateChanged(CallAudioState state) {
+        if (state == null) return;
+        int route = state.getRoute();
+        if (route == CallAudioState.ROUTE_BLUETOOTH) {
+            TelecomCallManager.notifyAudioRoute("bluetooth");
+        } else if (route == CallAudioState.ROUTE_SPEAKER) {
+            TelecomCallManager.notifyAudioRoute("speaker");
+        } else if (route == CallAudioState.ROUTE_WIRED_HEADSET) {
+            TelecomCallManager.notifyAudioRoute("wired");
+        } else if (route == CallAudioState.ROUTE_EARPIECE) {
+            TelecomCallManager.notifyAudioRoute("earpiece");
+        }
+    }
+}
+`;
+
+const gchautariConnectionServiceCode = `package ${pkgName};
+
+import android.annotation.TargetApi;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.telecom.Connection;
+import android.telecom.ConnectionRequest;
+import android.telecom.ConnectionService;
+import android.telecom.DisconnectCause;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.TelecomManager;
+
+@TargetApi(Build.VERSION_CODES.O)
+public class GChautariConnectionService extends ConnectionService {
+    private static String safeStr(Bundle bundle, String key) {
+        if (bundle == null) return "";
+        String value = bundle.getString(key, "");
+        return value != null ? value.trim() : "";
+    }
+
+    @Override
+    public Connection onCreateIncomingConnection(
+        PhoneAccountHandle connectionManagerPhoneAccount,
+        ConnectionRequest request
+    ) {
+        Bundle extras = request != null ? request.getExtras() : null;
+        String callId = safeStr(extras, "callId");
+        String chatId = safeStr(extras, "chatId");
+        String peerUid = safeStr(extras, "peerUid");
+        String callerName = safeStr(extras, "callerName");
+        String mode = safeStr(extras, "mode");
+        GChautariCallConnection conn = new GChautariCallConnection(
+            getApplicationContext(),
+            callId,
+            chatId,
+            peerUid,
+            callerName,
+            mode
+        );
+        if (request != null && request.getAddress() != null) {
+            conn.setAddress(request.getAddress(), TelecomManager.PRESENTATION_ALLOWED);
+        } else if (!peerUid.isEmpty()) {
+            conn.setAddress(Uri.fromParts("sip", peerUid, null), TelecomManager.PRESENTATION_ALLOWED);
+        }
+        conn.setRinging();
+        TelecomCallManager.registerConnection(callId, conn);
+        return conn;
+    }
+
+    @Override
+    public void onCreateIncomingConnectionFailed(
+        PhoneAccountHandle connectionManagerPhoneAccount,
+        ConnectionRequest request
+    ) {
+        Bundle extras = request != null ? request.getExtras() : null;
+        String callId = safeStr(extras, "callId");
+        String chatId = safeStr(extras, "chatId");
+        String peerUid = safeStr(extras, "peerUid");
+        String callerName = safeStr(extras, "callerName");
+        String mode = safeStr(extras, "mode");
+        IncomingCallHelper.markTelecomUiPresented(callId);
+        if (!callId.isEmpty() && !IncomingCallHelper.isCallEnded(getApplicationContext(), callId)) {
+            IncomingCallHelper.presentIncomingCallUi(getApplicationContext(), callId, chatId, peerUid, callerName, mode);
+        }
+    }
+
+    @Override
+    public Connection onCreateOutgoingConnection(
+        PhoneAccountHandle connectionManagerPhoneAccount,
+        ConnectionRequest request
+    ) {
+        Bundle extras = request != null ? request.getExtras() : null;
+        Bundle callExtras = extras != null ? extras.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS) : null;
+        if (callExtras == null) callExtras = extras;
+        String callId = safeStr(callExtras, "callId");
+        String chatId = safeStr(callExtras, "chatId");
+        String peerUid = safeStr(callExtras, "peerUid");
+        String callerName = safeStr(callExtras, "callerName");
+        String mode = safeStr(callExtras, "mode");
+        GChautariCallConnection conn = new GChautariCallConnection(
+            getApplicationContext(),
+            callId,
+            chatId,
+            peerUid,
+            callerName,
+            mode
+        );
+        if (request != null && request.getAddress() != null) {
+            conn.setAddress(request.getAddress(), TelecomManager.PRESENTATION_ALLOWED);
+        }
+        conn.setDialing();
+        TelecomCallManager.registerConnection(callId, conn);
+        return conn;
+    }
+
+    @Override
+    public void onCreateOutgoingConnectionFailed(
+        PhoneAccountHandle connectionManagerPhoneAccount,
+        ConnectionRequest request
+    ) {
+        // Fallback WebRTC/CallAudioController session continues seamlessly
+    }
+}
+`;
+
 fs.writeFileSync(path.join(mainActivityDir, 'SafePushNotificationsPlugin.java'), safePushPluginCode);
+fs.writeFileSync(path.join(mainActivityDir, 'TelecomCallManager.java'), telecomCallManagerCode);
+fs.writeFileSync(path.join(mainActivityDir, 'GChautariCallConnection.java'), gchautariCallConnectionCode);
+fs.writeFileSync(path.join(mainActivityDir, 'GChautariConnectionService.java'), gchautariConnectionServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallHelper.java'), incomingCallHelperCode);
 fs.writeFileSync(path.join(mainActivityDir, 'IncomingCallActivity.java'), incomingCallActivityCode);
 fs.writeFileSync(path.join(mainActivityDir, 'CallActionReceiver.java'), callActionReceiverCode);
@@ -3231,6 +3819,7 @@ public class MainActivity extends BridgeActivity {
     private boolean webViewBridgeAttached = false;
     private volatile String pendingRouteJson = "";
     private volatile boolean activeVideoCall = false;
+    private volatile boolean edgeToEdgeVideoUi = false;
     private volatile boolean activeScreenShare = false;
     private volatile boolean immersiveFullscreen = false;
     private ActivityResultLauncher<Intent> screenCaptureLauncher;
@@ -3261,29 +3850,79 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void updateVideoSafeAreaCss(final int topDp, final int bottomDp) {
+        try {
+            if (this.bridge == null || this.bridge.getWebView() == null) return;
+            final WebView webView = this.bridge.getWebView();
+            final String js = "try{var s=document.documentElement&&document.documentElement.style;if(s){s.setProperty('--gchautari-video-safe-top','"
+                + Math.max(0, topDp) + "px');s.setProperty('--gchautari-video-safe-bottom','" + Math.max(0, bottomDp) + "px');}}catch(e){}";
+            webView.post(() -> {
+                try {
+                    webView.evaluateJavascript(js, null);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void applyRootWindowInsets() {
         try {
             Window window = getWindow();
+            boolean inPip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+            boolean videoFullScreen = edgeToEdgeVideoUi && !inPip;
             if (window != null) {
                 WindowCompat.setDecorFitsSystemWindows(window, false);
-                window.setStatusBarColor(Color.parseColor("#0E141B"));
-                window.setNavigationBarColor(Color.parseColor("#0E141B"));
+                if (Build.VERSION.SDK_INT >= 28) {
+                    WindowManager.LayoutParams attrs = window.getAttributes();
+                    attrs.layoutInDisplayCutoutMode = (videoFullScreen || immersiveFullscreen)
+                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                    window.setAttributes(attrs);
+                }
+                int barColor = (videoFullScreen || immersiveFullscreen || inPip)
+                    ? Color.TRANSPARENT
+                    : Color.parseColor("#0E141B");
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
                 View decor = window.getDecorView();
-                decor.setBackgroundColor(Color.parseColor("#0E141B"));
+                decor.setBackgroundColor(Color.parseColor((videoFullScreen || inPip) ? "#000000" : "#0E141B"));
                 WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, decor);
                 if (insetsController != null) {
                     insetsController.setAppearanceLightStatusBars(false);
                     insetsController.setAppearanceLightNavigationBars(false);
+                    if (immersiveFullscreen) {
+                        insetsController.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        insetsController.hide(WindowInsetsCompat.Type.systemBars());
+                    } else {
+                        insetsController.show(WindowInsetsCompat.Type.systemBars());
+                    }
                 }
             }
             View contentView = findViewById(android.R.id.content);
             if (contentView != null) {
-                contentView.setBackgroundColor(Color.parseColor("#0E141B"));
+                contentView.setBackgroundColor(Color.parseColor((videoFullScreen || inPip) ? "#000000" : "#0E141B"));
                 ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+                    boolean pipNow = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+                    if (immersiveFullscreen || pipNow) {
+                        v.setPadding(0, 0, 0, 0);
+                        updateVideoSafeAreaCss(0, 0);
+                        return WindowInsetsCompat.CONSUMED;
+                    }
                     Insets bars = windowInsets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                     );
                     Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                    if (edgeToEdgeVideoUi) {
+                        float density = getResources().getDisplayMetrics().density;
+                        if (density <= 0f) density = 1f;
+                        int topDp = Math.round(bars.top / density);
+                        int bottomDp = Math.round(Math.max(bars.bottom, ime.bottom) / density);
+                        v.setPadding(0, 0, 0, 0);
+                        updateVideoSafeAreaCss(topDp, bottomDp);
+                        return windowInsets;
+                    }
+                    updateVideoSafeAreaCss(0, 0);
                     int bottom = Math.max(bars.bottom, ime.bottom);
                     v.setPadding(bars.left, bars.top, bars.right, bottom);
                     return WindowInsetsCompat.CONSUMED;
@@ -3348,6 +3987,68 @@ public class MainActivity extends BridgeActivity {
         });
 
         IncomingCallHelper.ensureNotificationChannels(this);
+        TelecomCallManager.registerPhoneAccount(getApplicationContext());
+        TelecomCallManager.setListener(new TelecomCallManager.Listener() {
+            @Override
+            public void onTelecomAnswer(String callId, String chatId, String peerUid, String callerName, String mode) {
+                try {
+                    JSONObject detail = new JSONObject();
+                    detail.put("action", "accept_call");
+                    detail.put("callId", callId != null ? callId : "");
+                    detail.put("chatId", chatId != null ? chatId : "");
+                    detail.put("peerUid", peerUid != null ? peerUid : "");
+                    detail.put("callerName", callerName != null ? callerName : "");
+                    detail.put("mode", mode != null ? mode : "audio");
+                    detail.put("at", System.currentTimeMillis());
+                    pendingRouteJson = detail.toString();
+                    dispatchNativeEvent("khelghar:open-chat", pendingRouteJson);
+                    dispatchNativeEvent("khelghar:native-call-action", pendingRouteJson);
+
+                    Intent openUi = new Intent(getApplicationContext(), MainActivity.class);
+                    openUi.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    openUi.putExtra("pendingAction", "accept_call");
+                    openUi.putExtra("callId", callId != null ? callId : "");
+                    openUi.putExtra("chatId", chatId != null ? chatId : "");
+                    openUi.putExtra("peerUid", peerUid != null ? peerUid : "");
+                    openUi.putExtra("callerName", callerName != null ? callerName : "");
+                    openUi.putExtra("mode", mode != null ? mode : "audio");
+                    startActivity(openUi);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onTelecomDisconnect(String callId, String chatId, String peerUid, boolean isReject) {
+                try {
+                    CallForegroundService.stop(getApplicationContext());
+                    JSONObject detail = new JSONObject();
+                    detail.put("action", "hangup_call");
+                    detail.put("callId", callId != null ? callId : "");
+                    detail.put("chatId", chatId != null ? chatId : "");
+                    detail.put("peerUid", peerUid != null ? peerUid : "");
+                    detail.put("rejected", isReject);
+                    detail.put("at", System.currentTimeMillis());
+                    dispatchNativeEvent("khelghar:native-call-action", detail.toString());
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onTelecomHoldChanged(String callId, boolean held) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("interrupted", held);
+                    obj.put("reason", held ? "telecom_hold" : "telecom_resume");
+                    dispatchNativeEvent("khelghar:audio-interruption", obj.toString());
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onTelecomAudioRoute(String route) {
+                CallAudioController.setRoute(getApplicationContext(), route);
+            }
+        });
         CallAudioController.setListener(new CallAudioController.Listener() {
             @Override
             public void onAudioRouteChanged(String stateJson) {
@@ -3548,12 +4249,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        applyRootWindowInsets();
         dispatchBooleanState("khelghar:pip-changed", "inPiP", isInPictureInPictureMode, null);
     }
 
     @Override
     public void onDestroy() {
         stopLocationUpdates();
+        TelecomCallManager.setListener(null);
         CallAudioController.setListener(null);
         CallAudioController.deactivate(getApplicationContext());
         try { remoteHelperExecutor.shutdownNow(); } catch (Throwable ignored) {}
@@ -3829,7 +4532,10 @@ public class MainActivity extends BridgeActivity {
                 activeVideoCall = isVideo;
                 CallAudioController.activate(getApplicationContext(), isVideo, preferredRoute);
             } else {
+                activeVideoCall = false;
+                edgeToEdgeVideoUi = false;
                 CallAudioController.deactivate(getApplicationContext());
+                runOnUiThread(() -> applyRootWindowInsets());
             }
         }
 
@@ -3879,7 +4585,11 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setActiveVideoCall(final boolean active) {
-            activeVideoCall = active;
+            edgeToEdgeVideoUi = active;
+            if (active) {
+                activeVideoCall = true;
+            }
+            runOnUiThread(() -> applyRootWindowInsets());
         }
 
         @JavascriptInterface
@@ -3891,33 +4601,7 @@ public class MainActivity extends BridgeActivity {
         public void setImmersiveMode(final boolean enabled) {
             runOnUiThread(() -> {
                 immersiveFullscreen = enabled;
-                try {
-                    Window window = getWindow();
-                    if (window == null) return;
-                    View decor = window.getDecorView();
-                    WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
-                    View contentView = findViewById(android.R.id.content);
-                    if (enabled) {
-                        WindowCompat.setDecorFitsSystemWindows(window, false);
-                        if (controller != null) {
-                            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                            controller.hide(WindowInsetsCompat.Type.systemBars());
-                        }
-                        if (contentView != null) {
-                            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
-                                v.setPadding(0, 0, 0, 0);
-                                return WindowInsetsCompat.CONSUMED;
-                            });
-                            ViewCompat.requestApplyInsets(contentView);
-                        }
-                    } else {
-                        if (controller != null) {
-                            controller.show(WindowInsetsCompat.Type.systemBars());
-                        }
-                        applyRootWindowInsets();
-                    }
-                } catch (Throwable ignored) {
-                }
+                applyRootWindowInsets();
             });
         }
 
@@ -4127,6 +4811,32 @@ public class MainActivity extends BridgeActivity {
             runOnUiThread(() -> {
                 IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, false);
             });
+        }
+
+        @JavascriptInterface
+        public boolean isTelecomSupported() {
+            return TelecomCallManager.isSupported();
+        }
+
+        @JavascriptInterface
+        public boolean reportOutgoingCallTelecom(
+            final String callId,
+            final String chatId,
+            final String peerUid,
+            final String peerName,
+            final String mode
+        ) {
+            return TelecomCallManager.reportOutgoingCall(getApplicationContext(), callId, chatId, peerUid, peerName, mode);
+        }
+
+        @JavascriptInterface
+        public void setTelecomCallActive(final String callId) {
+            TelecomCallManager.setCallActive(callId);
+        }
+
+        @JavascriptInterface
+        public void endTelecomCall(final String callId) {
+            TelecomCallManager.endCall(callId);
         }
 
         @JavascriptInterface

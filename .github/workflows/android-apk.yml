@@ -2,6 +2,12 @@ name: Build G CHAUTARI Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      build_play_store_aab:
+        description: 'Also build signed Play Store bundle (.aab)'
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -172,7 +178,17 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_PATH="/tmp/gchautari-release.jks"
-          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+          KEYSTORE_PATH="$KEYSTORE_PATH" node -e '
+            const fs = require("fs");
+            const raw = (process.env.KEYSTORE_B64 || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+            const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
+            const buf = Buffer.from(padded, "base64");
+            if (buf.length <= 100) {
+              console.error("Invalid ANDROID_KEYSTORE_B64 secret: decoded keystore is too small.");
+              process.exit(1);
+            }
+            fs.writeFileSync(process.env.KEYSTORE_PATH, buf);
+          '
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
           ./gradlew assembleRelease --stacktrace \
             -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
@@ -211,7 +227,17 @@ jobs:
           test -s app/build/outputs/apk/debug/app-debug.apk
           if [ "${RELEASE_READY:-false}" = "true" ]; then
             KEYSTORE_PATH="/tmp/gchautari-helper-release.jks"
-            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+            KEYSTORE_PATH="$KEYSTORE_PATH" node -e '
+              const fs = require("fs");
+              const raw = (process.env.KEYSTORE_B64 || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+              const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
+              const buf = Buffer.from(padded, "base64");
+              if (buf.length <= 100) {
+                console.error("Invalid ANDROID_KEYSTORE_B64 secret for helper APK.");
+                process.exit(1);
+              }
+              fs.writeFileSync(process.env.KEYSTORE_PATH, buf);
+            '
             trap 'rm -f "$KEYSTORE_PATH"' EXIT
             ./gradlew assembleRelease --stacktrace \
               -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
@@ -293,3 +319,50 @@ jobs:
               --title "G CHAUTARI Android v${VERSION_NAME}" \
               --notes "Latest G CHAUTARI Android build (v${VERSION_NAME}) + optional Control Helper plugin."
           fi
+
+      - name: Configure Play Store Android manifest (strip sideload install permission)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_play_store_aab == true && steps.signing.outputs.enabled == 'true'
+        env:
+          PLAY_STORE_BUILD: '1'
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: node scripts/configure-android.mjs
+
+      - name: Build signed Play Store bundle (.aab)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_play_store_aab == true && steps.signing.outputs.enabled == 'true'
+        working-directory: android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="/tmp/gchautari-playstore.jks"
+          KEYSTORE_PATH="$KEYSTORE_PATH" node -e '
+            const fs = require("fs");
+            const raw = (process.env.KEYSTORE_B64 || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+            const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
+            const buf = Buffer.from(padded, "base64");
+            if (buf.length <= 100) {
+              console.error("Invalid ANDROID_KEYSTORE_B64 secret for Play Store bundle.");
+              process.exit(1);
+            }
+            fs.writeFileSync(process.env.KEYSTORE_PATH, buf);
+          '
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          ./gradlew bundleRelease --stacktrace \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+          test -s app/build/outputs/bundle/release/app-release.aab
+
+      - name: Upload Play Store bundle (.aab)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_play_store_aab == true && steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: g-chautari-playstore-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30

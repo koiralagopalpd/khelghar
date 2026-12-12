@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -20,7 +20,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
+import {
+  apiUrl,
+  buildAuthenticatedWsUrl,
+  getCloudflareAccessToken,
+  sanitizeWallpaperCss,
+  sanitizeWallpaperImageUrl,
+} from '../lib/cloudflareAuth';
 import {
   beginGroupGame,
   cancelGroupInvite,
@@ -42,9 +48,9 @@ import {
 import { triggerHaptic } from '../lib/haptics';
 import { soundFX } from '../lib/sound';
 import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
-import { buildRoomInitialState } from './GameLobbyModal';
-import { PrivateRoomMusic } from './PrivateRoomMusic';
-import { WallpaperPickerModal } from './WallpaperPickerModal';
+import { buildRoomInitialState } from '../lib/gameInitialStates';
+const PrivateRoomMusic = lazy(() => import('./PrivateRoomMusic').then((m) => ({ default: m.PrivateRoomMusic })));
+const WallpaperPickerModal = lazy(() => import('./WallpaperPickerModal').then((m) => ({ default: m.WallpaperPickerModal })));
 
 interface Props {
   groupId: string | null;
@@ -1090,12 +1096,14 @@ export const GroupRoomView: React.FC<Props> = ({
 
             {/* Synchronized Group Music Bar */}
             <div className={showMusicBar ? 'shrink-0 px-3 pt-2' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
-              <PrivateRoomMusic
-                key={groupId}
-                chatId={groupId}
-                currentUserUid={currentUser.uid}
-                wsPath={'/ws/group/' + encodeURIComponent(groupId)}
-              />
+              <Suspense fallback={null}>
+                <PrivateRoomMusic
+                  key={groupId}
+                  chatId={groupId}
+                  currentUserUid={currentUser.uid}
+                  wsPath={'/ws/group/' + encodeURIComponent(groupId)}
+                />
+              </Suspense>
             </div>
 
             {/* Active / Waiting Group Game Banner */}
@@ -1260,9 +1268,9 @@ export const GroupRoomView: React.FC<Props> = ({
               style={
                 activeGroupWallpaper
                   ? {
-                      background: activeGroupWallpaper.imageUrl
-                        ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${apiUrl(activeGroupWallpaper.imageUrl)}) center/cover no-repeat`
-                        : activeGroupWallpaper.bgCss,
+                      background: sanitizeWallpaperImageUrl(activeGroupWallpaper.imageUrl)
+                        ? `linear-gradient(180deg, rgba(10,16,24,0.45), rgba(10,16,24,0.75)), url(${sanitizeWallpaperImageUrl(activeGroupWallpaper.imageUrl)}) center/cover no-repeat`
+                        : sanitizeWallpaperCss(activeGroupWallpaper.bgCss),
                     }
                   : undefined
               }
@@ -1619,17 +1627,19 @@ export const GroupRoomView: React.FC<Props> = ({
       )}
 
       {/* Per-Group Room Wallpaper Picker */}
-      {onSelectRoomWallpaper && (
-        <WallpaperPickerModal
-          isOpen={showWallpaperPicker}
-          onClose={() => setShowWallpaperPicker(false)}
-          title="Group को Wallpaper छान्नुहोस्"
-          wallpapers={wallpapers}
-          activeWallpaperId={activeGroupWallpaper?.id || ''}
-          hasCustomRoomOverride={Boolean(roomWallpaperOverrideId)}
-          quota={wallpaperQuota}
-          onSelect={(wpId) => onSelectRoomWallpaper(wpId, groupRoomKey)}
-        />
+      {onSelectRoomWallpaper && showWallpaperPicker && (
+        <Suspense fallback={null}>
+          <WallpaperPickerModal
+            isOpen={showWallpaperPicker}
+            onClose={() => setShowWallpaperPicker(false)}
+            title="Group को Wallpaper छान्नुहोस्"
+            wallpapers={wallpapers}
+            activeWallpaperId={activeGroupWallpaper?.id || ''}
+            hasCustomRoomOverride={Boolean(roomWallpaperOverrideId)}
+            quota={wallpaperQuota}
+            onSelect={(wpId) => onSelectRoomWallpaper(wpId, groupRoomKey)}
+          />
+        </Suspense>
       )}
 
       {/* Confirm Leave / Delete / Clear Chat Modal */}

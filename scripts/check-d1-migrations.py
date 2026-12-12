@@ -51,7 +51,7 @@ required_tables = {
     "app_settings", "wallpapers", "saved_messages", "scheduled_messages",
     "friend_events", "live_locations", "group_rooms", "group_room_members",
     "group_room_invites", "group_room_messages", "user_group_quotas",
-    "user_room_wallpapers", "wallpaper_daily_usage",
+    "user_room_wallpapers", "wallpaper_daily_usage", "user_e2ee_keys",
 }
 missing_tables = required_tables - tables
 if missing_tables:

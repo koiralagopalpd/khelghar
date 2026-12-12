@@ -1,7 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { CloudflareUser, onCloudflareAuthStateChanged, signOutCloudflare } from './lib/cloudflareAuth';
+import {
+  CloudflareUser,
+  onCloudflareAuthStateChanged,
+  sanitizeWallpaperCss,
+  signOutCloudflare,
+} from './lib/cloudflareAuth';
 import {
   Check,
   Clock,
@@ -52,6 +57,7 @@ import {
   loadActiveSession,
   saveActiveSession,
 } from './lib/sessionStorage';
+import { buildRoomInitialState } from './lib/gameInitialStates';
 import { soundFX } from './lib/sound';
 import {
   AppConfigResponse,
@@ -66,20 +72,43 @@ import {
   UserProfile,
 } from './types/game';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthProfileModal } from './components/AuthProfileModal';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
 import { ChautariLogo } from './components/ChautariLogo';
-import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { SocialDrawer } from './components/SocialDrawer';
-import { GameLobbyModal, buildRoomInitialState } from './components/GameLobbyModal';
-import { PasaLudoGame } from './components/games/PasaLudoGame';
-import { KaudiLudoGame } from './components/games/KaudiLudoGame';
-import { BaghChalGame } from './components/games/BaghChalGame';
-import { CarromGame } from './components/games/CarromGame';
-import { TayalChalGame } from './components/games/TayalChalGame';
-import { JourneyGame } from './components/games/JourneyGame';
-import { GroupRoomsHub } from './components/GroupRoomsHub';
-import { GroupRoomView } from './components/GroupRoomView';
+
+const AuthProfileModal = lazy(() =>
+  import('./components/AuthProfileModal').then((m) => ({ default: m.AuthProfileModal }))
+);
+const AdminDashboardModal = lazy(() =>
+  import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal }))
+);
+const GameLobbyModal = lazy(() =>
+  import('./components/GameLobbyModal').then((m) => ({ default: m.GameLobbyModal }))
+);
+const PasaLudoGame = lazy(() =>
+  import('./components/games/PasaLudoGame').then((m) => ({ default: m.PasaLudoGame }))
+);
+const KaudiLudoGame = lazy(() =>
+  import('./components/games/KaudiLudoGame').then((m) => ({ default: m.KaudiLudoGame }))
+);
+const BaghChalGame = lazy(() =>
+  import('./components/games/BaghChalGame').then((m) => ({ default: m.BaghChalGame }))
+);
+const CarromGame = lazy(() =>
+  import('./components/games/CarromGame').then((m) => ({ default: m.CarromGame }))
+);
+const TayalChalGame = lazy(() =>
+  import('./components/games/TayalChalGame').then((m) => ({ default: m.TayalChalGame }))
+);
+const JourneyGame = lazy(() =>
+  import('./components/games/JourneyGame').then((m) => ({ default: m.JourneyGame }))
+);
+const GroupRoomsHub = lazy(() =>
+  import('./components/GroupRoomsHub').then((m) => ({ default: m.GroupRoomsHub }))
+);
+const GroupRoomView = lazy(() =>
+  import('./components/GroupRoomView').then((m) => ({ default: m.GroupRoomView }))
+);
 
 function getRoomControl(room: GameRoom | null | undefined): RoomControlMeta | null {
   if (!room?.gameState || typeof room.gameState !== 'object') return null;
@@ -257,8 +286,9 @@ function GameShell() {
       rootStyle.setProperty('--chautari-bubble-peer', wp?.bubblePeer || '#172536');
       rootStyle.setProperty(
         '--chautari-wp-bg',
-        wp?.bgCss ||
-          'radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.20) 0%, transparent 44%), radial-gradient(circle at 12% 88%, rgba(34, 211, 238, 0.14) 0%, transparent 46%), radial-gradient(circle at 52% 42%, rgba(249, 180, 53, 0.05) 0%, transparent 38%), linear-gradient(180deg, #0A1420 0%, #07101A 100%)'
+        wp?.bgCss
+          ? sanitizeWallpaperCss(wp.bgCss)
+          : 'radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.20) 0%, transparent 44%), radial-gradient(circle at 12% 88%, rgba(34, 211, 238, 0.14) 0%, transparent 46%), radial-gradient(circle at 52% 42%, rgba(249, 180, 53, 0.05) 0%, transparent 38%), linear-gradient(180deg, #0A1420 0%, #07101A 100%)'
       );
     } catch {
       // Keep previous config gracefully on offline glitch
@@ -2160,57 +2190,65 @@ function GameShell() {
               </button>
             </div>
           )}
-          {activeGame === 'pasa_ludo' && (
-            <PasaLudoGame
-              mode={playMode}
-              room={activeRoom}
-              currentUser={profile}
-              onExit={handleExitGame}
-              chatBubbles={chatBubbles}
-              onSendInGameChat={handleSendInGameChat}
-            />
-          )}
-          {activeGame === 'kaudi_ludo' && (
-            <KaudiLudoGame
-              mode={playMode}
-              room={activeRoom}
-              currentUser={profile}
-              onExit={handleExitGame}
-              chatBubbles={chatBubbles}
-              onSendInGameChat={handleSendInGameChat}
-            />
-          )}
-          {activeGame === 'bagh_chal' && (
-            <BaghChalGame
-              mode={playMode}
-              room={activeRoom}
-              currentUser={profile}
-              onExit={handleExitGame}
-              chatBubbles={chatBubbles}
-              onSendInGameChat={handleSendInGameChat}
-            />
-          )}
-          {activeGame === 'carrom' && (
-            <CarromGame
-              mode={playMode}
-              room={activeRoom}
-              currentUser={profile}
-              onExit={handleExitGame}
-              chatBubbles={chatBubbles}
-              onSendInGameChat={handleSendInGameChat}
-            />
-          )}
-          {activeGame === 'yatra' && <JourneyGame onExit={handleExitGame} />}
-          {activeGame === 'tayal_chal' && (
-            <TayalChalGame
-              mode={playMode}
-              room={activeRoom}
-              currentUser={profile}
-              onExit={handleExitGame}
-              chatBubbles={chatBubbles}
-              onSendInGameChat={handleSendInGameChat}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center p-8 text-xs font-medium text-emerald-200">
+                खेल लोड हुँदैछ...
+              </div>
+            }
+          >
+            {activeGame === 'pasa_ludo' && (
+              <PasaLudoGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'kaudi_ludo' && (
+              <KaudiLudoGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'bagh_chal' && (
+              <BaghChalGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'carrom' && (
+              <CarromGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'yatra' && <JourneyGame onExit={handleExitGame} />}
+            {activeGame === 'tayal_chal' && (
+              <TayalChalGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+          </Suspense>
           {playMode === 'online' && activeRoom?.status === 'waiting' && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
               <span className="text-[11px] font-semibold text-emerald-100 whitespace-nowrap">
@@ -2540,36 +2578,42 @@ function GameShell() {
       )}
 
       {/* Modals & Drawers */}
-      <AuthProfileModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        authUser={authUser}
-        profile={profile}
-        onProfileCreated={(created) => setProfile(created)}
-        onAuthRefreshed={() => setAuthRefreshTick((t) => t + 1)}
-        wallpapers={appConfig?.wallpapers || []}
-        selectedWallpaperId={
-          appConfig?.selectedWallpaper?.id ||
-          profile?.selectedWallpaperId ||
-          authUser?.selectedWallpaperId ||
-          'default-emerald'
-        }
-        wallpaperQuota={appConfig?.wallpaperQuota || null}
-        onSelectWallpaper={(wallpaperId) => handleSelectWallpaper(wallpaperId)}
-        isAdmin={isMasterAdmin}
-        onOpenAdmin={() => setAdminModalOpen(true)}
-        onOpenQr={() => {
-          setShowSocialDrawer(true);
-          setQrOpenSignal((s) => s + 1);
-        }}
-      />
+      <Suspense fallback={null}>
+        {showAuthModal && (
+          <AuthProfileModal
+            isOpen={showAuthModal}
+            onClose={() => setShowAuthModal(false)}
+            authUser={authUser}
+            profile={profile}
+            onProfileCreated={(created) => setProfile(created)}
+            onAuthRefreshed={() => setAuthRefreshTick((t) => t + 1)}
+            wallpapers={appConfig?.wallpapers || []}
+            selectedWallpaperId={
+              appConfig?.selectedWallpaper?.id ||
+              profile?.selectedWallpaperId ||
+              authUser?.selectedWallpaperId ||
+              'default-emerald'
+            }
+            wallpaperQuota={appConfig?.wallpaperQuota || null}
+            onSelectWallpaper={(wallpaperId) => handleSelectWallpaper(wallpaperId)}
+            isAdmin={isMasterAdmin}
+            onOpenAdmin={() => setAdminModalOpen(true)}
+            onOpenQr={() => {
+              setShowSocialDrawer(true);
+              setQrOpenSignal((s) => s + 1);
+            }}
+          />
+        )}
 
-      <AdminDashboardModal
-        open={adminModalOpen && isMasterAdmin}
-        onClose={() => setAdminModalOpen(false)}
-        currentUserEmail={authUser?.email || null}
-        onConfigUpdated={() => void loadAppConfig()}
-      />
+        {adminModalOpen && isMasterAdmin && (
+          <AdminDashboardModal
+            open={adminModalOpen && isMasterAdmin}
+            onClose={() => setAdminModalOpen(false)}
+            currentUserEmail={authUser?.email || null}
+            onConfigUpdated={() => void loadAppConfig()}
+          />
+        )}
+      </Suspense>
 
       <AppUpdateChecker />
 
@@ -2706,75 +2750,81 @@ function GameShell() {
         </div>
       )}
 
-      <GameLobbyModal
-        initialGameType={selectedGameForSocial}
-        isOpen={showLobbyModal}
-        onClose={() => { setShowLobbyModal(false); setSelectedGameForSocial(null); }}
-        currentUser={profile}
-        friendRequests={friendRequests}
-        onStartOutgoingChallenge={(room, targetUser) => {
-          outgoingHandledRef.current = null;
-          setOutgoingChallenge({
-            roomId: room.id,
-            gameType: room.gameType,
-            targetUser,
-            expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
-            keepRoomOnTimeout: true,
-          });
-        }}
-        hasPendingInvite={Boolean(outgoingChallenge && outgoingChallenge.roomId === activeRoom?.id)}
-        activeRoom={activeRoom}
-        publicRooms={publicRooms}
-        pausedRooms={unresolvedOnlineRooms}
-        hasUnresolvedRoom={hasUnresolvedRoom}
-        onRequireLogin={() => {
-          setShowLobbyModal(false);
-          setShowAuthModal(true);
-        }}
-        onRoomJoined={(room) => {
-          if (room) {
-            setShowLobbyModal(false);
-            setSelectedGameForSocial(null);
-            void handleEnterRoom(room);
-          } else {
-            setActiveRoom(null);
-          }
-        }}
-        onReopenRoom={handleRequestReplayPausedRoom}
-        onDismissRoom={handleDismissOrCancelRoom}
-      />
+      <Suspense fallback={null}>
+        {showLobbyModal && (
+          <GameLobbyModal
+            initialGameType={selectedGameForSocial}
+            isOpen={showLobbyModal}
+            onClose={() => { setShowLobbyModal(false); setSelectedGameForSocial(null); }}
+            currentUser={profile}
+            friendRequests={friendRequests}
+            onStartOutgoingChallenge={(room, targetUser) => {
+              outgoingHandledRef.current = null;
+              setOutgoingChallenge({
+                roomId: room.id,
+                gameType: room.gameType,
+                targetUser,
+                expiresAtMs: getRoomInvite(room)?.expiresAtMs || Date.now() + 45_000,
+                keepRoomOnTimeout: true,
+              });
+            }}
+            hasPendingInvite={Boolean(outgoingChallenge && outgoingChallenge.roomId === activeRoom?.id)}
+            activeRoom={activeRoom}
+            publicRooms={publicRooms}
+            pausedRooms={unresolvedOnlineRooms}
+            hasUnresolvedRoom={hasUnresolvedRoom}
+            onRequireLogin={() => {
+              setShowLobbyModal(false);
+              setShowAuthModal(true);
+            }}
+            onRoomJoined={(room) => {
+              if (room) {
+                setShowLobbyModal(false);
+                setSelectedGameForSocial(null);
+                void handleEnterRoom(room);
+              } else {
+                setActiveRoom(null);
+              }
+            }}
+            onReopenRoom={handleRequestReplayPausedRoom}
+            onDismissRoom={handleDismissOrCancelRoom}
+          />
+        )}
 
-      <GroupRoomsHub
-        isOpen={showGroupHub}
-        onClose={() => setShowGroupHub(false)}
-        currentUser={profile}
-        onOpenGroupRoom={(gid) => {
-          setShowGroupHub(false);
-          setActiveGroupId(gid);
-        }}
-        onInviteCountChange={setGroupInviteCount}
-      />
+        {showGroupHub && (
+          <GroupRoomsHub
+            isOpen={showGroupHub}
+            onClose={() => setShowGroupHub(false)}
+            currentUser={profile}
+            onOpenGroupRoom={(gid) => {
+              setShowGroupHub(false);
+              setActiveGroupId(gid);
+            }}
+            onInviteCountChange={setGroupInviteCount}
+          />
+        )}
 
-      {profile && activeGroupId && (
-        <GroupRoomView
-          groupId={activeGroupId}
-          onClose={() => setActiveGroupId(null)}
-          currentUser={profile}
-          friends={groupFriends}
-          appFeatures={appConfig?.features || null}
-          wallpapers={appConfig?.wallpapers || []}
-          selectedWallpaper={appConfig?.selectedWallpaper || null}
-          roomWallpapers={appConfig?.roomWallpapers || {}}
-          wallpaperQuota={appConfig?.wallpaperQuota || null}
-          onSelectRoomWallpaper={(wallpaperId, roomKey) => handleSelectWallpaper(wallpaperId, roomKey)}
-          onOpenGameRoom={(room) => {
-            const gid = activeGroupId || String((room.gameState as { _groupId?: string } | undefined)?._groupId || '');
-            if (gid) lastRoomGroupIdRef.current = gid;
-            setActiveGroupId(null);
-            void handleEnterRoom(room);
-          }}
-        />
-      )}
+        {profile && activeGroupId && (
+          <GroupRoomView
+            groupId={activeGroupId}
+            onClose={() => setActiveGroupId(null)}
+            currentUser={profile}
+            friends={groupFriends}
+            appFeatures={appConfig?.features || null}
+            wallpapers={appConfig?.wallpapers || []}
+            selectedWallpaper={appConfig?.selectedWallpaper || null}
+            roomWallpapers={appConfig?.roomWallpapers || {}}
+            wallpaperQuota={appConfig?.wallpaperQuota || null}
+            onSelectRoomWallpaper={(wallpaperId, roomKey) => handleSelectWallpaper(wallpaperId, roomKey)}
+            onOpenGameRoom={(room) => {
+              const gid = activeGroupId || String((room.gameState as { _groupId?: string } | undefined)?._groupId || '');
+              if (gid) lastRoomGroupIdRef.current = gid;
+              setActiveGroupId(null);
+              void handleEnterRoom(room);
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

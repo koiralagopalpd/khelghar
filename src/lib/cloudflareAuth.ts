@@ -37,6 +37,33 @@ export function apiUrl(path: string): string {
   return `${getApiBase()}${path}`;
 }
 
+export function isSafeExternalHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const DEFAULT_WP_CSS = 'linear-gradient(180deg, #0E141B 0%, #12202E 100%)';
+
+export function sanitizeWallpaperCss(raw?: string | null): string {
+  const s = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (!s || /[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s)) {
+    return DEFAULT_WP_CSS;
+  }
+  return s;
+}
+
+export function sanitizeWallpaperImageUrl(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\/api\/wallpapers\/image\/[A-Za-z0-9_-]{3,80}$/.test(s)) return apiUrl(s);
+  if (/^https:\/\/[^\s"'()<>\\]+$/i.test(s)) return s;
+  return '';
+}
+
 async function loadNativeToken() {
   if (!tokenReady) {
     tokenReady = Preferences.get({ key: 'gchautari.native.session' })

@@ -41,7 +41,7 @@ import { GAMES_CATALOG, type AppFeatures, type GameType, type UserProfile } from
 import { sendChatMessage, sendLiveGameChallenge } from "../lib/cloudflareService";
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken } from "../lib/cloudflareAuth";
 import { triggerHaptic } from "../lib/haptics";
-import { buildRoomInitialState } from "./GameLobbyModal";
+import { buildRoomInitialState } from "../lib/gameInitialStates";
 
 declare global {
   interface Window {
@@ -62,6 +62,16 @@ declare global {
         mode: string
       ) => void;
       clearIncomingCall?: (callId: string) => void;
+      isTelecomSupported?: () => boolean;
+      reportOutgoingCallTelecom?: (
+        callId: string,
+        chatId: string,
+        peerUid: string,
+        peerName: string,
+        mode: string
+      ) => boolean;
+      setTelecomCallActive?: (callId: string) => void;
+      endTelecomCall?: (callId: string) => void;
       startCallService?: (peerName: string, isVideo: boolean) => void;
       stopCallService?: () => void;
       setActiveVideoCall?: (active: boolean) => void;
@@ -459,6 +469,7 @@ export const PrivateCall: React.FC<{
   const callCancelledRef = useRef(false);
   const wasActiveAndroidRef = useRef(false);
   const acceptCallRef = useRef<(() => Promise<void>) | null>(null);
+  const hangUpRef = useRef<(() => void) | null>(null);
   const mutedRef = useRef(false);
   mutedRef.current = muted;
   const wasMutedBeforeInterruptRef = useRef(false);
@@ -612,8 +623,6 @@ export const PrivateCall: React.FC<{
         localRef.current?.getAudioTracks().forEach((track) => {
           track.enabled = !shouldMute;
         });
-        if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
-        if (remoteVideoRef.current) remoteVideoRef.current.muted = false;
         setAudioInterrupted(false);
         if (callRef.current) {
           setNotice("कलको आवाज पुनः सुचारु भयो।");
@@ -676,6 +685,9 @@ export const PrivateCall: React.FC<{
         } else {
           if (callRef.current?.id) {
             window.GChautariAndroid?.clearIncomingCall?.(callRef.current.id);
+            if (phase === "connected") {
+              window.GChautariAndroid?.setTelecomCallActive?.(callRef.current.id);
+            }
           }
           window.GChautariAndroid?.startCallService?.(peerName, activeMode === "video");
         }
@@ -692,7 +704,7 @@ export const PrivateCall: React.FC<{
         window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
-  }, [phase, preferredRoute, callerName, friend.displayName, friend.uid, chatId, mode]);
+  }, [phase, preferredRoute, callerName, friend.displayName, friend.uid, chatId, mode, isMinimized, inPiP]);
 
   useEffect(() => {
     try {
@@ -908,7 +920,10 @@ export const PrivateCall: React.FC<{
         window.GChautariAndroid?.setActiveVideoCall?.(false);
         window.GChautariAndroid?.stopCallService?.();
       }
-      if (endingCallId) window.GChautariAndroid?.clearIncomingCall?.(endingCallId);
+      if (endingCallId) {
+        window.GChautariAndroid?.clearIncomingCall?.(endingCallId);
+        window.GChautariAndroid?.endTelecomCall?.(endingCallId);
+      }
     } catch {}
   };
 
@@ -1166,7 +1181,12 @@ export const PrivateCall: React.FC<{
     const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, (packet) => signalHandlerRef.current(packet));
     const onNativeCallAction = (event: Event) => {
       const detail = (event as CustomEvent<{ callId?: string; peerUid?: string; action?: string; at?: number }>).detail;
-      if (!detail || detail.action !== "accept_call" || !detail.callId) return;
+      if (!detail || !detail.callId) return;
+      if (detail.action === "hangup_call" && callRef.current?.id === detail.callId) {
+        hangUpRef.current?.();
+        return;
+      }
+      if (detail.action !== "accept_call") return;
       if (callRef.current?.id === detail.callId && callRef.current.role === "callee" && offerRef.current) {
         window.__gchautariPendingCallAction = null;
         void acceptCallRef.current?.();
@@ -1250,13 +1270,21 @@ export const PrivateCall: React.FC<{
   }, []);
 
   useEffect(() => {
+    const useAudioElement = mode === "audio" || (mode === "video" && isMinimized && !inPiP);
     if (remoteVideoRef.current && remoteStream) {
-      remoteVideoRef.current.srcObject = remoteStream;
+      if (remoteVideoRef.current.srcObject !== remoteStream) {
+        remoteVideoRef.current.srcObject = remoteStream;
+      }
+      remoteVideoRef.current.muted = audioInterrupted || useAudioElement;
       void remoteVideoRef.current.play().catch(() => {});
     }
     if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = mode === "audio" ? remoteStream : null;
-      if (mode === "audio" && remoteStream) {
+      const targetSrc = useAudioElement ? remoteStream : null;
+      if (remoteAudioRef.current.srcObject !== targetSrc) {
+        remoteAudioRef.current.srcObject = targetSrc;
+      }
+      remoteAudioRef.current.muted = audioInterrupted;
+      if (useAudioElement && remoteStream) {
         void remoteAudioRef.current
           .play()
           .then(() => setAudioNeedsTap(false))
@@ -1265,7 +1293,7 @@ export const PrivateCall: React.FC<{
         setAudioNeedsTap(false);
       }
     }
-  }, [remoteStream, phase, mode]);
+  }, [remoteStream, phase, mode, isMinimized, inPiP, audioInterrupted]);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) {
@@ -1414,6 +1442,9 @@ export const PrivateCall: React.FC<{
     setSpeakerOn(callMode === "video");
     setCallerName(friend.displayName);
     setPhase("outgoing");
+    try {
+      window.GChautariAndroid?.reportOutgoingCallTelecom?.(callId, chatId, friend.uid, friend.displayName, callMode);
+    } catch {}
     window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false, peerUid: friend.uid } }));
 
     try {
@@ -1541,6 +1572,7 @@ export const PrivateCall: React.FC<{
     cleanup();
     setNotice("कल समाप्त भयो।");
   };
+  hangUpRef.current = hangUp;
 
   const toggleImmersive = async () => {
     triggerHaptic("light");
@@ -1947,7 +1979,7 @@ export const PrivateCall: React.FC<{
                 ? "fixed inset-0 z-[14000] bg-black"
                 : isMinimized
                   ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[14000] flex justify-center"
-                  : "fixed inset-0 z-[14000] flex items-center justify-center bg-[#090E16]/95 " + (isImmersive ? "p-0" : "sm:p-4")
+                  : "fixed inset-0 z-[14000] flex items-center justify-center bg-black/95 " + (isImmersive || mode === "video" ? "p-0" : "sm:p-4")
             }
           >
             <div
@@ -1959,7 +1991,9 @@ export const PrivateCall: React.FC<{
                     ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
                     : isImmersive
                       ? "h-full"
-                      : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
+                      : mode === "video"
+                        ? "h-full bg-black sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15"
+                        : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
               }
             >
               {/* Minimized floating bar */}
@@ -2025,7 +2059,14 @@ export const PrivateCall: React.FC<{
               <div className={isMinimized && !inPiP ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}>
                 {/* Top bar overlay (hidden in PiP or when immersive tapped away) */}
                 {!inPiP && !(isImmersive && hideControlsInImmersive) && (
-                  <div className="absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3 pb-6 pt-3">
+                  <div
+                    className={
+                      "absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3 pb-6 " +
+                      (mode === "video" && !isImmersive
+                        ? "pt-[max(0.75rem,var(--gchautari-video-safe-top,env(safe-area-inset-top,0px)))]"
+                        : "pt-3")
+                    }
+                  >
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -2095,8 +2136,16 @@ export const PrivateCall: React.FC<{
                   <div
                     className="relative min-h-0 flex-1 bg-black"
                     onClick={() => {
-                      if (isImmersive && remoteRole !== "controller") {
-                        setHideControlsInImmersive((v) => !v);
+                      if (remoteRole !== "controller" && (isImmersive || phase === "connected")) {
+                        if (!isImmersive) {
+                          setIsImmersive(true);
+                          setHideControlsInImmersive(true);
+                          try { window.GChautariAndroid?.setImmersiveMode?.(true); } catch {}
+                        } else if (hideControlsInImmersive) {
+                          setHideControlsInImmersive(false);
+                        } else {
+                          setHideControlsInImmersive(true);
+                        }
                       }
                     }}
                     onPointerDown={(e) => {
@@ -2165,20 +2214,30 @@ export const PrivateCall: React.FC<{
                         </div>
                       </div>
                     )}
-                    {localStream && !inPiP && !(isImmersive && hideControlsInImmersive) && (
+                    {localStream && !inPiP && (
                       <video
                         ref={localVideoRef}
                         autoPlay
                         muted
                         playsInline
                         className={
-                          "absolute bottom-4 right-4 z-10 h-32 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl " +
+                          "absolute right-4 z-10 h-32 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl transition-all " +
+                          (isImmersive && hideControlsInImmersive
+                            ? "bottom-6 "
+                            : phase === "connected"
+                              ? "bottom-44 "
+                              : "bottom-32 ") +
                           (isFrontCamera && !isScreenSharing ? "-scale-x-100" : "")
                         }
                       />
                     )}
                     {remoteStream && !inPiP && !(isImmersive && hideControlsInImmersive) && remoteRole === "none" && (
-                      <div className="absolute left-4 top-16 z-10 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur-md tabular-nums">
+                      <div
+                        className={
+                          "absolute left-4 z-10 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur-md tabular-nums " +
+                          (!isImmersive ? "top-[calc(3.25rem+var(--gchautari-video-safe-top,env(safe-area-inset-top,0px)))]" : "top-16")
+                        }
+                      >
                         {peerLabel} · {phaseLabel}
                       </div>
                     )}
@@ -2255,7 +2314,16 @@ export const PrivateCall: React.FC<{
 
                 {/* Bottom Controls */}
                 {!inPiP && !(isImmersive && hideControlsInImmersive) && (
-                  <div className="shrink-0 border-t border-white/10 bg-[#121B26]/95 px-3 pb-5 pt-3.5 backdrop-blur-xl">
+                  <div
+                    className={
+                      mode === "video" && remoteRole !== "controller"
+                        ? "absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3 pt-10 " +
+                          (isImmersive
+                            ? "pb-6"
+                            : "pb-[max(1.25rem,var(--gchautari-video-safe-bottom,env(safe-area-inset-bottom,0px)))]")
+                        : "shrink-0 border-t border-white/10 bg-[#121B26]/95 px-3 pb-5 pt-3.5 backdrop-blur-xl"
+                    }
+                  >
                     {phase === "incoming" ? (
                       <div className="flex items-center justify-evenly gap-6 py-1">
                         <div className="flex flex-col items-center gap-1.5">

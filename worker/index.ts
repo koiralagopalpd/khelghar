@@ -8,9 +8,9 @@ let gAiProfileSchemaReady:Promise<void>|null=null;
 let familySchemaReady:Promise<void>|null=null;
 async function ensureFamilySchema(db:D1Database){
  if(!familySchemaReady)familySchemaReady=(async()=>{
-  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid), pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
   for(const sql of ["ALTER TABLE families ADD COLUMN g_shared_knowledge TEXT NOT NULL DEFAULT ''","ALTER TABLE families ADD COLUMN g_family_rules TEXT NOT NULL DEFAULT ''"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid), invited_to_uid TEXT REFERENCES users(uid), grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid) ON DELETE SET NULL, invited_to_uid TEXT REFERENCES users(uid) ON DELETE SET NULL, grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
   for(const sql of ["ALTER TABLE family_members ADD COLUMN age_range TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN about TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN language TEXT NOT NULL DEFAULT 'नेपाली'","ALTER TABLE family_members ADD COLUMN interests TEXT NOT NULL DEFAULT '[]'","ALTER TABLE family_members ADD COLUMN behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी'","ALTER TABLE family_members ADD COLUMN memory_consent INTEGER NOT NULL DEFAULT 0","ALTER TABLE family_members ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 0"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
   await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
@@ -50,6 +50,29 @@ async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:n
  const now=Date.now(),key=uid+":"+route;
  const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
  return Number(row?.requestCount||0)>limit;
+}
+function getClientIp(req:Request):string{
+ const raw=String(req.headers.get("cf-connecting-ip")||req.headers.get("x-forwarded-for")||"").split(",")[0].trim();
+ return raw.slice(0,64)||"unknown";
+}
+const ACTIVE_CONTENT_TYPES=new Set(["text/html","application/xhtml+xml","image/svg+xml","text/javascript","application/javascript","application/ecmascript","text/xml","application/xml"]);
+function normalizePrivateChatMime(raw:string):string{
+ const base=String(raw||"").split(";")[0].trim().toLowerCase();
+ if(!base||ACTIVE_CONTENT_TYPES.has(base)||base.includes("svg")||base.includes("html"))return"application/octet-stream";
+ return String(raw||"application/octet-stream").slice(0,160);
+}
+const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+function sanitizeWallpaperCssInput(raw:unknown):string{
+ const s=String(raw||"").replace(/[\r\n\t]+/g," ").trim().slice(0,400);
+ if(!s||/[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s))return"linear-gradient(180deg,#0E141B 0%,#12202E 100%)";
+ return s;
+}
+function sanitizeWallpaperImageUrlInput(raw:unknown):string{
+ const s=String(raw||"").trim().slice(0,300);
+ if(!s)return"";
+ if(/^\/api\/wallpapers\/image\/[A-Za-z0-9_-]{3,80}$/.test(s))return s;
+ if(/^https:\/\/[^\s"'()<>\\]+$/i.test(s))return s;
+ return"";
 }
 let lastRateLimitCleanupAt=0;
 let rateLimitCleanupPromise:Promise<void>|null=null;
@@ -130,6 +153,50 @@ async function ensureMessengerSafetySchema(db:D1Database){
   await db.prepare("CREATE INDEX IF NOT EXISTS fcm_tokens_uid_idx ON fcm_tokens(uid)").run();
  })().catch(e=>{messengerSafetyReady=null;throw e;});
  await messengerSafetyReady;
+}
+let e2eeSchemaReady:Promise<void>|null=null;
+async function ensureE2eeSchema(db:D1Database){
+ if(!e2eeSchemaReady)e2eeSchemaReady=(async()=>{
+  await db.prepare("CREATE TABLE IF NOT EXISTS user_e2ee_keys (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, public_jwk TEXT NOT NULL, fingerprint TEXT NOT NULL, updated_at INTEGER NOT NULL)").run();
+  try{await db.prepare("ALTER TABLE private_chat_objects ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
+ })().catch(e=>{e2eeSchemaReady=null;throw e;});
+ await e2eeSchemaReady;
+}
+function validateEcPublicJwk(raw:any):{kty:"EC";crv:"P-256";x:string;y:string}|null{
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+ if(raw.d!==undefined||raw.k!==undefined)return null;
+ if(raw.kty!=="EC"||raw.crv!=="P-256")return null;
+ const x=String(raw.x||"").trim(),y=String(raw.y||"").trim();
+ if(!/^[A-Za-z0-9_-]{40,46}$/.test(x)||!/^[A-Za-z0-9_-]{40,46}$/.test(y))return null;
+ return {kty:"EC",crv:"P-256",x,y};
+}
+async function computeE2eeFingerprint(jwk:{kty:string;crv:string;x:string;y:string}){
+ const canonical=JSON.stringify({crv:jwk.crv,kty:jwk.kty,x:jwk.x,y:jwk.y});
+ const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical)));
+ return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("").slice(0,24).toUpperCase();
+}
+function parseE2eeMetaHeader(raw:string,normalizeMime:(m:string)=>string){
+ if(!raw)return null;
+ try{
+  const decoded=decodeURIComponent(raw).slice(0,1536);
+  const parsed=JSON.parse(decoded);
+  if(!parsed||parsed.v!==1||parsed.alg!=="ECDH-P256-HKDF-AES256GCM")return null;
+  const iv=String(parsed.iv||"").trim();
+  if(!/^[A-Za-z0-9_-]{14,24}$/.test(iv))return null;
+  const payloadKind=parsed.payloadKind==="voice"?"voice":parsed.payloadKind==="file"?"file":"text";
+  const senderPublicJwk=validateEcPublicJwk(parsed.senderPublicJwk);
+  if(!senderPublicJwk)return null;
+  return {
+   v:1 as const,
+   alg:"ECDH-P256-HKDF-AES256GCM" as const,
+   iv,
+   payloadKind,
+   origContentType:normalizeMime(String(parsed.origContentType||"application/octet-stream")),
+   senderFp:String(parsed.senderFp||"").slice(0,32),
+   recipientFp:parsed.recipientFp?String(parsed.recipientFp).slice(0,32):undefined,
+   senderPublicJwk
+  };
+ }catch{return null;}
 }
 async function isBlockedBetween(db:D1Database,uidA:string,uidB:string):Promise<boolean>{
  await ensureMessengerSafetySchema(db);
@@ -718,16 +785,16 @@ export default {
       if(!wpId||!/^[A-Za-z0-9_-]{3,80}$/.test(wpId))return new Response("Not found",{status:404});
       const obj=await env.CHAT_MEDIA.get("wallpapers/"+wpId);
       if(!obj)return new Response("Not found",{status:404});
-      const headers=new Headers();obj.writeHttpMetadata(headers);headers.set("cache-control","public, max-age=86400");
+      const headers=new Headers();obj.writeHttpMetadata(headers);headers.set("cache-control","public, max-age=86400");headers.set("x-content-type-options","nosniff");
       return new Response(obj.body,{headers});
     }
     if(path.startsWith("/api/avatar/")&&req.method==="GET"){
       if(!env.CHAT_MEDIA)return new Response("Unavailable",{status:404});
       const avatarUid=decodeURIComponent(path.slice("/api/avatar/".length)).split("?")[0];
-      if(!avatarUid)return new Response("Not found",{status:404});
+      if(!avatarUid||!/^[A-Za-z0-9_-]{3,128}$/.test(avatarUid))return new Response("Not found",{status:404});
       const obj=await env.CHAT_MEDIA.get("avatars/"+avatarUid);
       if(!obj)return new Response("Not found",{status:404});
-      const headers=new Headers();obj.writeHttpMetadata(headers);headers.set("cache-control","public, max-age=3600");
+      const headers=new Headers();obj.writeHttpMetadata(headers);headers.set("cache-control","public, max-age=3600");headers.set("x-content-type-options","nosniff");
       return new Response(obj.body,{headers});
     }
     if(path==="/api/auth/google/start"&&req.method==="GET"){
@@ -766,9 +833,10 @@ export default {
       }
       else await env.DB.prepare("UPDATE users SET email_verified=1,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,updated_at=? WHERE uid=?").bind(String(info.name||"").slice(0,40),Date.now(),account.uid).run();
       if(oauthState?.isNative){const handoff=b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));await env.DB.prepare("INSERT INTO native_oauth_codes(code_hash,uid,expires_at,used_at) VALUES(?,?,?,NULL)").bind(await digest(handoff),account.uid,Date.now()+120000).run();return new Response(null,{status:302,headers:{location:"gchautari://auth?code="+encodeURIComponent(handoff),"cache-control":"no-store","referrer-policy":"no-referrer"}});}
-      const token=await session(account.uid,env);const returnTo=new URL(env.APP_ORIGIN||url.origin);returnTo.searchParams.set("auth","continue");return new Response(null,{status:302,headers:{location:returnTo.toString(),"set-cookie":cookie(token,2592000)+"; Path=/","cache-control":"no-store"}});
+      const token=await session(account.uid,env);const returnTo=new URL(env.APP_ORIGIN||url.origin);returnTo.searchParams.set("auth","continue");return new Response(null,{status:302,headers:{location:returnTo.toString(),"set-cookie":cookie(token,2592000),"cache-control":"no-store"}});
     }
     if(path==="/api/auth/register"&&req.method==="POST"){
+      if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_register",12,600000))return json({error:"धेरै OTP अनुरोध भए। १० मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
       const features=await getAppFeatures(env.DB),b=await req.json() as any;
       const email=String(b.email||"").trim().toLowerCase(),password=String(b.password||""),dob=String(b.dateOfBirth||"");
       if(!features.registrationEnabled&&email!==ADMIN_EMAIL)return json({error:"नयाँ खाता दर्ता अहिले Admin द्वारा बन्द गरिएको छ।"},403);
@@ -791,6 +859,7 @@ export default {
       return json({ok:true,verificationRequired:true,message:"तपाईंको Email मा ६ अंकको प्रमाणिकरण कोड पठाइएको छ।"});
     }
     if(path==="/api/auth/verify-email"&&req.method==="POST"){
+      if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_verify",20,600000))return json({error:"धेरै गलत कोड प्रयास भए। १० मिनेटपछि प्रयास गर्नुहोस्।"},429);
       const b=await req.json().catch(()=>({})) as any,email=String(b.email||"").trim().toLowerCase(),code=String(b.code||"").trim();
       if(!/^\S+@\S+\.\S+$/.test(email)||!/^\d{6}$/.test(code))return json({error:"सही Email र ६ अंकको कोड राख्नुहोस्।"},400);
       const rateKey="verify-email:"+email;
@@ -813,12 +882,13 @@ export default {
       const token=await session(uid,env),isNativeReq=req.headers.get("x-client-platform")==="capacitor-android";
       return new Response(JSON.stringify({ok:true,user:{uid,email,emailVerified:true,dateOfBirth:pending.date_of_birth,termsVersion:pending.terms_version,termsAcceptedAt:pending.terms_accepted_at,isAdmin:email===ADMIN_EMAIL,remoteHelpAllowed:true,selectedWallpaperId:""},...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":cookie(token,2592000)}});
     }
-    if(path==="/api/auth/login"&&req.method==="POST"){const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase();const rateKey="login:"+email;if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const u=await env.DB.prepare("SELECT uid,password_hash,password_salt,is_banned AS isBanned FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}if(Number(u.isBanned||0)===1&&email!==ADMIN_EMAIL)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(!(await verifyPassword(String(b.password||""),salt,String(u.password_hash||"")))){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}await clearRateLimit(env.DB,rateKey);if(!String(u.password_hash).startsWith(PASSWORD_HASH_PREFIX)){const upgradedSalt=crypto.getRandomValues(new Uint8Array(16));const upgradedHash=await derivePassword(String(b.password||""),upgradedSalt);await env.DB.prepare("UPDATE users SET password_hash=?,password_salt=?,updated_at=? WHERE uid=?").bind(upgradedHash,b64(upgradedSalt),Date.now(),u.uid).run();}const token=await session(u.uid,env);const isNativeReq=req.headers.get("x-client-platform")==="capacitor-android";return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env),...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
-    if(path==="/api/auth/native/exchange"&&req.method==="POST"){const b=await req.json() as any;const handoff=String(b.code||"");if(!/^[A-Za-z0-9_-]{30,100}$/.test(handoff))return json({error:"Native login code अमान्य छ।"},400);await env.DB.prepare("CREATE TABLE IF NOT EXISTS native_oauth_codes (code_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)").run();const row=await env.DB.prepare("UPDATE native_oauth_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? RETURNING uid").bind(Date.now(),await digest(handoff),Date.now()).first<any>();if(!row?.uid)return json({error:"Login code सकियो वा प्रयोग भइसकेको छ। फेरि Google Login गर्नुहोस्।"},401);const token=await session(row.uid,env);const user=await currentUser(new Request(req.url,{headers:{authorization:"Bearer "+token}}),env);if(user?.isBanned)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);return new Response(JSON.stringify({token,user}),{headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/login"&&req.method==="POST"){if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_login",30,300000))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase();const rateKey="login:"+email;if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const u=await env.DB.prepare("SELECT uid,password_hash,password_salt,is_banned AS isBanned FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}if(Number(u.isBanned||0)===1&&email!==ADMIN_EMAIL)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(!(await verifyPassword(String(b.password||""),salt,String(u.password_hash||"")))){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}await clearRateLimit(env.DB,rateKey);if(!String(u.password_hash).startsWith(PASSWORD_HASH_PREFIX)){const upgradedSalt=crypto.getRandomValues(new Uint8Array(16));const upgradedHash=await derivePassword(String(b.password||""),upgradedSalt);await env.DB.prepare("UPDATE users SET password_hash=?,password_salt=?,updated_at=? WHERE uid=?").bind(upgradedHash,b64(upgradedSalt),Date.now(),u.uid).run();}const token=await session(u.uid,env);const isNativeReq=req.headers.get("x-client-platform")==="capacitor-android";return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env),...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
+    if(path==="/api/auth/native/exchange"&&req.method==="POST"){if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_native",20,300000))return json({error:"धेरै अनुरोध भए। ५ मिनेटपछि प्रयास गर्नुहोस्।"},429);const b=await req.json() as any;const handoff=String(b.code||"");if(!/^[A-Za-z0-9_-]{30,100}$/.test(handoff))return json({error:"Native login code अमान्य छ।"},400);await env.DB.prepare("CREATE TABLE IF NOT EXISTS native_oauth_codes (code_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)").run();const row=await env.DB.prepare("UPDATE native_oauth_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? RETURNING uid").bind(Date.now(),await digest(handoff),Date.now()).first<any>();if(!row?.uid)return json({error:"Login code सकियो वा प्रयोग भइसकेको छ। फेरि Google Login गर्नुहोस्।"},401);const token=await session(row.uid,env);const user=await currentUser(new Request(req.url,{headers:{authorization:"Bearer "+token}}),env);if(user?.isBanned)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);return new Response(JSON.stringify({token,user}),{headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/session"){const u=await currentUser(req,env);if(u?.isBanned)return json({user:null,banned:true,error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।",legalVersion:LEGAL_VERSION});return json({user:u||null,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/complete-legal"&&req.method==="POST"){const u=await currentUser(req,env);if(!u)return json({error:"लगइन आवश्यक छ।"},401);const b=await req.json() as any,dob=String(b.dateOfBirth||"");if(!validAdultDob(dob))return json({error:"१८ वर्ष वा माथिको सही जन्ममिति आवश्यक छ।"},403);if(b.acceptTerms!==true||b.acceptPrivacy!==true)return json({error:"Terms & Conditions र Privacy Policy दुवै स्वीकार गर्नुहोस्।"},400);await env.DB.prepare("UPDATE users SET date_of_birth=COALESCE(date_of_birth,?),terms_version=?,terms_accepted_at=?,updated_at=? WHERE uid=?").bind(dob,LEGAL_VERSION,Date.now(),Date.now(),u.uid).run();return json({ok:true,legalVersion:LEGAL_VERSION});}
     if(path==="/api/auth/logout"&&req.method==="POST"){const token=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]||req.headers.get("Cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("khel_session="))?.slice(13);if(token)await env.DB.prepare("DELETE FROM sessions WHERE id_hash=?").bind(await digest(token)).run();return new Response("{}",{headers:{"content-type":"application/json","set-cookie":"khel_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"}});}
     if(path==="/api/auth/forgot-password"&&req.method==="POST"){
+      if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_forgot",10,600000))return json({error:"धेरै पटक कोड मागियो। १० मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
       const b=await req.json().catch(()=>({})) as any,email=String(b.email||"").trim().toLowerCase();
       if(!/^\S+@\S+\.\S+$/.test(email))return json({error:"सही Email ठेगाना राख्नुहोस्।"},400);
       if(!env.RESEND_API_KEY)return json({error:"Email पासवर्ड रिसेट सेवा (Resend) अझै सेटअप भएको छैन।"},503);
@@ -837,6 +907,7 @@ export default {
       return json({ok:true,message:"यदि यो Email दर्ता छ भने ६ अंकको कोड पठाइएको छ।"});
     }
     if(path==="/api/auth/reset-password"&&req.method==="POST"){
+      if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_reset",15,600000))return json({error:"धेरै पटक गलत कोड राखियो। १० मिनेटपछि प्रयास गर्नुहोस्।"},429);
       const b=await req.json().catch(()=>({})) as any,email=String(b.email||"").trim().toLowerCase(),code=String(b.code||"").trim(),newPassword=String(b.newPassword||"");
       if(!/^\S+@\S+\.\S+$/.test(email)||!/^\d{6}$/.test(code)||newPassword.length<8||newPassword.length>128)return json({error:"Email, ६ अंकको कोड र ८+ अक्षरको नयाँ Password राख्नुहोस्।"},400);
       const rateKey="reset:"+email;
@@ -887,10 +958,27 @@ export default {
       }
       await ensureGroupRoomsSchema(env.DB);
       await ensureFamilySchema(env.DB);
+      await ensureE2eeSchema(env.DB);
+      const ownedFamilies=await env.DB.prepare("SELECT id FROM families WHERE created_by=?").bind(user.uid).all<any>();
+      const familyStatements:any[]=[];
+      for(const fam of ownedFamilies.results||[]){
+        const coParent=await env.DB.prepare("SELECT uid FROM family_members WHERE family_id=? AND role='parent' AND status='accepted' AND uid IS NOT NULL AND uid<>? LIMIT 1").bind(fam.id,user.uid).first<any>();
+        if(coParent?.uid){
+          familyStatements.push(env.DB.prepare("UPDATE families SET created_by=?,updated_at=? WHERE id=?").bind(coParent.uid,Date.now(),fam.id));
+        }else{
+          familyStatements.push(
+            env.DB.prepare("DELETE FROM family_child_sessions WHERE family_id=?").bind(fam.id),
+            env.DB.prepare("DELETE FROM family_child_usage WHERE member_id IN (SELECT id FROM family_members WHERE family_id=?)").bind(fam.id),
+            env.DB.prepare("DELETE FROM family_members WHERE family_id=?").bind(fam.id),
+            env.DB.prepare("DELETE FROM families WHERE id=?").bind(fam.id)
+          );
+        }
+      }
       await env.DB.batch([
         env.DB.prepare("DELETE FROM sessions WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM push_subscriptions WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM fcm_tokens WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM user_e2ee_keys WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM notifications WHERE uid=? OR actor_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM user_blocks WHERE blocker_uid=? OR blocked_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM chat_reads WHERE uid=?").bind(user.uid),
@@ -900,10 +988,14 @@ export default {
         env.DB.prepare("DELETE FROM friend_events WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM live_locations WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM score_claims WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM game_rooms WHERE host_uid=? AND status='waiting'").bind(user.uid),
         env.DB.prepare("DELETE FROM group_room_invites WHERE from_uid=? OR to_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM group_room_members WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM group_rooms WHERE id NOT IN (SELECT DISTINCT group_id FROM group_room_members)").bind(),
+        env.DB.prepare("UPDATE family_members SET invited_by=NULL WHERE invited_by=?").bind(user.uid),
+        env.DB.prepare("UPDATE family_members SET invited_to_uid=NULL WHERE invited_to_uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM family_members WHERE uid=?").bind(user.uid),
+        ...familyStatements,
         env.DB.prepare("DELETE FROM g_ai_memories WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
         env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key IN (?,?)").bind(user.uid,"gchild:"+user.uid),
         env.DB.prepare("DELETE FROM g_ai_profiles WHERE uid=?").bind(user.uid),
@@ -1347,49 +1439,88 @@ export default {
       if(!Array.isArray(turnData.iceServers)||!turnData.iceServers.length)return json({error:"TURN server ले सही configuration दिएन।"},502);
       return json({iceServers:turnData.iceServers,expiresIn:86400});
     }
+    if(path==="/api/e2ee/keys"&&req.method==="PUT"){
+      await ensureE2eeSchema(env.DB);
+      const b=await req.json().catch(()=>({})) as any;
+      const publicJwk=validateEcPublicJwk(b?.publicJwk);
+      if(!publicJwk)return json({error:"अवैध E2EE Public Key।"},400);
+      const fingerprint=await computeE2eeFingerprint(publicJwk);
+      const now=Date.now();
+      await env.DB.prepare("INSERT INTO user_e2ee_keys(uid,public_jwk,fingerprint,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET public_jwk=excluded.public_jwk,fingerprint=excluded.fingerprint,updated_at=excluded.updated_at").bind(user.uid,JSON.stringify(publicJwk),fingerprint,now).run();
+      return json({ok:true,uid:user.uid,publicJwk,fingerprint,updatedAt:now});
+    }
+    if(path.startsWith("/api/e2ee/keys/")&&req.method==="GET"){
+      await ensureE2eeSchema(env.DB);
+      const targetUid=decodeURIComponent(path.slice("/api/e2ee/keys/".length)).trim();
+      if(!targetUid)return json({error:"Invalid user"},400);
+      if(targetUid!==user.uid){
+        if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({key:null});
+        const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
+        if(!rel){
+          const ch=await env.DB.prepare("SELECT id FROM chats WHERE (uid_a=? AND uid_b=?) OR (uid_a=? AND uid_b=?) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
+          if(!ch)return json({error:"Unauthorized key lookup"},403);
+        }
+      }
+      const row=await env.DB.prepare("SELECT uid,public_jwk AS publicJwk,fingerprint,updated_at AS updatedAt FROM user_e2ee_keys WHERE uid=?").bind(targetUid).first<any>();
+      if(!row)return json({key:null});
+      let parsedJwk:any=null;
+      try{parsedJwk=validateEcPublicJwk(JSON.parse(String(row.publicJwk||"{}")));}catch{parsedJwk=null;}
+      if(!parsedJwk)return json({key:null});
+      return json({key:{uid:row.uid,publicJwk:parsedJwk,fingerprint:row.fingerprint,updatedAt:Number(row.updatedAt||0)}});
+    }
     if(path.startsWith("/api/private-chat")){
       await ensureChatHides(env.DB);
+      await ensureE2eeSchema(env.DB);
       if(!env.CHAT_MEDIA)return json({error:"Private Chat R2 binding CHAT_MEDIA उपलब्ध छैन।"},503);
       const parts=path.split("/").filter(Boolean);
       const objectId=parts[2]||"";
       if(req.method==="POST"&&parts.length===2){
         const chatId=String(req.headers.get("x-chat-id")||"");
         const recipientUid=String(req.headers.get("x-recipient-uid")||"");
-        const contentType=(req.headers.get("content-type")||"application/octet-stream").slice(0,160);
+        const e2eeMeta=parseE2eeMetaHeader(String(req.headers.get("x-e2ee-meta")||""),normalizePrivateChatMime);
+        const contentType=e2eeMeta?"application/octet-stream":normalizePrivateChatMime(req.headers.get("content-type")||"application/octet-stream");
         const fileName=decodeURIComponent(req.headers.get("x-file-name")||"").slice(0,180);
         const replyToId=String(req.headers.get("x-reply-to-id")||"").slice(0,64);
         let replyToText="";let replyToSender="";
-        try{replyToText=decodeURIComponent(String(req.headers.get("x-reply-to-text")||"")).slice(0,140);}catch{replyToText="";}
+        try{replyToText=e2eeMeta?(replyToId?"🔒 गोप्य सन्देश":""):decodeURIComponent(String(req.headers.get("x-reply-to-text")||"")).slice(0,140);}catch{replyToText="";}
         try{replyToSender=decodeURIComponent(String(req.headers.get("x-reply-to-sender")||"")).slice(0,60);}catch{replyToSender="";}
         const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
         if(!chat||![chat.uid_a,chat.uid_b].includes(recipientUid)||recipientUid===user.uid)return json({error:"Invalid private chat participants"},403);
         if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।"},403);
-        const size=Number(req.headers.get("x-file-size")||req.headers.get("content-length")||0);
-        if(!req.body||size>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
+        const declaredSize=Number(req.headers.get("x-file-size")||req.headers.get("content-length")||0);
+        if(!req.body||declaredSize>50*1024*1024)return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
         const id=String(req.headers.get("x-message-id")||crypto.randomUUID());if(!/^[a-f0-9-]{36}$/i.test(id))return json({error:"Invalid message id"},400);const key="private-chat/"+chatId+"/"+id;
-        const textContentPromise=contentType.toLowerCase().startsWith("text/plain")&&!fileName?req.clone().text().catch(()=>""):Promise.resolve("");
-        await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
+        const textContentPromise=(!e2eeMeta&&contentType.toLowerCase().startsWith("text/plain")&&!fileName)?req.clone().text().catch(()=>""):Promise.resolve("");
+        const putObj=await env.CHAT_MEDIA.put(key,req.body,{httpMetadata:{contentType},customMetadata:{chatId,senderUid:user.uid,recipientUid}});
+        const actualSize=Number(putObj?.size??declaredSize);
+        if(!putObj||actualSize<=0||actualSize>50*1024*1024){
+          await env.CHAT_MEDIA.delete(key).catch(()=>{});
+          return json({error:"फाइलको अधिकतम आकार ५० MB हो।"},413);
+        }
         const createdAt=Date.now();
+        const e2eeMetaJson=e2eeMeta?JSON.stringify(e2eeMeta):"";
         try{
-          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack,reply_to_id,reply_to_text,reply_to_sender) VALUES(?,?,?,?,?,?,?,?,?,1,0,?,?,?)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,size,createdAt,replyToId,replyToText,replyToSender).run();
+          await env.DB.prepare("INSERT INTO private_chat_objects(id,chat_id,sender_uid,recipient_uid,object_key,content_type,file_name,byte_size,created_at,sender_ack,recipient_ack,reply_to_id,reply_to_text,reply_to_sender,e2ee_meta) VALUES(?,?,?,?,?,?,?,?,?,1,0,?,?,?,?)").bind(id,chatId,user.uid,recipientUid,key,contentType,fileName,actualSize,createdAt,replyToId,replyToText,replyToSender,e2eeMetaJson).run();
         }catch(error){await env.CHAT_MEDIA.delete(key);throw error;}
         const sender=await env.DB.prepare("SELECT display_name AS displayName,username FROM users WHERE uid=?").bind(user.uid).first<any>();
         const senderName=String(sender?.displayName||sender?.username||"साथी").slice(0,40);
-        const isText=contentType.toLowerCase().startsWith("text/plain")&&!fileName;
-        const isVoice=contentType.toLowerCase().startsWith("audio/");
-        const textPreview=isText?await textContentPromise:"";
-        const preview=isText?(textPreview.trim().slice(0,120)||"सन्देश"):isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल");
+        const isText=e2eeMeta?e2eeMeta.payloadKind==="text":(contentType.toLowerCase().startsWith("text/plain")&&!fileName);
+        const isVoice=e2eeMeta?e2eeMeta.payloadKind==="voice":contentType.toLowerCase().startsWith("audio/");
+        const textPreview=isText&&!e2eeMeta?await textContentPromise:"";
+        const preview=e2eeMeta
+          ?(isText?"🔒 गोप्य सन्देश":isVoice?"🔒 गोप्य आवाज सन्देश":"🔒 गोप्य फाइल")
+          :(isText?(textPreview.trim().slice(0,120)||"सन्देश"):isVoice?"🎤 Voice message":"📎 "+(fileName||"फाइल"));
         await env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(preview,user.uid,createdAt,createdAt,chatId).run();
         await notifyCollapsedChatPush(env,{recipientUid,chatId,senderUid:user.uid,senderName,preview,kind:isVoice?"voice":isText?"text":"file"});
         const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
         const replyTo=replyToId?{id:replyToId,text:replyToText,senderName:replyToSender}:undefined;
-        const message={id,chatId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:preview,inviteRoomId:"",inviteGameType:"",createdAt,payloadKind:isVoice?"voice":isText?"text":"file",fileName:fileName||undefined,contentType,...(replyTo?{replyTo}:{})};
+        const message={id,chatId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:preview,inviteRoomId:"",inviteGameType:"",createdAt,payloadKind:isVoice?"voice":isText?"text":"file",fileName:e2eeMeta?undefined:(fileName||undefined),contentType:e2eeMeta?e2eeMeta.origContentType:contentType,...(replyTo?{replyTo}:{})};
         await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message})});
-        return json({ok:true,id,createdAt});
+        return json({ok:true,id,createdAt,encrypted:Boolean(e2eeMeta)});
       }
       if(req.method==="GET"&&parts.length===2){
-        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt,reply_to_id AS replyToId,reply_to_text AS replyToText,reply_to_sender AS replyToSender FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all<any>();
-        return json({items:(rows.results||[]).map((r:any)=>({...r,...(r.replyToId?{replyTo:{id:r.replyToId,text:r.replyToText||"",senderName:r.replyToSender||""}}:{})}))});
+        const rows=await env.DB.prepare("SELECT id,chat_id AS chatId,sender_uid AS senderUid,recipient_uid AS recipientUid,content_type AS contentType,file_name AS fileName,byte_size AS byteSize,created_at AS createdAt,reply_to_id AS replyToId,reply_to_text AS replyToText,reply_to_sender AS replyToSender,e2ee_meta AS e2eeMeta FROM private_chat_objects WHERE ((sender_uid=? AND sender_ack=0) OR (recipient_uid=? AND recipient_ack=0)) AND created_at>COALESCE((SELECT hidden_before FROM chat_hides WHERE chat_id=private_chat_objects.chat_id AND uid=?),0) ORDER BY created_at ASC LIMIT 100").bind(user.uid,user.uid,user.uid).all<any>();
+        return json({items:(rows.results||[]).map((r:any)=>{let parsedMeta=null;try{if(r.e2eeMeta)parsedMeta=JSON.parse(String(r.e2eeMeta));}catch{parsedMeta=null;}return{...r,e2eeMeta:parsedMeta,...(r.replyToId?{replyTo:{id:r.replyToId,text:r.replyToText||"",senderName:r.replyToSender||""}}:{})};})});
       }
       if(req.method==="GET"&&parts[2]==="status"){
         const chatId=String(url.searchParams.get("chatId")||"");
@@ -1414,7 +1545,10 @@ export default {
         }
         if(parts[3]==="content"&&req.method==="GET"){
           const object=await env.CHAT_MEDIA.get(item.object_key);if(!object)return json({error:"Stored content is unavailable"},410);
-          const headers=new Headers();object.writeHttpMetadata(headers);headers.set("cache-control","no-store");headers.set("content-disposition","attachment");
+          const headers=new Headers();object.writeHttpMetadata(headers);
+          headers.set("content-type",normalizePrivateChatMime(headers.get("content-type")||item.content_type||"application/octet-stream"));
+          headers.set("x-content-type-options","nosniff");
+          headers.set("cache-control","no-store");headers.set("content-disposition","attachment");
           return new Response(object.body,{headers});
         }
         if(parts[3]==="ack"&&req.method==="POST"){
@@ -1748,7 +1882,15 @@ export default {
         return json({room:state.room||null});
       }
       if(req.method==="PUT"){
-        const room=await req.json() as any;const current=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isSelfLeaving=current.room?.status==="waiting"&&current.room.playerUids?.includes(user.uid)&&!room?.playerUids?.includes(user.uid)&&room?.playerUids?.length===current.room.playerUids.length-1;if(!room||(!room.playerUids?.includes(user.uid)&&!isSelfLeaving))return json({error:"Forbidden"},403);
+        const room=await req.json() as any;let current=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);
+        if(!current?.room){
+          const d1Row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(roomId).first<any>();
+          if(!d1Row?.data)return json({error:"Room not found"},404);
+          let hydrated:any=null;try{hydrated=JSON.parse(d1Row.data);}catch{return json({error:"Room data is invalid"},500);}
+          await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(hydrated)});
+          current={room:hydrated};
+        }
+        const isSelfLeaving=current.room?.status==="waiting"&&current.room.playerUids?.includes(user.uid)&&!room?.playerUids?.includes(user.uid)&&room?.playerUids?.length===current.room.playerUids.length-1;if(!room||(!room.playerUids?.includes(user.uid)&&!isSelfLeaving))return json({error:"Forbidden"},403);
         const result=await stub.fetch("https://room.internal/state",{method:"PUT",headers:{"content-type":"application/json","x-user-id":user.uid},body:JSON.stringify(room)});
         const rawBody=await result.text();
         if(result.ok){
@@ -1886,6 +2028,7 @@ export default {
             if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।"},403);
             const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});
             const inviteRoomId=String(body.inviteRoomId||"").slice(0,64),inviteGameType=String(body.inviteGameType||"").slice(0,32);
+            if(!ALLOWED_CHAT_INVITE_TYPES.has(inviteGameType))return json({error:"अमान्य सन्देश प्रकार।"},400);
             const senderName=String(user.displayName||user.username||"खेलाडी").slice(0,40);
             await env.DB.batch([
               env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,senderName,txt,inviteRoomId,inviteGameType,now),
@@ -1934,7 +2077,12 @@ export default {
         if(claim.roomId){
           if(claim.id!==claim.roomId+"_"+user.uid)return json({error:"Invalid score claim id"},400);
           const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(claim.roomId)));
-          const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any),room=state.room;
+          const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any);
+          let room=state.room;
+          if(!room){
+            const d1Row=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(String(claim.roomId)).first<any>();
+            if(d1Row?.data){try{room=JSON.parse(d1Row.data);}catch{}}
+          }
           if(!room||room.status!=="finished"||!room.playerUids?.includes(user.uid)||room.gameType!==claim.gameType)return json({error:"खेल सकिएपछि मात्र अंक दाबी गर्न मिल्छ।"},409);
           if(Array.isArray(room.gameState?._forfeitedUids)&&room.gameState._forfeitedUids.includes(user.uid))return json({error:"खेल बीचमै छोड्नुभएकोले अङ्क दाबी गर्न मिल्दैन।"},403);
           const player=room.players?.find((p:any)=>p.uid===user.uid),winner=room.players?.find((p:any)=>p.uid===room.winnerUid);
@@ -2252,9 +2400,10 @@ export default {
           const name=String(b.name||"").trim().slice(0,50);
           if(!name)return json({error:"Wallpaper को नाम लेख्नुहोस्।"},400);
           const id="wp-"+crypto.randomUUID().slice(0,10),now=Date.now();
-          const imageKey=String(b.imageKey||"").slice(0,140);
-          const imageUrl=String(b.imageUrl||"").slice(0,300);
-          const bgCss=String(b.bgCss||"linear-gradient(180deg,#0E141B 0%,#12202E 100%)").slice(0,400);
+          const rawImageKey=String(b.imageKey||"").trim().slice(0,140);
+          const imageKey=/^wallpapers\/wpimg-[a-f0-9-]{8,36}$/i.test(rawImageKey)?rawImageKey:"";
+          const imageUrl=sanitizeWallpaperImageUrlInput(b.imageUrl);
+          const bgCss=sanitizeWallpaperCssInput(b.bgCss);
           const accentColor=/^#[0-9a-fA-F]{6}$/.test(String(b.accentColor||""))?String(b.accentColor):"#10B981";
           const bubbleMe=/^#[0-9a-fA-F]{6}$/.test(String(b.bubbleMe||""))?String(b.bubbleMe):"#0B5D4E";
           const bubblePeer=/^#[0-9a-fA-F]{6}$/.test(String(b.bubblePeer||""))?String(b.bubblePeer):"#1B2532";

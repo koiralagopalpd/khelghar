@@ -1,6 +1,8 @@
 import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
+import { decryptPrivatePayload, type E2eeEnvelopeMeta, encryptPrivatePayload, ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus, isWebCryptoSupported } from './e2ee';
+export { ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus };
 export type Unsubscribe = () => void;
 const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
 const activeChatSockets=new Map<string,WebSocket>();
@@ -201,6 +203,7 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
  if(!force&&Date.now()-privateQueueSyncAt<2000)return;
  if(privateQueueSyncPromise)return privateQueueSyncPromise;
  privateQueueSyncPromise=(async()=>{
+  if(isWebCryptoSupported()){void ensureMyE2eeIdentity(uid).catch(()=>{});}
   const res=await fetch(apiUrl('/api/private-chat'),{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
   if(!res.ok)throw new Error('Private Chat queue sync failed');
   const data=await res.json() as {items:any[]};
@@ -209,6 +212,32 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
    if(item.recipientUid!==uid)continue;
    const content=await fetch(apiUrl('/api/private-chat/'+encodeURIComponent(item.id)+'/content'),{credentials:'include',cache:'no-store',headers:getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}});
    if(!content.ok)continue;
+   const e2eeMeta=item.e2eeMeta as E2eeEnvelopeMeta | null | undefined;
+   if(e2eeMeta&&e2eeMeta.v===1){
+    try{
+     const cipherBytes=await content.arrayBuffer();
+     const plainBytes=await decryptPrivatePayload({
+      myUid:uid,
+      chatId:item.chatId,
+      senderUid:item.senderUid,
+      recipientUid:item.recipientUid,
+      cipherBytes,
+      meta:e2eeMeta,
+     });
+     const origType=String(e2eeMeta.origContentType||'application/octet-stream');
+     const kind=e2eeMeta.payloadKind==='voice'?'voice':e2eeMeta.payloadKind==='file'?'file':'text';
+     const plainCopy=new Uint8Array(plainBytes.byteLength);
+     plainCopy.set(plainBytes);
+     const decryptedBlob=new Blob([plainCopy.buffer],{type:origType});
+     const text=kind==='text'?new TextDecoder().decode(plainBytes):(item.fileName||(kind==='voice'?'Voice message':'फाइल'));
+     await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text,inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:kind,fileName:item.fileName||undefined,contentType:origType,blob:decryptedBlob,replyTo:item.replyTo||undefined,deliveryStatus:'delivered'});
+    }catch{
+     await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text:'🔒 यो गोप्य सन्देश अर्को यन्त्रको साँचोबाट पठाइएकाले यहाँ खोल्न सकिएन।',inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:'text',contentType:'text/plain; charset=utf-8',replyTo:item.replyTo||undefined,deliveryStatus:'delivered'});
+    }
+    await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
+    updatedChats.add(item.chatId);
+    continue;
+   }
    const blob=await content.blob();
    const ct=String(item.contentType||'').toLowerCase();
    const isText=!item.fileName&&ct.startsWith('text/plain');
@@ -223,18 +252,41 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
  })();
  try{await privateQueueSyncPromise;}finally{privateQueueSyncPromise=null;}
 }
-export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{let lastSignature:string|null=null,live=true,busy=false,timer:ReturnType<typeof setInterval>|null=null;const run=async()=>{if(!live||busy)return;busy=true;try{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');const items=r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));const signature=JSON.stringify(items);if(signature!==lastSignature){lastSignature=signature;cb(items);}}catch{}finally{busy=false;}};const schedule=()=>{if(timer)clearInterval(timer);timer=setInterval(()=>{void run();},document.visibilityState==='visible'?10000:60000);};const onVisible=()=>{schedule();if(document.visibilityState==='visible')void run();};const onRefresh=()=>{void run();};void run();schedule();document.addEventListener('visibilitychange',onVisible);window.addEventListener('khelghar:chats-refresh',onRefresh);return()=>{live=false;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);window.removeEventListener('khelghar:chats-refresh',onRefresh);};}
-function buildReplyHeaders(replyTo?:ChatReplyPreview):Record<string,string>{if(!replyTo)return{};return{'x-reply-to-id':replyTo.id,'x-reply-to-text':encodeURIComponent((replyTo.text||'').slice(0,180)),'x-reply-to-sender':encodeURIComponent((replyTo.senderName||'').slice(0,60))};}
+export function subscribeMyChats(uid:string,cb:(t:ChatThread[])=>void):Unsubscribe{let lastSignature:string|null=null,live=true,busy=false,timer:ReturnType<typeof setInterval>|null=null;if(isWebCryptoSupported()){void ensureMyE2eeIdentity(uid).catch(()=>{});}const run=async()=>{if(!live||busy)return;busy=true;try{await syncPendingPrivateChat(uid).catch(()=>{});const r=await api<{items:any[]}>('/data/chats');const items=r.items.map(x=>({...x,participants:[x.uid_a,x.uid_b]}));const signature=JSON.stringify(items);if(signature!==lastSignature){lastSignature=signature;cb(items);}}catch{}finally{busy=false;}};const schedule=()=>{if(timer)clearInterval(timer);timer=setInterval(()=>{void run();},document.visibilityState==='visible'?10000:60000);};const onVisible=()=>{schedule();if(document.visibilityState==='visible')void run();};const onRefresh=()=>{void run();};void run();schedule();document.addEventListener('visibilitychange',onVisible);window.addEventListener('khelghar:chats-refresh',onRefresh);return()=>{live=false;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);window.removeEventListener('khelghar:chats-refresh',onRefresh);};}
+function buildReplyHeaders(replyTo?:ChatReplyPreview,maskText=false):Record<string,string>{if(!replyTo)return{};return{'x-reply-to-id':replyTo.id,'x-reply-to-text':encodeURIComponent(maskText?'🔒 गोप्य सन्देश':(replyTo.text||'').slice(0,180)),'x-reply-to-sender':encodeURIComponent((replyTo.senderName||'').slice(0,60))};}
 async function uploadPrivateChatPayload(p:{id:string;chatId:string;recipientUid:string;payloadKind:'text'|'file'|'voice';text:string;fileName?:string;contentType:string;blob?:Blob;replyTo?:ChatReplyPreview}){
- if(p.payloadKind==='text'){
-  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,...buildReplyHeaders(p.replyTo),'content-type':'text/plain; charset=utf-8'},body:p.text});
+ const myUid=getCurrentCloudflareUser()?.uid||'';
+ const plainBytes=p.payloadKind==='text'?new TextEncoder().encode(p.text):(p.blob?new Uint8Array(await p.blob.arrayBuffer()):new Uint8Array(0));
+ const origContentType=p.payloadKind==='text'?'text/plain; charset=utf-8':(p.contentType||'application/octet-stream');
+ let encrypted: { cipherBlob: Blob; encodedMetaHeader: string } | null = null;
+ if(myUid&&isWebCryptoSupported()){
+  try{
+   encrypted=await encryptPrivatePayload({
+    myUid,
+    chatId:p.chatId,
+    peerUid:p.recipientUid,
+    plainBytes,
+    payloadKind:p.payloadKind,
+    origContentType,
+   });
+  }catch{encrypted=null;}
+ }
+ if(p.payloadKind==='text'&&!encrypted){
+  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,...buildReplyHeaders(p.replyTo,false),'content-type':'text/plain; charset=utf-8'},body:p.text});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
+  return;
+ }
+ if(encrypted){
+  const fileName=p.payloadKind==='text'?'':(p.fileName||'attachment');
+  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-e2ee-meta':encrypted.encodedMetaHeader,...(fileName?{'x-file-name':encodeURIComponent(fileName)}:{}),'x-file-size':String(encrypted.cipherBlob.size),...buildReplyHeaders(p.replyTo,true),'content-type':'application/octet-stream'},body:encrypted.cipherBlob});
   const result=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
   return;
  }
  if(!p.blob||!p.blob.size)throw new Error('फाइल उपलब्ध छैन।');
  const fileName=p.fileName||'attachment';
- const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),...buildReplyHeaders(p.replyTo),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
+ const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),...buildReplyHeaders(p.replyTo,false),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
  const result=await response.json().catch(()=>({}));
  if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
 }

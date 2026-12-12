@@ -1,0 +1,286 @@
+import type { GameType } from '../types/game';
+
+export type BagChalPiece = 'T' | 'G' | null;
+
+export interface InitialBaghChalState {
+  board: BagChalPiece[];
+  turn: 'G' | 'T';
+  goatsToPlace: number;
+  goatsCaptured: number;
+  winner: 'G' | 'T' | null;
+  lastFrom: number | null;
+  lastTo: number | null;
+  lastEvent: string;
+}
+
+export interface InitialPasaLudoState {
+  playerCount: number;
+  colorIndices: number[];
+  tokens: number[][];
+  turnSeat: number;
+  dice: number | null;
+  phase: 'roll' | 'move' | 'finished';
+  consecutiveSixes: number;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export interface InitialKaudiLudoState {
+  playerCount: number;
+  seatIndices: number[];
+  tokens: number[][];
+  capturesUnlocked: boolean[];
+  turnSeat: number;
+  shells: number[];
+  rollValue: number | null;
+  phase: 'roll' | 'move' | 'finished';
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export interface InitialCarromCoin {
+  id: number;
+  type: 'W' | 'B' | 'Q';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  pocketed: boolean;
+}
+
+export interface InitialCarromState {
+  playerCount?: number;
+  coins: InitialCarromCoin[];
+  turnSeat: number;
+  queenOwnerSeat: number | null;
+  queenPendingSeat: number | null;
+  scores: [number, number];
+  seatScores?: number[];
+  winnerSeat: number | null;
+  lastShot: null;
+  lastEvent: string;
+}
+
+export interface InitialTayalChalTile {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  face: string;
+  label: string;
+  removed: boolean;
+}
+
+export interface InitialTayalChalState {
+  tiles: InitialTayalChalTile[];
+  scores: [number, number];
+  turnSeat: number;
+  turnEndsAtMs: number;
+  level: number;
+  combo: number;
+  history: Array<{ removedIds: string[]; seat: number; delta: number; byUid: string }>;
+  finished: boolean;
+  winnerSeat: number | null;
+  lastScoringSeat: number;
+  lastAction: string;
+  lastActionByUid: string;
+  lastActionAtMs: number;
+  lastEvent: string;
+}
+
+const TAYAL_FACES = [
+  ['🏔️', 'हिमाल'], ['🌺', 'लालीगुराँस'], ['🦚', 'मयूर'], ['🥁', 'मादल'], ['🎻', 'सारङ्गी'],
+  ['🪔', 'दीयो'], ['☀️', 'सूर्य'], ['🌙', 'चन्द्र'], ['🐘', 'हात्ती'], ['🐅', 'बाघ'],
+  ['🦋', 'पुतली'], ['🌾', 'धान'], ['🍃', 'पात'], ['🪷', 'कमल'], ['🏵️', 'फूल'],
+  ['🛕', 'मन्दिर'], ['🪘', 'ढोल'], ['🧿', 'मणि'], ['🐟', 'माछा'], ['🦌', 'मृग'],
+  ['🍎', 'फल'], ['🥥', 'नरिवल'], ['🪁', 'चङ्गा'], ['🧵', 'धागो'], ['🪡', 'सियो'],
+  ['🏺', 'घैँटो'], ['🪕', 'बाजा'], ['🦜', 'सुगा'], ['🐚', 'शङ्ख'], ['💠', 'वज्र'],
+  ['🌈', 'इन्द्रेणी'], ['🔥', 'अग्नि'], ['🌳', 'रुख'], ['🦢', 'हंस'], ['🐢', 'कछुवा'],
+  ['🎐', 'घण्टी'], ['🧡', 'माया'], ['🏞️', 'पहाड'], ['🌼', 'सयपत्री'], ['🦊', 'स्याल'],
+  ['🍀', 'चारपाते'], ['🪨', 'ढुङ्गा'], ['🛶', 'डुङ्गा'], ['🪶', 'प्वाँख'], ['🐐', 'बाख्रा'],
+];
+
+function layoutForLevel(level: number): Array<{ w: number; h: number; z: number; ox: number; oy: number }> {
+  const layouts = [
+    [{ w: 4, h: 4, z: 0, ox: 2, oy: 1 }],
+    [{ w: 6, h: 4, z: 0, ox: 1, oy: 1 }],
+    [{ w: 6, h: 5, z: 0, ox: 1, oy: 0 }],
+    [{ w: 8, h: 4, z: 0, ox: 0, oy: 1 }],
+    [{ w: 8, h: 6, z: 0, ox: 0, oy: 0 }],
+    [{ w: 8, h: 6, z: 0, ox: 0, oy: 0 }, { w: 4, h: 2, z: 1, ox: 2, oy: 2 }],
+    [{ w: 8, h: 6, z: 0, ox: 0, oy: 0 }, { w: 6, h: 4, z: 1, ox: 1, oy: 1 }],
+    [{ w: 8, h: 6, z: 0, ox: 0, oy: 0 }, { w: 6, h: 4, z: 1, ox: 1, oy: 1 }, { w: 4, h: 2, z: 2, ox: 2, oy: 2 }],
+  ];
+  return layouts[Math.min(7, Math.floor((level - 1) / 2))];
+}
+
+export function createInitialPasaLudoState(playerCount = 2): InitialPasaLudoState {
+  const colorIndices = playerCount === 2 ? [0, 2] : [0, 1, 2, 3].slice(0, playerCount);
+  return {
+    playerCount,
+    colorIndices,
+    tokens: Array.from({ length: playerCount }, () => [-1, -1, -1, -1]),
+    turnSeat: 0,
+    dice: null,
+    phase: 'roll',
+    consecutiveSixes: 0,
+    winnerSeat: null,
+    lastEvent: 'पासा घुमाएर खेल सुरु गर्नुहोस्!',
+  };
+}
+
+export function createInitialKaudiLudoState(playerCount = 2): InitialKaudiLudoState {
+  const seatIndices = playerCount === 2 ? [0, 2] : [0, 1, 2, 3].slice(0, playerCount);
+  return {
+    playerCount,
+    seatIndices,
+    tokens: Array.from({ length: playerCount }, () => [0, 0, 0, 0]),
+    capturesUnlocked: Array.from({ length: playerCount }, () => true),
+    turnSeat: 0,
+    shells: [1, 0, 1, 0],
+    rollValue: null,
+    phase: 'roll',
+    winnerSeat: null,
+    lastEvent: '४ कौडी फालेर चाँगा-पो सुरु गर्नुहोस्!',
+  };
+}
+
+export function createInitialBaghChalState(): InitialBaghChalState {
+  const board: BagChalPiece[] = Array(25).fill(null);
+  board[0] = 'T';
+  board[4] = 'T';
+  board[20] = 'T';
+  board[24] = 'T';
+  return {
+    board,
+    turn: 'G',
+    goatsToPlace: 20,
+    goatsCaptured: 0,
+    winner: null,
+    lastFrom: null,
+    lastTo: null,
+    lastEvent: 'खाली विन्दुमा बाख्रा राख्नुहोस्',
+  };
+}
+
+export function createInitialCarromState(playerCount = 2): InitialCarromState {
+  const CENTER = 320;
+  const COIN_R = 13.5;
+  const count = playerCount >= 4 ? 4 : 2;
+  const coins: InitialCarromCoin[] = [];
+  let id = 0;
+
+  coins.push({ id: id++, type: 'Q', x: CENTER, y: CENTER, vx: 0, vy: 0, pocketed: false });
+
+  const r1 = COIN_R * 2 + 0.8;
+  for (let i = 0; i < 6; i++) {
+    const ang = (i * Math.PI) / 3;
+    coins.push({
+      id: id++,
+      type: i % 2 === 0 ? 'W' : 'B',
+      x: CENTER + Math.cos(ang) * r1,
+      y: CENTER + Math.sin(ang) * r1,
+      vx: 0,
+      vy: 0,
+      pocketed: false,
+    });
+  }
+
+  const r2Corner = r1 * 2;
+  const r2Mid = Math.sqrt(3) * r1;
+  for (let i = 0; i < 12; i++) {
+    const ang = (i * Math.PI) / 6;
+    const dist = i % 2 === 0 ? r2Corner : r2Mid;
+    coins.push({
+      id: id++,
+      type: i % 2 === 0 ? 'W' : 'B',
+      x: CENTER + Math.cos(ang) * dist,
+      y: CENTER + Math.sin(ang) * dist,
+      vx: 0,
+      vy: 0,
+      pocketed: false,
+    });
+  }
+
+  return {
+    playerCount: count,
+    coins,
+    turnSeat: 0,
+    queenOwnerSeat: null,
+    queenPendingSeat: null,
+    scores: [0, 0],
+    seatScores: Array.from({ length: count }, () => 0),
+    winnerSeat: null,
+    lastShot: null,
+    lastEvent: 'स्ट्राइकर सार्नुहोस् र तानेर हान्नुहोस्',
+  };
+}
+
+export function createInitialTayalChalState(level = 1, now = Date.now()): InitialTayalChalState {
+  const tiles: InitialTayalChalTile[] = [];
+  let pairNo = 0;
+  let seed = (Math.max(1, level) * 2654435761) >>> 0;
+  const seededRandom = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const faceOrder = Array.from({ length: TAYAL_FACES.length }, (_, i) => i);
+  for (let i = faceOrder.length - 1; i > 0; i--) {
+    const j = Math.floor(seededRandom() * (i + 1));
+    [faceOrder[i], faceOrder[j]] = [faceOrder[j], faceOrder[i]];
+  }
+  const layouts = layoutForLevel(Math.max(1, level));
+  for (const layer of layouts) {
+    for (let row = 0; row < layer.h; row++) {
+      for (let pair = 0; pair < layer.w / 2; pair++) {
+        const face = TAYAL_FACES[faceOrder[pairNo % TAYAL_FACES.length]];
+        const left = pair;
+        const right = layer.w - 1 - pair;
+        for (const col of [left, right]) {
+          tiles.push({
+            id: 'L' + layer.z + '-R' + row + '-C' + col,
+            x: layer.ox + col,
+            y: layer.oy + row,
+            z: layer.z,
+            face: face[0],
+            label: face[1],
+            removed: false,
+          });
+        }
+        pairNo++;
+      }
+    }
+  }
+  return {
+    tiles,
+    scores: [0, 0],
+    turnSeat: 0,
+    turnEndsAtMs: now + 15_000,
+    level,
+    combo: 0,
+    history: [],
+    finished: false,
+    winnerSeat: null,
+    lastScoringSeat: 0,
+    lastAction: 'start',
+    lastActionByUid: '',
+    lastActionAtMs: now,
+    lastEvent: 'तपाईंको पालो — १५ सेकेन्डमा सकेसम्म धेरै जोडी मिलाउनुहोस्।',
+  };
+}
+
+export function buildRoomInitialState(gameType: GameType, maxPlayers: number, now = Date.now()): Record<string, unknown> {
+  if (gameType === 'pasa_ludo') {
+    return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'kaudi_ludo') {
+    return createInitialKaudiLudoState(maxPlayers) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'bagh_chal') {
+    return createInitialBaghChalState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'tayal_chal') {
+    return createInitialTayalChalState(1, now) as unknown as Record<string, unknown>;
+  }
+  return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
+}
