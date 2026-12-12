@@ -770,34 +770,33 @@ export const GroupRoomView: React.FC<Props> = ({
     if (!clean || sendingChat) return;
     setSendingChat(true);
     try {
-      let payloadText = clean;
-      let encrypted = false;
-      if (isWebCryptoSupported() && detail?.room) {
-        const kv = Number(detail.room.keyVersion || 1);
-        try {
-          const aesKey = await ensureGroupEpochAesKey({
-            groupId,
-            myUid: currentUser.uid,
-            keyVersion: kv,
-            members: detail.members || [],
-            existingGroupKeys: detail.groupKeys,
-            onUploadKeys: (payload) => uploadGroupRoomKeys(groupId, payload),
-          });
-          if (aesKey) {
-            payloadText = await encryptGroupMessage({
-              groupId,
-              myUid: currentUser.uid,
-              keyVersion: kv,
-              aesKey,
-              plaintext: clean,
-            });
-            encrypted = true;
-          }
-        } catch {
-          // If epoch changed concurrently, refresh details for next attempt
-          void refreshDetail(true);
-        }
+      if (!isWebCryptoSupported() || !detail?.room) {
+        throw new Error('यो उपकरणमा Group Chat को सुरक्षित E2EE उपलब्ध छैन।');
       }
+      const kv = Number(detail.room.keyVersion || 1);
+      let payloadText: string;
+      try {
+        const aesKey = await ensureGroupEpochAesKey({
+          groupId,
+          myUid: currentUser.uid,
+          keyVersion: kv,
+          members: detail.members || [],
+          existingGroupKeys: detail.groupKeys,
+          onUploadKeys: (payload) => uploadGroupRoomKeys(groupId, payload),
+        });
+        if (!aesKey) throw new Error('Group का सबै सदस्यका लागि सुरक्षित साँचो तयार हुन सकेन।');
+        payloadText = await encryptGroupMessage({
+          groupId,
+          myUid: currentUser.uid,
+          keyVersion: kv,
+          aesKey,
+          plaintext: clean,
+        });
+      } catch (error) {
+        void refreshDetail(true);
+        throw error;
+      }
+      const encrypted = true;
       const res = await sendSocialGroupChat(groupId, payloadText, kind, encrypted);
       if (kind === 'text') setChatText('');
       if (encrypted) {

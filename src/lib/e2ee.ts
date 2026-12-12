@@ -931,6 +931,7 @@ export async function ensureGroupEpochAesKey(input: {
   const myIdentity = await ensureMyE2eeIdentity(input.myUid);
   if (!myIdentity) return null;
 
+  if (!input.members.length || new Set(input.members.map((member) => member.uid)).size !== input.members.length) return null;
   const rawGroupKey = crypto.getRandomValues(new Uint8Array(32));
   const saltContext = `group:${input.groupId}:v${input.keyVersion}`;
   const envelopes: Array<{ targetUid: string; wrappedKey: string; iv: string }> = [];
@@ -942,7 +943,7 @@ export async function ensureGroupEpochAesKey(input: {
         : validatePublicJwk(member.e2eePublicJwk) ||
           (await getPeerE2eeKey(member.uid, true).catch(() => null))?.publicJwk ||
           null;
-    if (!memberJwk) continue;
+    if (!memberJwk) return null;
     try {
       const wrapAes = await deriveSharedAesKey(
         myIdentity.privateKey,
@@ -962,10 +963,12 @@ export async function ensureGroupEpochAesKey(input: {
         wrappedKey: b64urlEncode(new Uint8Array(wrappedBuf)),
         iv: b64urlEncode(iv),
       });
-    } catch {}
+    } catch {
+      return null;
+    }
   }
 
-  if (!envelopes.some((e) => e.targetUid === input.myUid)) return null;
+  if (envelopes.length !== input.members.length || !envelopes.some((e) => e.targetUid === input.myUid)) return null;
 
   const result = await input.onUploadKeys({
     keyVersion: input.keyVersion,

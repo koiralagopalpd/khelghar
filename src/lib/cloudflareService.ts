@@ -238,7 +238,9 @@ export async function syncPendingPrivateChat(uid:string,force=false):Promise<voi
      const text=kind==='text'?new TextDecoder().decode(plainBytes):(item.fileName||(kind==='voice'?'Voice message':'फाइल'));
      await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text,inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:kind,fileName:item.fileName||undefined,contentType:origType,blob:decryptedBlob,replyTo:item.replyTo||undefined,deliveryStatus:'delivered'});
     }catch{
-     await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text:'🔒 यो गोप्य सन्देश अर्को यन्त्रको साँचोबाट पठाइएकाले यहाँ खोल्न सकिएन।',inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:'text',contentType:'text/plain; charset=utf-8',replyTo:item.replyTo||undefined,deliveryStatus:'delivered'});
+     await savePrivateChatItem({id:item.id,chatId:item.chatId,senderUid:item.senderUid,senderName:'साथी',participants:[item.senderUid,uid],text:'🔒 यो गोप्य सन्देश अर्को यन्त्रको साँचोबाट पठाइएकाले यहाँ खोल्न सकिएन।',inviteRoomId:'',inviteGameType:'',createdAt:item.createdAt,localUserUid:uid,payloadKind:'text',contentType:'text/plain; charset=utf-8',replyTo:item.replyTo||undefined,deliveryStatus:'failed'});
+     updatedChats.add(item.chatId);
+     continue; // Keep the server copy until decryption succeeds on this device.
     }
     await api('/private-chat/'+encodeURIComponent(item.id)+'/ack','POST',{});
     updatedChats.add(item.chatId);
@@ -472,15 +474,13 @@ export async function getScheduledMessages():Promise<ScheduledMessageItem[]>{
  }));
 }
 export async function createScheduledMessage(input:{recipientUid:string;text:string;sendAt:number}):Promise<{id:string;chatId:string;sendAt:number}>{
- const myUid=getCurrentCloudflareUser()?.uid||'';
- if(myUid&&isWebCryptoSupported()){
+  const myUid=getCurrentCloudflareUser()?.uid||'';
+  if(!myUid)throw new Error('नियोजित सन्देश सुरक्षित गर्न पहिले लगइन गर्नुहोस्।');
+  if(!isWebCryptoSupported())throw new Error('यो उपकरणमा सुरक्षित E2EE उपलब्ध छैन। नियोजित सन्देश पठाउन सकिँदैन।');
   const chatId=getPairId(myUid,input.recipientUid);
-  const enc=await encryptScheduledPayload({myUid,peerUid:input.recipientUid,chatId,text:input.text}).catch(()=>null);
-  if(enc){
-   return api('/scheduled-messages','POST',{recipientUid:input.recipientUid,text:'',sendAt:input.sendAt,e2eeMeta:enc.e2eeMeta,e2eeCiphertext:enc.e2eeCiphertext});
-  }
- }
- return api('/scheduled-messages','POST',input);
+  const enc=await encryptScheduledPayload({myUid,peerUid:input.recipientUid,chatId,text:input.text});
+  if(!enc)throw new Error('प्रापकको E2EE साँचो उपलब्ध छैन। सुरक्षित साँचो तयार भएपछि पुनः प्रयास गर्नुहोस्।');
+  return api('/scheduled-messages','POST',{recipientUid:input.recipientUid,text:'',sendAt:input.sendAt,e2eeMeta:enc.e2eeMeta,e2eeCiphertext:enc.e2eeCiphertext});
 }
 export async function cancelScheduledMessage(id:string):Promise<void>{
  await api('/scheduled-messages/'+encodeURIComponent(id),'DELETE');

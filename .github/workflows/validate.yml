@@ -17,6 +17,7 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm run lint
+      - run: node scripts/check-security-invariants.mjs
       - run: python scripts/check-d1-migrations.py
       - run: npm run build
       - run: test -f dist/_routes.json
