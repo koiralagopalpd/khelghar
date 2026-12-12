@@ -94,13 +94,18 @@ async function cleanupTemporaryData(env:Env,force=false){
    await ensureFamilySchema(db);
    await ensureGroupRoomsSchema(db);
    await ensureNotificationsTable(db);
-   // 1) Purge expired un-acked temporary private chat payloads + R2 blobs older than 30 days
+   // 1) Remove only acknowledged stale media; preserve offline/unacknowledged receiver payloads.
    const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE created_at<? AND sender_ack=1 AND recipient_ack=1 LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
    for(const row of expiredMedia.results||[]){
-    if(env.CHAT_MEDIA&&row?.objectKey){
-     await env.CHAT_MEDIA.delete(String(row.objectKey)).catch(()=>{});
+    try{
+     if(row?.objectKey){
+      if(!env.CHAT_MEDIA)continue;
+      await env.CHAT_MEDIA.delete(String(row.objectKey));
+     }
+     await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run();
+    }catch{
+     // Keep the D1 pointer so the next cleanup cycle can retry the R2 deletion.
     }
-    await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run().catch(()=>{});
    }
    // 2) Purge abandoned waiting (>48h) and finished (>14d) game rooms + DO storage
    const staleRooms=await db.prepare("SELECT id FROM game_rooms WHERE (status='waiting' AND updated_at<?) OR (status='finished' AND updated_at<?) LIMIT 40").bind(now-48*60*60*1000,now-14*24*60*60*1000).all<any>().catch(()=>({results:[]}));
