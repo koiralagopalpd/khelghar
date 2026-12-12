@@ -1,7 +1,7 @@
 import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomKeyEnvelope, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken, notifyWsSessionRevoked } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
-import { createAndUploadE2eeBackup, decryptPrivatePayload, decryptSavedNote, decryptScheduledForSender, type E2eeEnvelopeMeta, type EcPublicJwk, encryptPrivatePayload, encryptSavedNote, encryptScheduledPayload, ensureMyE2eeIdentity, formatSafetyCode, getLocalE2eeIdentitySnapshot, getPairE2eeStatus, isWebCryptoSupported } from './e2ee';
+import { createAndUploadE2eeBackup, decryptPrivatePayload, decryptSavedNote, decryptScheduledForSender, type E2eeEnvelopeMeta, type EcPublicJwk, encryptPrivatePayload, encryptSavedNote, encryptScheduledPayload, ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus, isWebCryptoSupported } from './e2ee';
 export { ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus };
 export type Unsubscribe = () => void;
 const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
@@ -264,37 +264,26 @@ async function uploadPrivateChatPayload(p:{id:string;chatId:string;recipientUid:
  const myUid=getCurrentCloudflareUser()?.uid||'';
  const plainBytes=p.payloadKind==='text'?new TextEncoder().encode(p.text):(p.blob?new Uint8Array(await p.blob.arrayBuffer()):new Uint8Array(0));
  const origContentType=p.payloadKind==='text'?'text/plain; charset=utf-8':(p.contentType||'application/octet-stream');
+ if(!myUid)throw new Error('गोप्य सन्देश पठाउन पहिले लगइन गर्नुहोस्।');
+ if(!isWebCryptoSupported())throw new Error('यो उपकरणमा सुरक्षित इन्क्रिप्सन उपलब्ध छैन। गोप्य सन्देश पठाउन सकिँदैन।');
  let encrypted: { cipherBlob: Blob; encodedMetaHeader: string } | null = null;
- if(myUid&&isWebCryptoSupported()){
-  try{
-   encrypted=await encryptPrivatePayload({
-    myUid,
-    chatId:p.chatId,
-    peerUid:p.recipientUid,
-    plainBytes,
-    payloadKind:p.payloadKind,
-    origContentType,
-   });
-  }catch{encrypted=null;}
+ try{
+  encrypted=await encryptPrivatePayload({
+   myUid,
+   chatId:p.chatId,
+   peerUid:p.recipientUid,
+   plainBytes,
+   payloadKind:p.payloadKind,
+   origContentType,
+  });
+ }catch{
+  throw new Error('गोप्य सन्देश सुरक्षित गर्न सकिएन। केही पनि नपठाई फेरि प्रयास गर्नुहोस्।');
  }
- if(p.payloadKind==='text'&&!encrypted){
-  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,...buildReplyHeaders(p.replyTo,false),'content-type':'text/plain; charset=utf-8'},body:p.text});
-  const result=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
-  return;
- }
- if(encrypted){
-  const fileName=p.payloadKind==='text'?'':(p.fileName||'attachment');
-  const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-e2ee-meta':encrypted.encodedMetaHeader,...(fileName?{'x-file-name':encodeURIComponent(fileName)}:{}),'x-file-size':String(encrypted.cipherBlob.size),...buildReplyHeaders(p.replyTo,true),'content-type':'application/octet-stream'},body:encrypted.cipherBlob});
-  const result=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
-  return;
- }
- if(!p.blob||!p.blob.size)throw new Error('फाइल उपलब्ध छैन।');
- const fileName=p.fileName||'attachment';
- const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-file-name':encodeURIComponent(fileName),'x-file-size':String(p.blob.size),...buildReplyHeaders(p.replyTo,false),'content-type':p.contentType||'application/octet-stream'},body:p.blob});
+ if(!encrypted)throw new Error('गोप्य सन्देश सुरक्षित गर्न सकिएन। केही पनि नपठाई फेरि प्रयास गर्नुहोस्।');
+ const fileName=p.payloadKind==='text'?'':(p.fileName||'attachment');
+ const response=await fetch(apiUrl('/api/private-chat'),{method:'POST',credentials:'include',headers:{...(getCloudflareAccessToken()?{Authorization:'Bearer '+getCloudflareAccessToken()}:{}),'x-chat-id':p.chatId,'x-recipient-uid':p.recipientUid,'x-message-id':p.id,'x-e2ee-meta':encrypted.encodedMetaHeader,...(fileName?{'x-file-name':encodeURIComponent(fileName)}:{}),'x-file-size':String(encrypted.cipherBlob.size),...buildReplyHeaders(p.replyTo,true),'content-type':'application/octet-stream'},body:encrypted.cipherBlob});
  const result=await response.json().catch(()=>({}));
- if(!response.ok)throw new Error(result.error||'फाइल पठाउन सकिएन।');
+ if(!response.ok)throw new Error(result.error||'सन्देश पठाउन सकिएन।');
 }
 export async function sendChatMessage(p:{sender:UserProfile;recipientUid:string;text:string;inviteRoomId?:string;inviteGameType?:string;replyTo?:ChatReplyPreview}):Promise<void>{
  const text=p.text.trim().slice(0,500);if(!text)return;
@@ -455,7 +444,8 @@ export async function getSavedMessages():Promise<SavedMessageItem[]>{
 }
 export async function saveMessageBookmark(input:{chatId?:string;sourceSenderName?:string;content:string;payloadKind?:string;meta?:Record<string,unknown>}):Promise<string>{
  const myUid=getCurrentCloudflareUser()?.uid||'';
- const content=myUid?await encryptSavedNote(myUid,input.content):input.content;
+ if(!myUid)throw new Error('सेभ सन्देश सुरक्षित गर्न पहिले लगइन गर्नुहोस्।');
+ const content=await encryptSavedNote(myUid,input.content);
  const r=await api<{id:string}>('/saved-messages','POST',{...input,content});
  return r.id;
 }
@@ -463,29 +453,9 @@ export async function deleteSavedMessage(id:string):Promise<void>{
  await api('/saved-messages/'+encodeURIComponent(id),'DELETE');
 }
 export async function createE2eeBackupWithSavedMigration(uid:string,passphrase:string):Promise<{fingerprint:string;publicJwk:EcPublicJwk}>{
- const oldIdentity=await getLocalE2eeIdentitySnapshot(uid).catch(()=>null);
- let decryptedSavedToMigrate:Array<{old:SavedMessageItem;plainText:string}>=[];
- if(oldIdentity){
-  try{
-   const raw=await api<{items:SavedMessageItem[]}>('/saved-messages');
-   for(const item of raw.items||[]){
-    if(String(item.content||'').startsWith('e2ee_self_v1:')){
-     const plain=await decryptSavedNote(uid,item.content,oldIdentity);
-     if(!plain.startsWith('🔒 ')){
-      decryptedSavedToMigrate.push({old:item,plainText:plain});
-     }
-    }
-   }
-  }catch{}
- }
- const created=await createAndUploadE2eeBackup(uid,passphrase);
- for(const entry of decryptedSavedToMigrate){
-  try{
-   await saveMessageBookmark({chatId:entry.old.chatId,sourceSenderName:entry.old.sourceSenderName,content:entry.plainText,payloadKind:entry.old.payloadKind,meta:entry.old.meta});
-   await deleteSavedMessage(entry.old.id);
-  }catch{}
- }
- return created;
+ // Backing up the existing identity must not rotate it: existing private/group chats and
+ // saved notes depend on this exact key. The backup routine preserves that identity.
+ return createAndUploadE2eeBackup(uid,passphrase);
 }
 
 export async function getScheduledMessages():Promise<ScheduledMessageItem[]>{

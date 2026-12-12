@@ -324,19 +324,43 @@ export async function createAndUploadE2eeBackup(
     throw new Error('Recovery Passphrase कम्तीमा ८ अक्षरको हुनुपर्छ।');
   }
 
-  // Generate an extractable keypair briefly only to wrap its private JWK with user's passphrase,
-  // then immediately store the private key in IndexedDB as non-extractable.
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveBits']
-  );
-  const exportedPriv = await crypto.subtle.exportKey('jwk', pair.privateKey);
-  const exportedPub = validatePublicJwk(await crypto.subtle.exportKey('jwk', pair.publicKey));
-  if (!exportedPub || !exportedPriv?.d) {
-    throw new Error('E2EE साँचो तयार पार्न सकिएन।');
+  // Never rotate an existing identity while creating a backup. Existing chat and
+  // group ciphertext is tied to this exact public/private key pair.
+  const existingIdentity = await getLocalE2eeIdentitySnapshot(uid);
+  let exportedPriv: JsonWebKey;
+  let exportedPub: EcPublicJwk;
+  let fingerprint: string;
+  let newIdentity = false;
+
+  if (existingIdentity) {
+    if (!existingIdentity.privateKey.extractable) {
+      throw new Error('यो खाताको हालको E2EE साँचो यस उपकरणमा सुरक्षित (non-exportable) छ। पुराना सन्देश जोगाउन यसलाई बदलिएको छैन; नयाँ Recovery Backup बनाउन हालको साँचो export गर्न सकिने सुरक्षित प्रक्रिया आवश्यक छ।');
+    }
+    exportedPriv = await crypto.subtle.exportKey('jwk', existingIdentity.privateKey);
+    exportedPub = existingIdentity.publicJwk;
+    fingerprint = existingIdentity.fingerprint;
+  } else {
+    // If a server backup already exists, restore it instead of replacing its key.
+    const currentBackup = await getE2eeBackupStatus(true);
+    if (currentBackup.hasBackup) {
+      throw new Error('यो खातामा पहिलेको E2EE Backup छ। नयाँ साँचो नबनाई पहिले पुरानो Recovery Backup Restore गर्नुहोस्।');
+    }
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    exportedPriv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+    const publicJwk = validatePublicJwk(await crypto.subtle.exportKey('jwk', pair.publicKey));
+    if (!publicJwk || !exportedPriv?.d) {
+      throw new Error('E2EE साँचो तयार पार्न सकिएन।');
+    }
+    exportedPub = publicJwk;
+    fingerprint = await computeJwkFingerprint(exportedPub);
+    newIdentity = true;
   }
 
+  if (!exportedPriv.d) throw new Error('E2EE निजी साँचो Backup गर्न सकिएन।');
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const wrapKey = await deriveBackupWrapKey(cleanPass, salt, DEFAULT_BACKUP_KDF_ITERS, 'encrypt');
@@ -373,40 +397,41 @@ export async function createAndUploadE2eeBackup(
     throw new Error(String(data?.error || 'ब्याकअप सुरक्षित गर्न सकिएन।'));
   }
 
-  const nonExtractablePriv = await crypto.subtle.importKey(
-    'jwk',
-    exportedPriv,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits']
-  );
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    exportedPub,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    []
-  );
-  const fingerprint = await computeJwkFingerprint(exportedPub);
-  const identity: StoredIdentity = {
-    uid,
-    privateKey: nonExtractablePriv,
-    publicKey,
-    publicJwk: exportedPub,
-    fingerprint,
-    updatedAt: Date.now(),
-  };
-  await writeStoredIdentity(identity);
-  identityCache.set(uid, identity);
-  publishedInSession.add(uid);
-  pendingRecoveryMap.delete(uid);
+  if (newIdentity) {
+    const nonExtractablePriv = await crypto.subtle.importKey(
+      'jwk',
+      exportedPriv,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    const publicKey = await crypto.subtle.importKey(
+      'jwk',
+      exportedPub,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      []
+    );
+    const identity: StoredIdentity = {
+      uid,
+      privateKey: nonExtractablePriv,
+      publicKey,
+      publicJwk: exportedPub,
+      fingerprint,
+      updatedAt: Date.now(),
+    };
+    await writeStoredIdentity(identity);
+    identityCache.set(uid, identity);
+    pendingRecoveryMap.delete(uid);
+    publishedInSession.add(uid);
+  }
+
   checkedServerBackupMap.set(uid, {
     hasBackup: true,
     fingerprint,
     publicJwk: exportedPub,
     backupUpdatedAt: Date.now(),
   });
-  groupEpochKeyCache.clear();
   try {
     window.dispatchEvent(new CustomEvent('gchautari:e2ee-identity-ready', { detail: { uid, fingerprint } }));
   } catch {}
@@ -691,9 +716,11 @@ export async function getPairE2eeStatus(
 const SAVED_E2EE_PREFIX = 'e2ee_self_v1:';
 
 export async function encryptSavedNote(uid: string, plaintext: string): Promise<string> {
-  if (!uid || !plaintext || !isWebCryptoSupported()) return plaintext;
+  if (!uid) throw new Error('Saved Messages सुरक्षित गर्न लगइन आवश्यक छ।');
+  if (!isWebCryptoSupported()) throw new Error('यो उपकरणमा सुरक्षित इन्क्रिप्सन उपलब्ध छैन। Saved Messages सुरक्षित गर्न सकिँदैन।');
+  if (!plaintext) return '';
   const myIdentity = await ensureMyE2eeIdentity(uid);
-  if (!myIdentity) return plaintext;
+  if (!myIdentity) throw new Error('E2EE साँचो उपलब्ध छैन। Recovery पूरा नगरी Saved Message पठाउन मिल्दैन।');
   const aesKey = await deriveSharedAesKey(
     myIdentity.privateKey,
     myIdentity.publicJwk,
