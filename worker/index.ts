@@ -82,9 +82,8 @@ async function cleanupTemporaryData(env:Env,force=false){
  if(rateLimitCleanupRunning)return;
  lastRateLimitCleanupAt=now;
  rateLimitCleanupRunning=true;
-  try{
-  const db=env.DB;
-  try{
+ const db=env.DB;
+ try{
    await ensureRateLimitTable(db);
    await ensureWsTicketsTable(db);
    await ensureMessengerSafetySchema(db);
