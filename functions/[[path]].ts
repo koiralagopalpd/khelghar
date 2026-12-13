@@ -5,5 +5,5 @@ export async function onRequest(context: any): Promise<Response> {
     ...context.env,
     ASSETS: { fetch: (_request: Request) => context.next() },
   };
-  return worker.fetch(context.request, env);
+  return worker.fetch(context.request, env, context);
 }

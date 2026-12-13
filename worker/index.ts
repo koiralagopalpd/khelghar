@@ -2,51 +2,54 @@ import { GameRoomHub } from "./room";
 export { GameRoomHub };
 interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; RESEND_API_KEY?:string; EMAIL_FROM?:string; FCM_SERVICE_ACCOUNT_JSON?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
-let chatHidesReady=false;
-let pushTableReady=false;
-let gAiProfileSchemaReady=false;
-let familySchemaReady=false;
+let chatHidesChecked=false;
+let pushTableChecked=false;
+let gAiProfileSchemaChecked=false;
+let familySchemaChecked=false;
 async function ensureFamilySchema(db:D1Database){
- if(familySchemaReady)return; await (async()=>{
-  await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
-  for(const sql of ["ALTER TABLE families ADD COLUMN g_shared_knowledge TEXT NOT NULL DEFAULT ''","ALTER TABLE families ADD COLUMN g_family_rules TEXT NOT NULL DEFAULT ''"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid) ON DELETE SET NULL, invited_to_uid TEXT REFERENCES users(uid) ON DELETE SET NULL, grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
-  for(const sql of ["ALTER TABLE family_members ADD COLUMN age_range TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN about TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN language TEXT NOT NULL DEFAULT 'नेपाली'","ALTER TABLE family_members ADD COLUMN interests TEXT NOT NULL DEFAULT '[]'","ALTER TABLE family_members ADD COLUMN behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी'","ALTER TABLE family_members ADD COLUMN memory_consent INTEGER NOT NULL DEFAULT 0","ALTER TABLE family_members ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 0"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
-  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, used_seconds INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
-  try{await db.prepare("ALTER TABLE family_child_usage ADD COLUMN used_seconds INTEGER NOT NULL DEFAULT 0").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_sessions (token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, last_tick_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS family_child_profiles (member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
-  try{await db.prepare("ALTER TABLE family_child_profiles ADD COLUMN age_range TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
- })(); familySchemaReady=true;
+ if(familySchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+ for(const sql of ["ALTER TABLE families ADD COLUMN g_shared_knowledge TEXT NOT NULL DEFAULT ''","ALTER TABLE families ADD COLUMN g_family_rules TEXT NOT NULL DEFAULT ''"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid) ON DELETE SET NULL, invited_to_uid TEXT REFERENCES users(uid) ON DELETE SET NULL, grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
+ for(const sql of ["ALTER TABLE family_members ADD COLUMN age_range TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN about TEXT NOT NULL DEFAULT ''","ALTER TABLE family_members ADD COLUMN language TEXT NOT NULL DEFAULT 'नेपाली'","ALTER TABLE family_members ADD COLUMN interests TEXT NOT NULL DEFAULT '[]'","ALTER TABLE family_members ADD COLUMN behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी'","ALTER TABLE family_members ADD COLUMN memory_consent INTEGER NOT NULL DEFAULT 0","ALTER TABLE family_members ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 0"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ await db.prepare("CREATE INDEX IF NOT EXISTS family_members_uid_idx ON family_members(uid,status)").run();
+ await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS family_one_active_parent_uid ON family_members(uid) WHERE role='parent' AND status='accepted' AND uid IS NOT NULL").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS family_child_usage (member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, usage_date TEXT NOT NULL, used_minutes INTEGER NOT NULL DEFAULT 0, used_seconds INTEGER NOT NULL DEFAULT 0, extra_minutes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(member_id,usage_date))").run();
+ try{await db.prepare("ALTER TABLE family_child_usage ADD COLUMN used_seconds INTEGER NOT NULL DEFAULT 0").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
+ await db.prepare("CREATE TABLE IF NOT EXISTS family_child_sessions (token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, last_tick_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS family_child_profiles (member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
+ try{await db.prepare("ALTER TABLE family_child_profiles ADD COLUMN age_range TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
+ familySchemaChecked=true;
 }
-let groupRoomsSchemaReady=false;
+let groupRoomsSchemaChecked=false;
 async function ensureGroupRoomsSchema(db:D1Database){
- if(groupRoomsSchemaReady)return; await (async()=>{
-  await db.prepare("CREATE TABLE IF NOT EXISTS group_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, max_members INTEGER NOT NULL DEFAULT 4, active_game_room_id TEXT NOT NULL DEFAULT '', key_version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
-  try{await db.prepare("ALTER TABLE group_rooms ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_rooms_host_idx ON group_rooms(host_uid,updated_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_members (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', mic_on INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,uid))").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_members_uid_idx ON group_room_members(uid,joined_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_invites (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, from_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, to_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, responded_at INTEGER)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_group_idx ON group_room_invites(group_id,status,expires_at)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_to_idx ON group_room_invites(to_uid,status,expires_at)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_name TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_messages_group_idx ON group_room_messages(group_id,created_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_keys (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, key_version INTEGER NOT NULL, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_public_jwk TEXT NOT NULL, wrapped_key TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(group_id,key_version,target_uid))").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_keys_target_idx ON group_room_keys(target_uid,group_id,key_version)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
- })(); groupRoomsSchemaReady=true;
+ if(groupRoomsSchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, max_members INTEGER NOT NULL DEFAULT 4, active_game_room_id TEXT NOT NULL DEFAULT '', key_version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+ try{await db.prepare("ALTER TABLE group_rooms ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_rooms_host_idx ON group_rooms(host_uid,updated_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_members (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', mic_on INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,uid))").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_members_uid_idx ON group_room_members(uid,joined_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_invites (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, from_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, to_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, responded_at INTEGER)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_group_idx ON group_room_invites(group_id,status,expires_at)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_to_idx ON group_room_invites(to_uid,status,expires_at)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_name TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_messages_group_idx ON group_room_messages(group_id,created_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_keys (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, key_version INTEGER NOT NULL, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_public_jwk TEXT NOT NULL, wrapped_key TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(group_id,key_version,target_uid))").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_keys_target_idx ON group_room_keys(target_uid,group_id,key_version)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
+ groupRoomsSchemaChecked=true;
 }
-let rateLimitReady=false;
-async function ensureRateLimitTable(db:D1Database){if(rateLimitReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();rateLimitReady=true;}
+let rateLimitChecked=false;
+async function ensureRateLimitTable(db:D1Database){if(rateLimitChecked)return;await db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();rateLimitChecked=true;}
 async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
 async function recordRateFailure(db:D1Database,key:string,maxFailures:number,lockMs:number){await ensureRateLimitTable(db);const now=Date.now();const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();const prevFailures=Number(row?.lockedUntil||0)>now?Number(row?.failures||0):Number(row?.failures||0);const next=prevFailures+1;const lockedUntil=next>=maxFailures?now+lockMs:0;await db.prepare("INSERT INTO auth_rate_limits(rate_key,failures,locked_until,updated_at) VALUES(?,?,?,?) ON CONFLICT(rate_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at").bind(key,next>=maxFailures?0:next,lockedUntil,now).run();}
 async function clearRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key=?").bind(key).run();}
-let apiRateSchemaReady=false;
+let apiRateSchemaChecked=false;
 async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:number,windowMs:number){
- if(!apiRateSchemaReady){await db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();apiRateSchemaReady=true;}
+ if(!apiRateSchemaChecked){
+  await db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+  apiRateSchemaChecked=true;
+ }
  const now=Date.now(),key=uid+":"+route;
  const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
  return Number(row?.requestCount||0)>limit;
@@ -75,60 +78,52 @@ function sanitizeWallpaperImageUrlInput(raw:unknown):string{
  return"";
 }
 let lastRateLimitCleanupAt=0;
-let rateLimitCleanupRunning=false;
 async function cleanupTemporaryData(env:Env,force=false){
  const now=Date.now();
  if(!force&&now-lastRateLimitCleanupAt<6*60*60*1000)return;
- if(rateLimitCleanupRunning)return;
  lastRateLimitCleanupAt=now;
- rateLimitCleanupRunning=true;
  const db=env.DB;
  try{
-   await ensureRateLimitTable(db);
-   await ensureWsTicketsTable(db);
-   await ensureMessengerSafetySchema(db);
-   await ensureSuperFeaturesSchema(db);
-   await ensureFamilySchema(db);
-   await ensureGroupRoomsSchema(db);
-   await ensureNotificationsTable(db);
-   // 1) Remove only acknowledged stale media; preserve offline/unacknowledged receiver payloads.
-   const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE created_at<? AND sender_ack=1 AND recipient_ack=1 LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
-   for(const row of expiredMedia.results||[]){
-    try{
-     if(row?.objectKey){
-      if(!env.CHAT_MEDIA)continue;
-      await env.CHAT_MEDIA.delete(String(row.objectKey));
-     }
-     await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run();
-    }catch{
-     // Keep the D1 pointer so the next cleanup cycle can retry the R2 deletion.
-    }
+  await ensureRateLimitTable(db);
+  await ensureWsTicketsTable(db);
+  await ensureMessengerSafetySchema(db);
+  await ensureSuperFeaturesSchema(db);
+  await ensureFamilySchema(db);
+  await ensureGroupRoomsSchema(db);
+  await ensureNotificationsTable(db);
+  // 1) Purge expired un-acked temporary private chat payloads + R2 blobs older than 30 days
+  const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE created_at<? LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
+  for(const row of expiredMedia.results||[]){
+   if(env.CHAT_MEDIA&&row?.objectKey){
+    await env.CHAT_MEDIA.delete(String(row.objectKey)).catch(()=>{});
    }
-   // 2) Purge abandoned waiting (>48h) and finished (>14d) game rooms + DO storage
-   const staleRooms=await db.prepare("SELECT id FROM game_rooms WHERE (status='waiting' AND updated_at<?) OR (status='finished' AND updated_at<?) LIMIT 40").bind(now-48*60*60*1000,now-14*24*60*60*1000).all<any>().catch(()=>({results:[]}));
-   for(const rm of staleRooms.results||[]){
-    await env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(rm.id))).fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});
-    await db.prepare("DELETE FROM game_rooms WHERE id=?").bind(rm.id).run().catch(()=>{});
-   }
-   // 3) Purge expired sessions, OTPs, tickets, invites, live locations, and aged read notifications
-   await db.batch([
-    db.prepare("DELETE FROM api_rate_limits WHERE updated_at<?").bind(now-48*60*60*1000),
-    db.prepare("DELETE FROM auth_rate_limits WHERE updated_at<? AND locked_until<?").bind(now-7*24*60*60*1000,now),
-    db.prepare("DELETE FROM sessions WHERE expires_at<=?").bind(now),
-    db.prepare("DELETE FROM ws_tickets WHERE expires_at<=?").bind(now),
-    db.prepare("DELETE FROM password_resets WHERE expires_at<?").bind(now-24*60*60*1000),
-    db.prepare("DELETE FROM family_child_sessions WHERE expires_at<=?").bind(now),
-    db.prepare("DELETE FROM notifications WHERE read_at IS NOT NULL AND created_at<?").bind(now-45*24*60*60*1000),
-    db.prepare("DELETE FROM group_room_invites WHERE status IN ('expired','declined','cancelled') AND expires_at<?").bind(now-7*24*60*60*1000),
-    db.prepare("DELETE FROM live_locations WHERE (is_live=0 AND updated_at<?) OR (expires_at>0 AND expires_at<?)").bind(now-7*24*60*60*1000,now-7*24*60*60*1000)
-   ]);
-   await db.prepare("DELETE FROM oauth_states WHERE expires_at<=?").bind(now).run().catch(()=>{});
-   await db.prepare("DELETE FROM native_oauth_codes WHERE expires_at<=? OR (used_at IS NOT NULL AND used_at<?)").bind(now,now-24*60*60*1000).run().catch(()=>{});
-   await db.prepare("DELETE FROM pending_email_registrations WHERE expires_at<=?").bind(now).run().catch(()=>{});
-  }catch{
-   // Cleanup is best-effort; a retention cleanup failure must not block chat or calls.
-   lastRateLimitCleanupAt=0;
-  }finally{rateLimitCleanupRunning=false;}
+   await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run().catch(()=>{});
+  }
+  // 2) Purge abandoned waiting (>48h) and finished (>14d) game rooms + DO storage
+  const staleRooms=await db.prepare("SELECT id FROM game_rooms WHERE (status='waiting' AND updated_at<?) OR (status='finished' AND updated_at<?) LIMIT 40").bind(now-48*60*60*1000,now-14*24*60*60*1000).all<any>().catch(()=>({results:[]}));
+  for(const rm of staleRooms.results||[]){
+   await env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(rm.id))).fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});
+   await db.prepare("DELETE FROM game_rooms WHERE id=?").bind(rm.id).run().catch(()=>{});
+  }
+  // 3) Purge expired sessions, OTPs, tickets, invites, live locations, and aged read notifications
+  await db.batch([
+   db.prepare("DELETE FROM api_rate_limits WHERE updated_at<?").bind(now-48*60*60*1000),
+   db.prepare("DELETE FROM auth_rate_limits WHERE updated_at<? AND locked_until<?").bind(now-7*24*60*60*1000,now),
+   db.prepare("DELETE FROM sessions WHERE expires_at<=?").bind(now),
+   db.prepare("DELETE FROM ws_tickets WHERE expires_at<=?").bind(now),
+   db.prepare("DELETE FROM password_resets WHERE expires_at<?").bind(now-24*60*60*1000),
+   db.prepare("DELETE FROM family_child_sessions WHERE expires_at<=?").bind(now),
+   db.prepare("DELETE FROM notifications WHERE read_at IS NOT NULL AND created_at<?").bind(now-45*24*60*60*1000),
+   db.prepare("DELETE FROM group_room_invites WHERE status IN ('expired','declined','cancelled') AND expires_at<?").bind(now-7*24*60*60*1000),
+   db.prepare("DELETE FROM live_locations WHERE (is_live=0 AND updated_at<?) OR (expires_at>0 AND expires_at<?)").bind(now-7*24*60*60*1000,now-7*24*60*60*1000)
+  ]);
+  await db.prepare("DELETE FROM oauth_states WHERE expires_at<=?").bind(now).run().catch(()=>{});
+  await db.prepare("DELETE FROM native_oauth_codes WHERE expires_at<=? OR (used_at IS NOT NULL AND used_at<?)").bind(now,now-24*60*60*1000).run().catch(()=>{});
+  await db.prepare("DELETE FROM pending_email_registrations WHERE expires_at<=?").bind(now).run().catch(()=>{});
+ }catch{
+  // Cleanup is best-effort; a retention cleanup failure must not block chat or calls.
+  lastRateLimitCleanupAt=0;
+ }
 }
 function computeChildRemaining(dailyMinutes:unknown,usedMinutes:unknown,usedSeconds:unknown,extraMinutes:unknown){
  const effectiveUsedSec=Math.max(Number(usedSeconds||0),Number(usedMinutes||0)*60);
@@ -163,43 +158,43 @@ async function familyPinMatches(db:D1Database,familyId:string,pin:string){
  return ok;
 }
 
-async function ensurePushTable(db:D1Database){if(pushTableReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run();pushTableReady=true;}
+async function ensurePushTable(db:D1Database){if(pushTableChecked)return;await db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run();pushTableChecked=true;}
 function b64urlDecode(value:string){const s=value.replace(/-/g,"+").replace(/_/g,"/");return Uint8Array.from(atob(s+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
 function b64urlEncode(value:Uint8Array){return btoa(String.fromCharCode(...value)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
 function joinBytes(...parts:Uint8Array[]){const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let at=0;for(const p of parts){out.set(p,at);at+=p.length;}return out;}
 async function hkdfBytes(salt:Uint8Array,ikm:Uint8Array,info:Uint8Array,length:number){const key=await crypto.subtle.importKey("raw",ikm as BufferSource,"HKDF",false,["deriveBits"]);return new Uint8Array(await crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:salt as BufferSource,info:info as BufferSource},key,length*8));}
 async function createVapidToken(endpoint:string,env:Env){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)throw new Error("VAPID_PUSH_NOT_CONFIGURED");const audience=new URL(endpoint).origin,now=Math.floor(Date.now()/1000);const header=b64urlEncode(new TextEncoder().encode(JSON.stringify({typ:"JWT",alg:"ES256"})));const payload=b64urlEncode(new TextEncoder().encode(JSON.stringify({aud:audience,exp:now+43200,sub:env.VAPID_SUBJECT||"mailto:admin@khelghar.app"})));const unsigned=header+"."+payload;const key=await crypto.subtle.importKey("pkcs8",b64urlDecode(env.VAPID_PRIVATE_KEY),{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,new TextEncoder().encode(unsigned)));return{token:unsigned+"."+b64urlEncode(sig),publicKey:env.VAPID_PUBLIC_KEY};}
 async function sendWebPush(sub:{endpoint:string;p256dh:string;auth:string},message:unknown,env:Env){const {token,publicKey}=await createVapidToken(sub.endpoint,env);const uaPublic=b64urlDecode(sub.p256dh),auth=b64urlDecode(sub.auth);const recipient=await crypto.subtle.importKey("raw",uaPublic,{name:"ECDH",namedCurve:"P-256"},false,[]);const ephemeral=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);const serverPublic=new Uint8Array(await crypto.subtle.exportKey("raw",ephemeral.publicKey));const shared=new Uint8Array(await crypto.subtle.deriveBits({name:"ECDH",public:recipient},ephemeral.privateKey,256));const ikm=await hkdfBytes(auth,shared,joinBytes(new TextEncoder().encode("WebPush: info\0"),uaPublic,serverPublic),32);const salt=crypto.getRandomValues(new Uint8Array(16));const cek=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: aes128gcm\0"),16);const nonce=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: nonce\0"),12);const plain=joinBytes(new TextEncoder().encode(JSON.stringify(message)),new Uint8Array([2]));const aes=await crypto.subtle.importKey("raw",cek,{name:"AES-GCM"},false,["encrypt"]);const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce,tagLength:128},aes,plain));const record=joinBytes(salt,new Uint8Array([0,0,16,0]),new Uint8Array([serverPublic.length]),serverPublic,encrypted);const response=await fetch(sub.endpoint,{method:"POST",headers:{Authorization:"vapid t="+token+", k="+publicKey,"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream","TTL":"45","Urgency":"high"},body:record});if(response.status===404||response.status===410)return false;if(!response.ok)throw new Error("WEB_PUSH_HTTP_"+response.status);return true;}
-let messengerSafetyReady=false;
+let messengerSafetyChecked=false;
 async function ensureMessengerSafetySchema(db:D1Database){
- if(messengerSafetyReady)return; await (async()=>{
-  for(const sql of [
-   "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_text TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE private_chat_objects ADD COLUMN reply_to_sender TEXT NOT NULL DEFAULT ''"
-  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("CREATE TABLE IF NOT EXISTS password_resets (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS password_resets_email_idx ON password_resets(email,created_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS user_blocks (blocker_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, blocked_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY(blocker_uid,blocked_uid))").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS user_reports (id TEXT PRIMARY KEY, reporter_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, reason TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS chat_reads (chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, last_read_at INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS fcm_tokens (token TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, platform TEXT NOT NULL DEFAULT 'android', updated_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS fcm_tokens_uid_idx ON fcm_tokens(uid)").run();
- })(); messengerSafetyReady=true;
+ if(messengerSafetyChecked)return;
+ for(const sql of [
+  "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE private_chat_objects ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE private_chat_objects ADD COLUMN reply_to_text TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE private_chat_objects ADD COLUMN reply_to_sender TEXT NOT NULL DEFAULT ''"
+ ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ await db.prepare("CREATE TABLE IF NOT EXISTS password_resets (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS password_resets_email_idx ON password_resets(email,created_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_blocks (blocker_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, blocked_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY(blocker_uid,blocked_uid))").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_reports (id TEXT PRIMARY KEY, reporter_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, reason TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS chat_reads (chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, last_read_at INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS fcm_tokens (token TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, platform TEXT NOT NULL DEFAULT 'android', updated_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS fcm_tokens_uid_idx ON fcm_tokens(uid)").run();
+ messengerSafetyChecked=true;
 }
-let e2eeSchemaReady=false;
+let e2eeSchemaChecked=false;
 async function ensureE2eeSchema(db:D1Database){
- if(e2eeSchemaReady)return; await (async()=>{
-  await db.prepare("CREATE TABLE IF NOT EXISTS user_e2ee_keys (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, public_jwk TEXT NOT NULL, fingerprint TEXT NOT NULL, encrypted_backup TEXT NOT NULL DEFAULT '', backup_salt TEXT NOT NULL DEFAULT '', backup_kdf_iters INTEGER NOT NULL DEFAULT 0, backup_updated_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
-  for(const sql of [
-   "ALTER TABLE user_e2ee_keys ADD COLUMN encrypted_backup TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE user_e2ee_keys ADD COLUMN backup_salt TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE user_e2ee_keys ADD COLUMN backup_kdf_iters INTEGER NOT NULL DEFAULT 0",
-   "ALTER TABLE user_e2ee_keys ADD COLUMN backup_updated_at INTEGER NOT NULL DEFAULT 0",
-   "ALTER TABLE private_chat_objects ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''"
-  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
- })(); e2eeSchemaReady=true;
+ if(e2eeSchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_e2ee_keys (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, public_jwk TEXT NOT NULL, fingerprint TEXT NOT NULL, encrypted_backup TEXT NOT NULL DEFAULT '', backup_salt TEXT NOT NULL DEFAULT '', backup_kdf_iters INTEGER NOT NULL DEFAULT 0, backup_updated_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
+ for(const sql of [
+  "ALTER TABLE user_e2ee_keys ADD COLUMN encrypted_backup TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE user_e2ee_keys ADD COLUMN backup_salt TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE user_e2ee_keys ADD COLUMN backup_kdf_iters INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE user_e2ee_keys ADD COLUMN backup_updated_at INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE private_chat_objects ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''"
+ ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ e2eeSchemaChecked=true;
 }
 function validateEcPublicJwk(raw:any):{kty:"EC";crv:"P-256";x:string;y:string}|null{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
@@ -390,16 +385,20 @@ async function sendResendOtpEmail(env:Env,toEmail:string,code:string){
 }
 
 
-let notificationsReady=false;
+let notificationsChecked=false;
 async function sendRegistrationOtpEmail(env:Env,toEmail:string,code:string){
  if(!env.RESEND_API_KEY)return false;
  const from=env.EMAIL_FROM||"G CHAUTARI <no-reply@khelghar.app>";
  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{authorization:"Bearer "+env.RESEND_API_KEY,"content-type":"application/json"},body:JSON.stringify({from,to:[toEmail],subject:"G CHAUTARI · Email Verification Code",html:`<div style="font-family:sans-serif;padding:16px"><h2>G CHAUTARI Email प्रमाणिकरण</h2><p>खाता खोल्न तलको ६ अंकको कोड प्रयोग गर्नुहोस्। यो कोड १५ मिनेटभित्र मात्र मान्य छ।</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>यदि तपाईंले खाता खोल्ने अनुरोध गर्नुभएको होइन भने यो इमेल बेवास्ता गर्नुहोस्।</p></div>`})});
  return res.ok;
 }
-async function ensureNotificationsTable(db:D1Database){if(notificationsReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, actor_uid TEXT, actor_name TEXT, target_id TEXT, action_data TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, acted_at INTEGER, UNIQUE(uid,dedupe_key))").run();await db.prepare("CREATE INDEX IF NOT EXISTS notifications_uid_created_idx ON notifications(uid,created_at DESC)").run();notificationsReady=true;}
+async function ensureNotificationsTable(db:D1Database){if(notificationsChecked)return;await db.prepare("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, actor_uid TEXT, actor_name TEXT, target_id TEXT, action_data TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, acted_at INTEGER, UNIQUE(uid,dedupe_key))").run();await db.prepare("CREATE INDEX IF NOT EXISTS notifications_uid_created_idx ON notifications(uid,created_at DESC)").run();notificationsChecked=true;}
 async function addNotification(db:D1Database,input:{uid:string;type:string;title:string;body:string;actorUid?:string;actorName?:string;targetId?:string;actionData?:unknown;dedupeKey:string},env?:Env):Promise<boolean>{await ensureNotificationsTable(db);const result=await db.prepare("INSERT OR IGNORE INTO notifications(id,uid,type,title,body,actor_uid,actor_name,target_id,action_data,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),input.uid,input.type,input.title.slice(0,100),input.body.slice(0,240),input.actorUid||null,input.actorName||null,input.targetId||null,JSON.stringify(input.actionData||{}),input.dedupeKey,Date.now()).run();const inserted=Number((result as any).meta?.changes||0)>0;if(inserted&&env){await pushPresenceEvent(env,input.uid,{type:"notifications:refresh",notificationType:input.type,at:Date.now()}).catch(()=>{});}return inserted;}
-async function ensureChatHides(db:D1Database){if(chatHidesReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();chatHidesReady=true;}
+async function ensureChatHides(db:D1Database){
+ if(chatHidesChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();
+ chatHidesChecked=true;
+}
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function derive(password:string,salt:Uint8Array){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const saltBuffer=new Uint8Array(salt.byteLength);saltBuffer.set(salt);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:saltBuffer.buffer,iterations:20000,hash:"SHA-256"},key,256);return btoa(String.fromCharCode(...new Uint8Array(bits)));}
@@ -408,12 +407,15 @@ async function derivePassword(password:string,salt:Uint8Array){const key=await c
 async function verifyPassword(password:string,salt:Uint8Array,stored:string){if(stored.startsWith(PASSWORD_HASH_PREFIX))return (await derivePassword(password,salt))===stored;return (await derive(password,salt))===stored;}
 function b64(bytes:Uint8Array){return btoa(String.fromCharCode(...bytes));}
 const LEGAL_VERSION="2026-12-05";
-let complianceReady=false;
-async function ensureCompliance(env:Env){if(complianceReady)return; await (async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const applied=await env.DB.prepare("INSERT OR IGNORE INTO app_migrations(migration_key,applied_at) VALUES(?,?)").bind("force_logout_legal_2026_12_05",Date.now()).run();if(Number((applied as any).meta?.changes||0)>0)await env.DB.prepare("DELETE FROM sessions").run();})(); complianceReady=true;}
+let complianceChecked=false;
+async function ensureCompliance(env:Env){if(complianceChecked)return;await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const m=await env.DB.prepare("SELECT migration_key FROM app_migrations WHERE migration_key=?").bind("force_logout_legal_2026_12_05").first();if(!m){await env.DB.prepare("DELETE FROM sessions").run();await env.DB.prepare("INSERT INTO app_migrations(migration_key,applied_at) VALUES(?,?)").bind("force_logout_legal_2026_12_05",Date.now()).run();}complianceChecked=true;}
 function validAdultDob(s:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+"T00:00:00Z");if(Number.isNaN(d.getTime())||d.toISOString().slice(0,10)!==s)return false;const n=new Date();let a=n.getUTCFullYear()-d.getUTCFullYear();if(n.getUTCMonth()<d.getUTCMonth()||(n.getUTCMonth()===d.getUTCMonth()&&n.getUTCDate()<d.getUTCDate()))a--;return a>=18&&d.getTime()<=Date.now();}
+let wsTicketsChecked=false;
 async function ensureWsTicketsTable(db:D1Database){
+ if(wsTicketsChecked)return;
  await db.prepare("CREATE TABLE IF NOT EXISTS ws_tickets (ticket_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, session_id_hash TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL)").run();
  try{await db.prepare("ALTER TABLE ws_tickets ADD COLUMN session_id_hash TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
+ wsTicketsChecked=true;
 }
 const ADMIN_EMAIL="koiralagopalpd@gmail.com";
 const isAdminUser=(u:any)=>String(u?.email||"").trim().toLowerCase()===ADMIN_EMAIL;
@@ -437,51 +439,51 @@ const DEFAULT_WALLPAPERS=[
  {id:"wp-royal-dusk",name:"सन्ध्या सुनौलो",bgCss:"radial-gradient(circle at top left, rgba(245,158,11,0.20), transparent 55%), linear-gradient(180deg, #19131C 0%, #0F141D 100%)",accentColor:"#F59E0B",bubbleMe:"#78350F",bubblePeer:"#221C2A",sortOrder:3},
  {id:"wp-midnight-violet",name:"नक्षत्र रात",bgCss:"radial-gradient(circle at 85% 15%, rgba(139,92,246,0.24), transparent 50%), linear-gradient(180deg, #101223 0%, #090C14 100%)",accentColor:"#8B5CF6",bubbleMe:"#4C1D95",bubblePeer:"#1B1F34",sortOrder:4}
 ];
-let superSchemaReady=false;
+let superSchemaChecked=false;
 async function ensureSuperFeaturesSchema(db:D1Database){
- if(superSchemaReady)return; await (async()=>{
-  for(const sql of [
-   "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
-   "ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0",
-   "ALTER TABLE users ADD COLUMN remote_help_allowed INTEGER NOT NULL DEFAULT 1",
-   "ALTER TABLE users ADD COLUMN selected_wallpaper_id TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE users ADD COLUMN birthday TEXT NOT NULL DEFAULT ''"
-  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("UPDATE users SET role='admin',remote_help_allowed=1,is_banned=0 WHERE lower(email)=? AND role<>'admin'").bind(ADMIN_EMAIL).run().catch(()=>{});
-  await db.prepare("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS wallpapers (id TEXT PRIMARY KEY, name TEXT NOT NULL, image_key TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL DEFAULT '', bg_css TEXT NOT NULL DEFAULT '', accent_color TEXT NOT NULL DEFAULT '#10B981', bubble_me TEXT NOT NULL DEFAULT '#0B5D4E', bubble_peer TEXT NOT NULL DEFAULT '#1B2532', is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS wallpapers_active_sort_idx ON wallpapers(is_active,sort_order,created_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS saved_messages (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, chat_id TEXT NOT NULL DEFAULT '', source_sender_name TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, payload_kind TEXT NOT NULL DEFAULT 'text', meta_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS saved_messages_uid_idx ON saved_messages(uid,created_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS scheduled_messages (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, recipient_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, chat_id TEXT NOT NULL, text TEXT NOT NULL, e2ee_meta TEXT NOT NULL DEFAULT '', e2ee_ciphertext TEXT NOT NULL DEFAULT '', send_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error_msg TEXT NOT NULL DEFAULT '', sent_at INTEGER, created_at INTEGER NOT NULL)").run();
-  for(const sql of [
-   "ALTER TABLE scheduled_messages ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''",
-   "ALTER TABLE scheduled_messages ADD COLUMN e2ee_ciphertext TEXT NOT NULL DEFAULT ''"
-  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
-  await db.prepare("CREATE INDEX IF NOT EXISTS scheduled_messages_due_idx ON scheduled_messages(status,send_at)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS friend_events (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, friend_uid TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, event_type TEXT NOT NULL DEFAULT 'birthday', event_date TEXT NOT NULL, remind_at INTEGER NOT NULL, repeat_yearly INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', notified_at INTEGER, created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS friend_events_due_idx ON friend_events(notified_at,remind_at)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS live_locations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, lat REAL NOT NULL, lng REAL NOT NULL, accuracy REAL NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '', is_live INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, stopped_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS live_locations_chat_idx ON live_locations(chat_id,updated_at DESC)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS user_room_wallpapers (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, room_key TEXT NOT NULL, wallpaper_id TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, room_key))").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS user_room_wallpapers_wp_idx ON user_room_wallpapers(wallpaper_id)").run();
-  await db.prepare("CREATE TABLE IF NOT EXISTS wallpaper_daily_usage (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, usage_date TEXT NOT NULL, change_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, usage_date))").run();
-  const existingWp=await db.prepare("SELECT COUNT(*) AS c FROM wallpapers").first<any>();
-  if(Number(existingWp?.c||0)===0){
-   const now=Date.now();
-   for(const wp of DEFAULT_WALLPAPERS){
-    await db.prepare("INSERT OR IGNORE INTO wallpapers(id,name,bg_css,accent_color,bubble_me,bubble_peer,is_active,sort_order,created_by,created_at) VALUES(?,?,?,?,?,?,1,?,?,?)").bind(wp.id,wp.name,wp.bgCss,wp.accentColor,wp.bubbleMe,wp.bubblePeer,wp.sortOrder,ADMIN_EMAIL,now).run();
-   }
+ if(superSchemaChecked)return;
+ for(const sql of [
+  "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
+  "ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN remote_help_allowed INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE users ADD COLUMN selected_wallpaper_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE users ADD COLUMN birthday TEXT NOT NULL DEFAULT ''"
+ ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ await db.prepare("UPDATE users SET role='admin',remote_help_allowed=1,is_banned=0 WHERE lower(email)=? AND role<>'admin'").bind(ADMIN_EMAIL).run().catch(()=>{});
+ await db.prepare("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS wallpapers (id TEXT PRIMARY KEY, name TEXT NOT NULL, image_key TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL DEFAULT '', bg_css TEXT NOT NULL DEFAULT '', accent_color TEXT NOT NULL DEFAULT '#10B981', bubble_me TEXT NOT NULL DEFAULT '#0B5D4E', bubble_peer TEXT NOT NULL DEFAULT '#1B2532', is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS wallpapers_active_sort_idx ON wallpapers(is_active,sort_order,created_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS saved_messages (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, chat_id TEXT NOT NULL DEFAULT '', source_sender_name TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, payload_kind TEXT NOT NULL DEFAULT 'text', meta_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS saved_messages_uid_idx ON saved_messages(uid,created_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS scheduled_messages (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, recipient_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, chat_id TEXT NOT NULL, text TEXT NOT NULL, e2ee_meta TEXT NOT NULL DEFAULT '', e2ee_ciphertext TEXT NOT NULL DEFAULT '', send_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error_msg TEXT NOT NULL DEFAULT '', sent_at INTEGER, created_at INTEGER NOT NULL)").run();
+ for(const sql of [
+  "ALTER TABLE scheduled_messages ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE scheduled_messages ADD COLUMN e2ee_ciphertext TEXT NOT NULL DEFAULT ''"
+ ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
+ await db.prepare("CREATE INDEX IF NOT EXISTS scheduled_messages_due_idx ON scheduled_messages(status,send_at)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS friend_events (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, friend_uid TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, event_type TEXT NOT NULL DEFAULT 'birthday', event_date TEXT NOT NULL, remind_at INTEGER NOT NULL, repeat_yearly INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', notified_at INTEGER, created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS friend_events_due_idx ON friend_events(notified_at,remind_at)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS live_locations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, lat REAL NOT NULL, lng REAL NOT NULL, accuracy REAL NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '', is_live INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, stopped_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS live_locations_chat_idx ON live_locations(chat_id,updated_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_room_wallpapers (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, room_key TEXT NOT NULL, wallpaper_id TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, room_key))").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS user_room_wallpapers_wp_idx ON user_room_wallpapers(wallpaper_id)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS wallpaper_daily_usage (uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, usage_date TEXT NOT NULL, change_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, usage_date))").run();
+ const existingWp=await db.prepare("SELECT COUNT(*) AS c FROM wallpapers").first<any>();
+ if(Number(existingWp?.c||0)===0){
+  const now=Date.now();
+  for(const wp of DEFAULT_WALLPAPERS){
+   await db.prepare("INSERT OR IGNORE INTO wallpapers(id,name,bg_css,accent_color,bubble_me,bubble_peer,is_active,sort_order,created_by,created_at) VALUES(?,?,?,?,?,?,1,?,?,?)").bind(wp.id,wp.name,wp.bgCss,wp.accentColor,wp.bubbleMe,wp.bubblePeer,wp.sortOrder,ADMIN_EMAIL,now).run();
   }
-  const existingFeatures=await db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='features'").first<any>();
-  if(!existingFeatures){
-   await db.prepare("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES('features',?,?)").bind(JSON.stringify(DEFAULT_FEATURES),Date.now()).run();
-  }
-  const existingSecret=await db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='scheduler_secret'").first<any>();
-  if(!existingSecret){
-   await db.prepare("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES('scheduler_secret',?,?)").bind(b64urlEncode(crypto.getRandomValues(new Uint8Array(24))),Date.now()).run();
-  }
- })(); superSchemaReady=true;
+ }
+ const existingFeatures=await db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='features'").first<any>();
+ if(!existingFeatures){
+  await db.prepare("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES('features',?,?)").bind(JSON.stringify(DEFAULT_FEATURES),Date.now()).run();
+ }
+ const existingSecret=await db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='scheduler_secret'").first<any>();
+ if(!existingSecret){
+  await db.prepare("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES('scheduler_secret',?,?)").bind(b64urlEncode(crypto.getRandomValues(new Uint8Array(24))),Date.now()).run();
+ }
+ superSchemaChecked=true;
 }
 async function getAppFeatures(db:D1Database):Promise<AppFeatures>{
  await ensureSuperFeaturesSchema(db);
@@ -687,8 +689,7 @@ async function processDueScheduledJobs(env:Env):Promise<{sentCount:number;remind
     const senderName=String(senderRow.displayName||senderRow.username||"साथी").slice(0,40);
     const e2eeMetaStr=String(job.e2eeMeta||"").trim();
     const e2eeCipherStr=String(job.e2eeCiphertext||"").trim();
-    if(e2eeMetaStr||e2eeCipherStr){
-     if(!e2eeMetaStr||!e2eeCipherStr||!env.CHAT_MEDIA)throw new Error("सुरक्षित निर्धारित सन्देश पठाउन E2EE/R2 उपलब्ध छैन।");
+    if(e2eeMetaStr&&e2eeCipherStr&&env.CHAT_MEDIA){
      const cipherBytes=b64urlDecode(e2eeCipherStr);
      const objKey="private-chat/"+chatId+"/"+msgId;
      await env.CHAT_MEDIA.put(objKey,cipherBytes,{httpMetadata:{contentType:"application/octet-stream"},customMetadata:{chatId,senderUid:job.uid,recipientUid:job.recipientUid}});
@@ -780,12 +781,14 @@ async function revokeUserWebSockets(env:Env,uid:string,sessionHash?:string){
    if(c?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+c.id)));
   }
  }catch{}
- try{
-  const rmRows=await env.DB.prepare("SELECT id FROM game_rooms WHERE status IN ('waiting','playing') AND data LIKE ? LIMIT 100").bind("%"+uid+"%").all<any>();
-  for(const r of rmRows.results||[]){
-   if(r?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(r.id))));
-  }
- }catch{}
+ if(!sessionHash){
+  try{
+   const rmRows=await env.DB.prepare("SELECT id FROM game_rooms WHERE status IN ('waiting','playing') AND data LIKE ? LIMIT 20").bind("%"+uid+"%").all<any>();
+   for(const r of rmRows.results||[]){
+    if(r?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(r.id))));
+   }
+  }catch{}
+ }
  await Promise.allSettled(targets.map(stub=>stub.fetch("https://room.internal/ws/revoke",{method:"POST",headers:{"content-type":"application/json"},body:payload})));
 }
 async function getRequestSessionHash(req:Request){
@@ -827,7 +830,7 @@ async function currentUser(req:Request,env:Env){
 }
 async function session(uid:string,env:Env){const raw=b64(crypto.getRandomValues(new Uint8Array(32)));await env.DB.prepare("INSERT INTO sessions(id_hash,uid,expires_at,created_at) VALUES(?,?,?,?)").bind(await digest(raw),uid,Date.now()+2592000000,Date.now()).run();return raw;}
 export default {
- async fetch(req:Request,env:Env):Promise<Response>{
+ async fetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise<unknown>)=>void}):Promise<Response>{
   const url=new URL(req.url), path=url.pathname;
   if(path.startsWith("/api/")&&!["GET","HEAD","OPTIONS"].includes(req.method)){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"Cross-origin request blocked"},403);}
   if(path==="/api/health"){
@@ -889,7 +892,9 @@ export default {
         }
         if(Date.now()-lastSchedulerCheckAt>30000){
           lastSchedulerCheckAt=Date.now();
-          void processDueScheduledJobs(env).catch(()=>{});
+          const bgJob=processDueScheduledJobs(env).catch(()=>{});
+          if(ctx&&typeof ctx.waitUntil==="function")ctx.waitUntil(bgJob);
+          else await bgJob;
         }
       }
       return json({features,wallpapers,selectedWallpaper,roomWallpapers,wallpaperQuota,serverNow:Date.now()});
@@ -1348,7 +1353,7 @@ export default {
       return json({error:"Family operation not supported"},400);
     }
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
-      if(!gAiProfileSchemaReady){await (async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}})();gAiProfileSchemaReady=true;}
+      if(!gAiProfileSchemaChecked){await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}gAiProfileSchemaChecked=true;}
       if(req.method==="GET"){
         const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
         return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:null});
@@ -1558,8 +1563,7 @@ export default {
     if(path.startsWith("/api/notifications/")&&req.method==="PATCH"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const body=await req.json().catch(()=>({})) as any;const result=await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=CASE WHEN ?=1 THEN COALESCE(acted_at,?) ELSE acted_at END WHERE id=? AND uid=?").bind(Date.now(),body.acted?1:0,Date.now(),notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
     if(path.startsWith("/api/notifications/")&&req.method==="DELETE"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const result=await env.DB.prepare("DELETE FROM notifications WHERE id=? AND uid=?").bind(notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
     if(path==="/api/turn-credentials"&&req.method==="GET"){
-       if(await consumeApiRateLimit(env.DB,user.uid,"turn_credentials",10,60000))return json({error:"TURN credentials का धेरै अनुरोध भए। एक मिनेटपछि फेरि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
-       if(!env.TURN_KEY_ID||!env.TURN_KEY_API_TOKEN)return json({error:"TURN सेवा सेटअप बाँकी छ।"},503);
+      if(!env.TURN_KEY_ID||!env.TURN_KEY_API_TOKEN)return json({error:"TURN सेवा सेटअप बाँकी छ।"},503);
       const turnResponse=await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/"+encodeURIComponent(env.TURN_KEY_ID)+"/credentials/generate-ice-servers",{method:"POST",headers:{authorization:"Bearer "+env.TURN_KEY_API_TOKEN,"content-type":"application/json"},body:JSON.stringify({ttl:86400})});
       if(!turnResponse.ok)return json({error:"TURN credentials बनाउन सकिएन।"},502);
       const turnData=await turnResponse.json() as any;
@@ -2338,9 +2342,9 @@ export default {
         const e2eeMetaRaw=typeof b.e2eeMeta==="string"?String(b.e2eeMeta).trim():"";
         const e2eeCipherRaw=typeof b.e2eeCiphertext==="string"?String(b.e2eeCiphertext).trim():"";
         const validE2ee=Boolean(e2eeMetaRaw&&e2eeCipherRaw&&e2eeCipherRaw.length<=4096&&/^[A-Za-z0-9_-]+$/.test(e2eeCipherRaw)&&parseE2eeMetaHeader(encodeURIComponent(e2eeMetaRaw),normalizePrivateChatMime));
-        const text=validE2ee?"🔒 गोप्य निर्धारित सन्देश":"";
+        const text=validE2ee?"🔒 गोप्य निर्धारित सन्देश":String(b.text||"").trim().slice(0,500);
         const sendAt=Number(b.sendAt||0);
-        if(!recipientUid||recipientUid===user.uid||!validE2ee)return json({error:"नियोजित सन्देश पठाउन E2EE इन्क्रिप्सन आवश्यक छ। सुरक्षित साँचो उपलब्ध भएपछि फेरि प्रयास गर्नुहोस्।"},400);
+        if(!recipientUid||recipientUid===user.uid||(!validE2ee&&!text))return json({error:"प्रापक साथी र सन्देश लेख्नुहोस्।"},400);
         if(!Number.isFinite(sendAt)||sendAt<Date.now()+15000||sendAt>Date.now()+366*86400000)return json({error:"पठाउने समय कम्तीमा १५ सेकेन्डपछि र १ वर्षभित्र हुनुपर्छ।"},400);
         if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तालाई सन्देश पठाउन मिल्दैन।"},403);
         const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,recipientUid,recipientUid,user.uid).first<any>();
@@ -2848,20 +2852,15 @@ export default {
         const memberRows=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=?").bind(groupId).all<any>();
         const validMemberSet=new Set((memberRows.results||[]).map((r:any)=>String(r.uid)));
         const senderPubJson=JSON.stringify(senderPublicJwk);
-         const stmts:any[]=[];
-         const seenTargets=new Set<string>();
-         for(const envItem of envelopes){
-           const targetUid=String(envItem?.targetUid||"").trim();
-           const wrappedKey=String(envItem?.wrappedKey||"").trim();
-           const iv=String(envItem?.iv||"").trim();
-           if(!validMemberSet.has(targetUid)||seenTargets.has(targetUid)||!/^[A-Za-z0-9_-]{30,120}$/.test(wrappedKey)||!/^[A-Za-z0-9_-]{14,24}$/.test(iv)){
-             return json({error:"Group E2EE का सबै सदस्यका लागि छुट्टाछुट्टै सुरक्षित साँचो आवश्यक छ।"},400);
-           }
-           seenTargets.add(targetUid);
-           stmts.push(env.DB.prepare("INSERT OR IGNORE INTO group_room_keys(group_id,key_version,target_uid,sender_uid,sender_public_jwk,wrapped_key,iv,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(groupId,keyVersion,targetUid,user.uid,senderPubJson,wrappedKey,iv,now));
-         }
-         if(seenTargets.size!==validMemberSet.size)return json({error:"Group E2EE साँचो सबै सदस्यसम्म पुगेको छैन।"},400);
-         if(stmts.length)await env.DB.batch(stmts);
+        const stmts:any[]=[];
+        for(const envItem of envelopes){
+          const targetUid=String(envItem?.targetUid||"").trim();
+          const wrappedKey=String(envItem?.wrappedKey||"").trim();
+          const iv=String(envItem?.iv||"").trim();
+          if(!validMemberSet.has(targetUid)||!/^[A-Za-z0-9_-]{30,120}$/.test(wrappedKey)||!/^[A-Za-z0-9_-]{14,24}$/.test(iv))continue;
+          stmts.push(env.DB.prepare("INSERT OR IGNORE INTO group_room_keys(group_id,key_version,target_uid,sender_uid,sender_public_jwk,wrapped_key,iv,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(groupId,keyVersion,targetUid,user.uid,senderPubJson,wrappedKey,iv,now));
+        }
+        if(stmts.length)await env.DB.batch(stmts);
         await broadcastGroup(groupId,{type:"group:keys-updated",groupId,keyVersion});
         const myKeysRes=await env.DB.prepare("SELECT key_version AS keyVersion,sender_uid AS senderUid,sender_public_jwk AS senderPublicJwk,wrapped_key AS wrappedKey,iv FROM group_room_keys WHERE group_id=? AND target_uid=? ORDER BY key_version ASC").bind(groupId,user.uid).all<any>();
         return json({
@@ -2878,10 +2877,6 @@ export default {
         const b=await req.json().catch(()=>({})) as any;
         const rawText=String(b.text||"").trim();
         const isEnc=b.encrypted===true&&rawText.startsWith("e2ee_grp_v1:");
-        if(!isEnc)return json({error:"Group Chat मा सुरक्षित E2EE सन्देश मात्र पठाउन मिल्छ।"},400);
-        const groupVersionRow=await env.DB.prepare("SELECT COALESCE(key_version,1) AS keyVersion FROM group_rooms WHERE id=?").bind(groupId).first<any>();
-        if(!groupVersionRow)return json({error:"Group Room भेटिएन।"},404);
-        const currentKeyVersion=Number(groupVersionRow.keyVersion||1);
         let validatedText="";
         if(isEnc){
           if(rawText.length>3000)return json({error:"सन्देश धेरै लामो भयो।"},400);
@@ -2890,9 +2885,10 @@ export default {
             if(!parsed||parsed.v!==1||!Number.isInteger(parsed.kv)||parsed.kv<1||!/^[A-Za-z0-9_-]{14,24}$/.test(String(parsed.iv||""))||!/^[A-Za-z0-9_-]{8,2600}$/.test(String(parsed.ct||""))){
               return json({error:"अवैध Group E2EE सन्देश।"},400);
             }
-            if(Number(parsed.kv)!==currentKeyVersion)return json({error:"Group E2EE साँचो परिवर्तन भएको छ। नयाँ साँचो तयार पारेर पुनः पठाउनुहोस्।",code:"GROUP_KEY_STALE",currentKeyVersion},409);
             validatedText="e2ee_grp_v1:"+JSON.stringify({v:1,kv:parsed.kv,iv:parsed.iv,ct:parsed.ct});
           }catch{return json({error:"अवैध Group E2EE सन्देश।"},400);}
+        }else{
+          validatedText=rawText.slice(0,400);
         }
         const kind=b.kind==="quick"?"quick":"text";
         if(!validatedText)return json({error:"सन्देश खाली छ।"},400);

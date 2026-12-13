@@ -881,6 +881,7 @@ export class GameRoomHub {
         (socket as any).serializeAttachment({
           kind: "presence",
           uid: attachment.uid,
+          sidHash: String((attachment as any).sidHash || ""),
           view: nextView,
           targetId: nextTargetId,
           visible: event.visible !== false,
