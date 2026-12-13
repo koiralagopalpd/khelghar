@@ -45,11 +45,13 @@ async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTab
 async function recordRateFailure(db:D1Database,key:string,maxFailures:number,lockMs:number){await ensureRateLimitTable(db);const now=Date.now();const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();const prevFailures=Number(row?.lockedUntil||0)>now?Number(row?.failures||0):Number(row?.failures||0);const next=prevFailures+1;const lockedUntil=next>=maxFailures?now+lockMs:0;await db.prepare("INSERT INTO auth_rate_limits(rate_key,failures,locked_until,updated_at) VALUES(?,?,?,?) ON CONFLICT(rate_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at").bind(key,next>=maxFailures?0:next,lockedUntil,now).run();}
 async function clearRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key=?").bind(key).run();}
 let apiRateSchemaChecked=false;
+async function ensureApiRateLimitTable(db:D1Database){
+ if(apiRateSchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
+ apiRateSchemaChecked=true;
+}
 async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:number,windowMs:number){
- if(!apiRateSchemaChecked){
-  await db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
-  apiRateSchemaChecked=true;
- }
+ await ensureApiRateLimitTable(db);
  const now=Date.now(),key=uid+":"+route;
  const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
  return Number(row?.requestCount||0)>limit;
@@ -85,19 +87,21 @@ async function cleanupTemporaryData(env:Env,force=false){
  const db=env.DB;
  try{
   await ensureRateLimitTable(db);
+  await ensureApiRateLimitTable(db);
   await ensureWsTicketsTable(db);
   await ensureMessengerSafetySchema(db);
   await ensureSuperFeaturesSchema(db);
   await ensureFamilySchema(db);
   await ensureGroupRoomsSchema(db);
   await ensureNotificationsTable(db);
-  // 1) Purge expired un-acked temporary private chat payloads + R2 blobs older than 30 days
-  const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE created_at<? LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
+  // 1) Purge acknowledged temporary private chat payloads + R2 blobs older than 30 days (keep un-acked offline media)
+  const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE recipient_ack=1 AND created_at<? LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
   for(const row of expiredMedia.results||[]){
-   if(env.CHAT_MEDIA&&row?.objectKey){
-    await env.CHAT_MEDIA.delete(String(row.objectKey)).catch(()=>{});
+   if(!env.CHAT_MEDIA)continue;
+   if(row?.objectKey){
+    await env.CHAT_MEDIA.delete(String(row.objectKey));
    }
-   await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run().catch(()=>{});
+   await db.prepare("DELETE FROM private_chat_objects WHERE id=?").bind(row.id).run();
   }
   // 2) Purge abandoned waiting (>48h) and finished (>14d) game rooms + DO storage
   const staleRooms=await db.prepare("SELECT id FROM game_rooms WHERE (status='waiting' AND updated_at<?) OR (status='finished' AND updated_at<?) LIMIT 40").bind(now-48*60*60*1000,now-14*24*60*60*1000).all<any>().catch(()=>({results:[]}));
@@ -408,7 +412,7 @@ async function verifyPassword(password:string,salt:Uint8Array,stored:string){if(
 function b64(bytes:Uint8Array){return btoa(String.fromCharCode(...bytes));}
 const LEGAL_VERSION="2026-12-05";
 let complianceChecked=false;
-async function ensureCompliance(env:Env){if(complianceChecked)return;await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const m=await env.DB.prepare("SELECT migration_key FROM app_migrations WHERE migration_key=?").bind("force_logout_legal_2026_12_05").first();if(!m){await env.DB.prepare("DELETE FROM sessions").run();await env.DB.prepare("INSERT INTO app_migrations(migration_key,applied_at) VALUES(?,?)").bind("force_logout_legal_2026_12_05",Date.now()).run();}complianceChecked=true;}
+async function ensureCompliance(env:Env){if(complianceChecked)return;await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const inserted=await env.DB.prepare("INSERT OR IGNORE INTO app_migrations(migration_key,applied_at) VALUES(?,?) RETURNING migration_key").bind("force_logout_legal_2026_12_05",Date.now()).first<any>();if(inserted?.migration_key){await env.DB.prepare("DELETE FROM sessions").run();}complianceChecked=true;}
 function validAdultDob(s:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+"T00:00:00Z");if(Number.isNaN(d.getTime())||d.toISOString().slice(0,10)!==s)return false;const n=new Date();let a=n.getUTCFullYear()-d.getUTCFullYear();if(n.getUTCMonth()<d.getUTCMonth()||(n.getUTCMonth()===d.getUTCMonth()&&n.getUTCDate()<d.getUTCDate()))a--;return a>=18&&d.getTime()<=Date.now();}
 let wsTicketsChecked=false;
 async function ensureWsTicketsTable(db:D1Database){
@@ -781,14 +785,12 @@ async function revokeUserWebSockets(env:Env,uid:string,sessionHash?:string){
    if(c?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+c.id)));
   }
  }catch{}
- if(!sessionHash){
-  try{
-   const rmRows=await env.DB.prepare("SELECT id FROM game_rooms WHERE status IN ('waiting','playing') AND data LIKE ? LIMIT 20").bind("%"+uid+"%").all<any>();
-   for(const r of rmRows.results||[]){
-    if(r?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(r.id))));
-   }
-  }catch{}
- }
+ try{
+  const rmRows=await env.DB.prepare("SELECT id FROM game_rooms WHERE status IN ('waiting','playing') AND data LIKE ? LIMIT 20").bind("%"+uid+"%").all<any>();
+  for(const r of rmRows.results||[]){
+   if(r?.id)targets.push(env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(String(r.id))));
+  }
+ }catch{}
  await Promise.allSettled(targets.map(stub=>stub.fetch("https://room.internal/ws/revoke",{method:"POST",headers:{"content-type":"application/json"},body:payload})));
 }
 async function getRequestSessionHash(req:Request){
@@ -1563,6 +1565,7 @@ export default {
     if(path.startsWith("/api/notifications/")&&req.method==="PATCH"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const body=await req.json().catch(()=>({})) as any;const result=await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=CASE WHEN ?=1 THEN COALESCE(acted_at,?) ELSE acted_at END WHERE id=? AND uid=?").bind(Date.now(),body.acted?1:0,Date.now(),notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
     if(path.startsWith("/api/notifications/")&&req.method==="DELETE"){await ensureNotificationsTable(env.DB);const notificationId=decodeURIComponent(path.slice("/api/notifications/".length));const result=await env.DB.prepare("DELETE FROM notifications WHERE id=? AND uid=?").bind(notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
     if(path==="/api/turn-credentials"&&req.method==="GET"){
+      if(await consumeApiRateLimit(env.DB,user.uid,"turn_credentials",20,60000))return json({error:"धेरै TURN अनुरोध भए। कृपया एक मिनेटपछि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
       if(!env.TURN_KEY_ID||!env.TURN_KEY_API_TOKEN)return json({error:"TURN सेवा सेटअप बाँकी छ।"},503);
       const turnResponse=await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/"+encodeURIComponent(env.TURN_KEY_ID)+"/credentials/generate-ice-servers",{method:"POST",headers:{authorization:"Bearer "+env.TURN_KEY_API_TOKEN,"content-type":"application/json"},body:JSON.stringify({ttl:86400})});
       if(!turnResponse.ok)return json({error:"TURN credentials बनाउन सकिएन।"},502);
@@ -2342,9 +2345,10 @@ export default {
         const e2eeMetaRaw=typeof b.e2eeMeta==="string"?String(b.e2eeMeta).trim():"";
         const e2eeCipherRaw=typeof b.e2eeCiphertext==="string"?String(b.e2eeCiphertext).trim():"";
         const validE2ee=Boolean(e2eeMetaRaw&&e2eeCipherRaw&&e2eeCipherRaw.length<=4096&&/^[A-Za-z0-9_-]+$/.test(e2eeCipherRaw)&&parseE2eeMetaHeader(encodeURIComponent(e2eeMetaRaw),normalizePrivateChatMime));
-        const text=validE2ee?"🔒 गोप्य निर्धारित सन्देश":String(b.text||"").trim().slice(0,500);
         const sendAt=Number(b.sendAt||0);
-        if(!recipientUid||recipientUid===user.uid||(!validE2ee&&!text))return json({error:"प्रापक साथी र सन्देश लेख्नुहोस्।"},400);
+        if(!recipientUid||recipientUid===user.uid)return json({error:"प्रापक साथी छान्नुहोस्।"},400);
+        if(!validE2ee)return json({error:"नियोजित सन्देशमा सुरक्षित E2EE इन्क्रिप्सन आवश्यक छ।"},400);
+        const text="🔒 गोप्य निर्धारित सन्देश";
         if(!Number.isFinite(sendAt)||sendAt<Date.now()+15000||sendAt>Date.now()+366*86400000)return json({error:"पठाउने समय कम्तीमा १५ सेकेन्डपछि र १ वर्षभित्र हुनुपर्छ।"},400);
         if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तालाई सन्देश पठाउन मिल्दैन।"},403);
         const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,recipientUid,recipientUid,user.uid).first<any>();
@@ -2852,13 +2856,20 @@ export default {
         const memberRows=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=?").bind(groupId).all<any>();
         const validMemberSet=new Set((memberRows.results||[]).map((r:any)=>String(r.uid)));
         const senderPubJson=JSON.stringify(senderPublicJwk);
+        const seenTargets=new Set<string>();
         const stmts:any[]=[];
         for(const envItem of envelopes){
           const targetUid=String(envItem?.targetUid||"").trim();
           const wrappedKey=String(envItem?.wrappedKey||"").trim();
           const iv=String(envItem?.iv||"").trim();
-          if(!validMemberSet.has(targetUid)||!/^[A-Za-z0-9_-]{30,120}$/.test(wrappedKey)||!/^[A-Za-z0-9_-]{14,24}$/.test(iv))continue;
+          if(!validMemberSet.has(targetUid)||seenTargets.has(targetUid)||!/^[A-Za-z0-9_-]{30,120}$/.test(wrappedKey)||!/^[A-Za-z0-9_-]{14,24}$/.test(iv)){
+            return json({error:"सबै Group सदस्यका लागि मान्य E2EE Key envelope आवश्यक छ।"},400);
+          }
+          seenTargets.add(targetUid);
           stmts.push(env.DB.prepare("INSERT OR IGNORE INTO group_room_keys(group_id,key_version,target_uid,sender_uid,sender_public_jwk,wrapped_key,iv,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(groupId,keyVersion,targetUid,user.uid,senderPubJson,wrappedKey,iv,now));
+        }
+        if(seenTargets.size!==validMemberSet.size||!seenTargets.has(user.uid)){
+          return json({error:"Group का सबै सक्रिय सदस्यहरूका लागि सुरक्षित साँचो पठाउन आवश्यक छ।",missingMembers:validMemberSet.size-seenTargets.size},400);
         }
         if(stmts.length)await env.DB.batch(stmts);
         await broadcastGroup(groupId,{type:"group:keys-updated",groupId,keyVersion});
@@ -2877,19 +2888,23 @@ export default {
         const b=await req.json().catch(()=>({})) as any;
         const rawText=String(b.text||"").trim();
         const isEnc=b.encrypted===true&&rawText.startsWith("e2ee_grp_v1:");
-        let validatedText="";
-        if(isEnc){
-          if(rawText.length>3000)return json({error:"सन्देश धेरै लामो भयो।"},400);
-          try{
-            const parsed=JSON.parse(rawText.slice("e2ee_grp_v1:".length));
-            if(!parsed||parsed.v!==1||!Number.isInteger(parsed.kv)||parsed.kv<1||!/^[A-Za-z0-9_-]{14,24}$/.test(String(parsed.iv||""))||!/^[A-Za-z0-9_-]{8,2600}$/.test(String(parsed.ct||""))){
-              return json({error:"अवैध Group E2EE सन्देश।"},400);
-            }
-            validatedText="e2ee_grp_v1:"+JSON.stringify({v:1,kv:parsed.kv,iv:parsed.iv,ct:parsed.ct});
-          }catch{return json({error:"अवैध Group E2EE सन्देश।"},400);}
-        }else{
-          validatedText=rawText.slice(0,400);
+        if(!isEnc){
+          return json({error:"Group Chat मा सुरक्षित E2EE सन्देश मात्र पठाउन मिल्छ।"},400);
         }
+        if(rawText.length>3000)return json({error:"सन्देश धेरै लामो भयो।"},400);
+        let parsed:any;
+        try{
+          parsed=JSON.parse(rawText.slice("e2ee_grp_v1:".length));
+        }catch{return json({error:"अवैध Group E2EE सन्देश।"},400);}
+        if(!parsed||parsed.v!==1||!Number.isInteger(parsed.kv)||parsed.kv<1||!/^[A-Za-z0-9_-]{14,24}$/.test(String(parsed.iv||""))||!/^[A-Za-z0-9_-]{8,2600}$/.test(String(parsed.ct||""))){
+          return json({error:"अवैध Group E2EE सन्देश।"},400);
+        }
+        const roomKeyRow=await env.DB.prepare("SELECT COALESCE(key_version,1) AS keyVersion FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+        const currentKeyVersion=Number(roomKeyRow?.keyVersion||1);
+        if(Number(parsed.kv)!==currentKeyVersion){
+          return json({error:"Group को Encryption Key परिवर्तन भएको छ। कृपया सन्देश पुनः पठाउनुहोस्।",currentKeyVersion},409);
+        }
+        const validatedText="e2ee_grp_v1:"+JSON.stringify({v:1,kv:parsed.kv,iv:parsed.iv,ct:parsed.ct});
         const kind=b.kind==="quick"?"quick":"text";
         if(!validatedText)return json({error:"सन्देश खाली छ।"},400);
         const msg={id:crypto.randomUUID(),groupId,senderUid:user.uid,senderName:String(user.displayName||user.username||"साथी").slice(0,40),text:validatedText,kind,createdAt:now};
