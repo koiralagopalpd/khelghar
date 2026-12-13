@@ -2,12 +2,12 @@ import { GameRoomHub } from "./room";
 export { GameRoomHub };
 interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; RESEND_API_KEY?:string; EMAIL_FROM?:string; FCM_SERVICE_ACCOUNT_JSON?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
-let chatHidesReady:Promise<void>|null=null;
-let pushTableReady:Promise<void>|null=null;
-let gAiProfileSchemaReady:Promise<void>|null=null;
-let familySchemaReady:Promise<void>|null=null;
+let chatHidesReady=false;
+let pushTableReady=false;
+let gAiProfileSchemaReady=false;
+let familySchemaReady=false;
 async function ensureFamilySchema(db:D1Database){
- if(!familySchemaReady)familySchemaReady=(async()=>{
+ if(familySchemaReady)return; await (async()=>{
   await db.prepare("CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, created_by TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, pin_salt TEXT, pin_hash TEXT, g_shared_knowledge TEXT NOT NULL DEFAULT '', g_family_rules TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
   for(const sql of ["ALTER TABLE families ADD COLUMN g_shared_knowledge TEXT NOT NULL DEFAULT ''","ALTER TABLE families ADD COLUMN g_family_rules TEXT NOT NULL DEFAULT ''"]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
   await db.prepare("CREATE TABLE IF NOT EXISTS family_members (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, uid TEXT REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('parent','child')), relation TEXT NOT NULL, display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted')), invited_by TEXT REFERENCES users(uid) ON DELETE SET NULL, invited_to_uid TEXT REFERENCES users(uid) ON DELETE SET NULL, grade TEXT NOT NULL DEFAULT '', daily_minutes INTEGER NOT NULL DEFAULT 30, age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, accepted_at INTEGER, UNIQUE(family_id,uid))").run();
@@ -19,12 +19,11 @@ async function ensureFamilySchema(db:D1Database){
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_sessions (token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(id) ON DELETE CASCADE, family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, last_tick_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS family_child_profiles (member_id TEXT PRIMARY KEY REFERENCES family_members(id) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'नेपाली', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT 'मिल्ने साथी', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
   try{await db.prepare("ALTER TABLE family_child_profiles ADD COLUMN age_range TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
- })().catch(e=>{familySchemaReady=null;throw e;});
- await familySchemaReady;
+ })(); familySchemaReady=true;
 }
-let groupRoomsSchemaReady:Promise<void>|null=null;
+let groupRoomsSchemaReady=false;
 async function ensureGroupRoomsSchema(db:D1Database){
- if(!groupRoomsSchemaReady)groupRoomsSchemaReady=(async()=>{
+ if(groupRoomsSchemaReady)return; await (async()=>{
   await db.prepare("CREATE TABLE IF NOT EXISTS group_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, max_members INTEGER NOT NULL DEFAULT 4, active_game_room_id TEXT NOT NULL DEFAULT '', key_version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
   try{await db.prepare("ALTER TABLE group_rooms ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
   await db.prepare("CREATE INDEX IF NOT EXISTS group_rooms_host_idx ON group_rooms(host_uid,updated_at DESC)").run();
@@ -38,18 +37,16 @@ async function ensureGroupRoomsSchema(db:D1Database){
   await db.prepare("CREATE TABLE IF NOT EXISTS group_room_keys (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, key_version INTEGER NOT NULL, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_public_jwk TEXT NOT NULL, wrapped_key TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(group_id,key_version,target_uid))").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS group_room_keys_target_idx ON group_room_keys(target_uid,group_id,key_version)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
- })().catch(e=>{groupRoomsSchemaReady=null;throw e;});
- await groupRoomsSchemaReady;
+ })(); groupRoomsSchemaReady=true;
 }
-let rateLimitReady:Promise<void>|null=null;
-async function ensureRateLimitTable(db:D1Database){if(!rateLimitReady)rateLimitReady=db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{rateLimitReady=null;throw e;});await rateLimitReady;}
+let rateLimitReady=false;
+async function ensureRateLimitTable(db:D1Database){if(rateLimitReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();rateLimitReady=true;}
 async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
 async function recordRateFailure(db:D1Database,key:string,maxFailures:number,lockMs:number){await ensureRateLimitTable(db);const now=Date.now();const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();const prevFailures=Number(row?.lockedUntil||0)>now?Number(row?.failures||0):Number(row?.failures||0);const next=prevFailures+1;const lockedUntil=next>=maxFailures?now+lockMs:0;await db.prepare("INSERT INTO auth_rate_limits(rate_key,failures,locked_until,updated_at) VALUES(?,?,?,?) ON CONFLICT(rate_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at").bind(key,next>=maxFailures?0:next,lockedUntil,now).run();}
 async function clearRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key=?").bind(key).run();}
-let apiRateSchemaReady:Promise<void>|null=null;
+let apiRateSchemaReady=false;
 async function consumeApiRateLimit(db:D1Database,uid:string,route:string,limit:number,windowMs:number){
- if(!apiRateSchemaReady)apiRateSchemaReady=db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{apiRateSchemaReady=null;throw e;});
- await apiRateSchemaReady;
+ if(!apiRateSchemaReady){await db.prepare("CREATE TABLE IF NOT EXISTS api_rate_limits (rate_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();apiRateSchemaReady=true;}
  const now=Date.now(),key=uid+":"+route;
  const row=await db.prepare("INSERT INTO api_rate_limits(rate_key,window_start,request_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET request_count=CASE WHEN api_rate_limits.window_start<=? THEN 1 ELSE api_rate_limits.request_count+1 END,window_start=CASE WHEN api_rate_limits.window_start<=? THEN excluded.window_start ELSE api_rate_limits.window_start END,updated_at=excluded.updated_at RETURNING request_count AS requestCount,window_start AS windowStart").bind(key,now,now,now-windowMs,now-windowMs).first<any>();
  return Number(row?.requestCount||0)>limit;
@@ -78,13 +75,14 @@ function sanitizeWallpaperImageUrlInput(raw:unknown):string{
  return"";
 }
 let lastRateLimitCleanupAt=0;
-let rateLimitCleanupPromise:Promise<void>|null=null;
+let rateLimitCleanupRunning=false;
 async function cleanupTemporaryData(env:Env,force=false){
  const now=Date.now();
  if(!force&&now-lastRateLimitCleanupAt<6*60*60*1000)return;
- if(rateLimitCleanupPromise){await rateLimitCleanupPromise;return;}
+ if(rateLimitCleanupRunning)return;
  lastRateLimitCleanupAt=now;
- rateLimitCleanupPromise=(async()=>{
+ rateLimitCleanupRunning=true;
+  try{
   const db=env.DB;
   try{
    await ensureRateLimitTable(db);
@@ -131,9 +129,7 @@ async function cleanupTemporaryData(env:Env,force=false){
   }catch{
    // Cleanup is best-effort; a retention cleanup failure must not block chat or calls.
    lastRateLimitCleanupAt=0;
-  }finally{rateLimitCleanupPromise=null;}
- })();
- await rateLimitCleanupPromise;
+  }finally{rateLimitCleanupRunning=false;}
 }
 function computeChildRemaining(dailyMinutes:unknown,usedMinutes:unknown,usedSeconds:unknown,extraMinutes:unknown){
  const effectiveUsedSec=Math.max(Number(usedSeconds||0),Number(usedMinutes||0)*60);
@@ -168,16 +164,16 @@ async function familyPinMatches(db:D1Database,familyId:string,pin:string){
  return ok;
 }
 
-async function ensurePushTable(db:D1Database){if(!pushTableReady)pushTableReady=db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run().then(()=>undefined).catch(e=>{pushTableReady=null;throw e;});await pushTableReady;}
+async function ensurePushTable(db:D1Database){if(pushTableReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)").run();pushTableReady=true;}
 function b64urlDecode(value:string){const s=value.replace(/-/g,"+").replace(/_/g,"/");return Uint8Array.from(atob(s+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
 function b64urlEncode(value:Uint8Array){return btoa(String.fromCharCode(...value)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
 function joinBytes(...parts:Uint8Array[]){const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let at=0;for(const p of parts){out.set(p,at);at+=p.length;}return out;}
 async function hkdfBytes(salt:Uint8Array,ikm:Uint8Array,info:Uint8Array,length:number){const key=await crypto.subtle.importKey("raw",ikm as BufferSource,"HKDF",false,["deriveBits"]);return new Uint8Array(await crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:salt as BufferSource,info:info as BufferSource},key,length*8));}
 async function createVapidToken(endpoint:string,env:Env){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)throw new Error("VAPID_PUSH_NOT_CONFIGURED");const audience=new URL(endpoint).origin,now=Math.floor(Date.now()/1000);const header=b64urlEncode(new TextEncoder().encode(JSON.stringify({typ:"JWT",alg:"ES256"})));const payload=b64urlEncode(new TextEncoder().encode(JSON.stringify({aud:audience,exp:now+43200,sub:env.VAPID_SUBJECT||"mailto:admin@khelghar.app"})));const unsigned=header+"."+payload;const key=await crypto.subtle.importKey("pkcs8",b64urlDecode(env.VAPID_PRIVATE_KEY),{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,new TextEncoder().encode(unsigned)));return{token:unsigned+"."+b64urlEncode(sig),publicKey:env.VAPID_PUBLIC_KEY};}
 async function sendWebPush(sub:{endpoint:string;p256dh:string;auth:string},message:unknown,env:Env){const {token,publicKey}=await createVapidToken(sub.endpoint,env);const uaPublic=b64urlDecode(sub.p256dh),auth=b64urlDecode(sub.auth);const recipient=await crypto.subtle.importKey("raw",uaPublic,{name:"ECDH",namedCurve:"P-256"},false,[]);const ephemeral=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);const serverPublic=new Uint8Array(await crypto.subtle.exportKey("raw",ephemeral.publicKey));const shared=new Uint8Array(await crypto.subtle.deriveBits({name:"ECDH",public:recipient},ephemeral.privateKey,256));const ikm=await hkdfBytes(auth,shared,joinBytes(new TextEncoder().encode("WebPush: info\0"),uaPublic,serverPublic),32);const salt=crypto.getRandomValues(new Uint8Array(16));const cek=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: aes128gcm\0"),16);const nonce=await hkdfBytes(salt,ikm,new TextEncoder().encode("Content-Encoding: nonce\0"),12);const plain=joinBytes(new TextEncoder().encode(JSON.stringify(message)),new Uint8Array([2]));const aes=await crypto.subtle.importKey("raw",cek,{name:"AES-GCM"},false,["encrypt"]);const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce,tagLength:128},aes,plain));const record=joinBytes(salt,new Uint8Array([0,0,16,0]),new Uint8Array([serverPublic.length]),serverPublic,encrypted);const response=await fetch(sub.endpoint,{method:"POST",headers:{Authorization:"vapid t="+token+", k="+publicKey,"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream","TTL":"45","Urgency":"high"},body:record});if(response.status===404||response.status===410)return false;if(!response.ok)throw new Error("WEB_PUSH_HTTP_"+response.status);return true;}
-let messengerSafetyReady:Promise<void>|null=null;
+let messengerSafetyReady=false;
 async function ensureMessengerSafetySchema(db:D1Database){
- if(!messengerSafetyReady)messengerSafetyReady=(async()=>{
+ if(messengerSafetyReady)return; await (async()=>{
   for(const sql of [
    "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
    "ALTER TABLE private_chat_objects ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''",
@@ -191,12 +187,11 @@ async function ensureMessengerSafetySchema(db:D1Database){
   await db.prepare("CREATE TABLE IF NOT EXISTS chat_reads (chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, last_read_at INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS fcm_tokens (token TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, platform TEXT NOT NULL DEFAULT 'android', updated_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS fcm_tokens_uid_idx ON fcm_tokens(uid)").run();
- })().catch(e=>{messengerSafetyReady=null;throw e;});
- await messengerSafetyReady;
+ })(); messengerSafetyReady=true;
 }
-let e2eeSchemaReady:Promise<void>|null=null;
+let e2eeSchemaReady=false;
 async function ensureE2eeSchema(db:D1Database){
- if(!e2eeSchemaReady)e2eeSchemaReady=(async()=>{
+ if(e2eeSchemaReady)return; await (async()=>{
   await db.prepare("CREATE TABLE IF NOT EXISTS user_e2ee_keys (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, public_jwk TEXT NOT NULL, fingerprint TEXT NOT NULL, encrypted_backup TEXT NOT NULL DEFAULT '', backup_salt TEXT NOT NULL DEFAULT '', backup_kdf_iters INTEGER NOT NULL DEFAULT 0, backup_updated_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();
   for(const sql of [
    "ALTER TABLE user_e2ee_keys ADD COLUMN encrypted_backup TEXT NOT NULL DEFAULT ''",
@@ -205,8 +200,7 @@ async function ensureE2eeSchema(db:D1Database){
    "ALTER TABLE user_e2ee_keys ADD COLUMN backup_updated_at INTEGER NOT NULL DEFAULT 0",
    "ALTER TABLE private_chat_objects ADD COLUMN e2ee_meta TEXT NOT NULL DEFAULT ''"
   ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
- })().catch(e=>{e2eeSchemaReady=null;throw e;});
- await e2eeSchemaReady;
+ })(); e2eeSchemaReady=true;
 }
 function validateEcPublicJwk(raw:any):{kty:"EC";crv:"P-256";x:string;y:string}|null{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
@@ -397,19 +391,16 @@ async function sendResendOtpEmail(env:Env,toEmail:string,code:string){
 }
 
 
-let notificationsReady:Promise<void>|null=null;
+let notificationsReady=false;
 async function sendRegistrationOtpEmail(env:Env,toEmail:string,code:string){
  if(!env.RESEND_API_KEY)return false;
  const from=env.EMAIL_FROM||"G CHAUTARI <no-reply@khelghar.app>";
  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{authorization:"Bearer "+env.RESEND_API_KEY,"content-type":"application/json"},body:JSON.stringify({from,to:[toEmail],subject:"G CHAUTARI · Email Verification Code",html:`<div style="font-family:sans-serif;padding:16px"><h2>G CHAUTARI Email प्रमाणिकरण</h2><p>खाता खोल्न तलको ६ अंकको कोड प्रयोग गर्नुहोस्। यो कोड १५ मिनेटभित्र मात्र मान्य छ।</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>यदि तपाईंले खाता खोल्ने अनुरोध गर्नुभएको होइन भने यो इमेल बेवास्ता गर्नुहोस्।</p></div>`})});
  return res.ok;
 }
-async function ensureNotificationsTable(db:D1Database){if(!notificationsReady)notificationsReady=db.prepare("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, actor_uid TEXT, actor_name TEXT, target_id TEXT, action_data TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, acted_at INTEGER, UNIQUE(uid,dedupe_key))").run().then(()=>db.prepare("CREATE INDEX IF NOT EXISTS notifications_uid_created_idx ON notifications(uid,created_at DESC)").run()).then(()=>undefined).catch(e=>{notificationsReady=null;throw e;});await notificationsReady;}
+async function ensureNotificationsTable(db:D1Database){if(notificationsReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, actor_uid TEXT, actor_name TEXT, target_id TEXT, action_data TEXT NOT NULL DEFAULT '{}', dedupe_key TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, acted_at INTEGER, UNIQUE(uid,dedupe_key))").run();await db.prepare("CREATE INDEX IF NOT EXISTS notifications_uid_created_idx ON notifications(uid,created_at DESC)").run();notificationsReady=true;}
 async function addNotification(db:D1Database,input:{uid:string;type:string;title:string;body:string;actorUid?:string;actorName?:string;targetId?:string;actionData?:unknown;dedupeKey:string},env?:Env):Promise<boolean>{await ensureNotificationsTable(db);const result=await db.prepare("INSERT OR IGNORE INTO notifications(id,uid,type,title,body,actor_uid,actor_name,target_id,action_data,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),input.uid,input.type,input.title.slice(0,100),input.body.slice(0,240),input.actorUid||null,input.actorName||null,input.targetId||null,JSON.stringify(input.actionData||{}),input.dedupeKey,Date.now()).run();const inserted=Number((result as any).meta?.changes||0)>0;if(inserted&&env){await pushPresenceEvent(env,input.uid,{type:"notifications:refresh",notificationType:input.type,at:Date.now()}).catch(()=>{});}return inserted;}
-async function ensureChatHides(db:D1Database){
- if(!chatHidesReady)chatHidesReady=db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run().then(()=>undefined).catch(error=>{chatHidesReady=null;throw error;});
- await chatHidesReady;
-}
+async function ensureChatHides(db:D1Database){if(chatHidesReady)return;await db.prepare("CREATE TABLE IF NOT EXISTS chat_hides (chat_id TEXT NOT NULL, uid TEXT NOT NULL, hidden_before INTEGER NOT NULL, PRIMARY KEY(chat_id,uid))").run();chatHidesReady=true;}
 const cookie=(value:string,maxAge:number)=>`khel_session=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 async function digest(value:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function derive(password:string,salt:Uint8Array){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const saltBuffer=new Uint8Array(salt.byteLength);saltBuffer.set(salt);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:saltBuffer.buffer,iterations:20000,hash:"SHA-256"},key,256);return btoa(String.fromCharCode(...new Uint8Array(bits)));}
@@ -418,8 +409,8 @@ async function derivePassword(password:string,salt:Uint8Array){const key=await c
 async function verifyPassword(password:string,salt:Uint8Array,stored:string){if(stored.startsWith(PASSWORD_HASH_PREFIX))return (await derivePassword(password,salt))===stored;return (await derive(password,salt))===stored;}
 function b64(bytes:Uint8Array){return btoa(String.fromCharCode(...bytes));}
 const LEGAL_VERSION="2026-12-05";
-let complianceReady:Promise<void>|null=null;
-async function ensureCompliance(env:Env){if(!complianceReady)complianceReady=(async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const m=await env.DB.prepare("SELECT migration_key FROM app_migrations WHERE migration_key=?").bind("force_logout_legal_2026_12_05").first();if(!m){await env.DB.prepare("DELETE FROM sessions").run();await env.DB.prepare("INSERT INTO app_migrations(migration_key,applied_at) VALUES(?,?)").bind("force_logout_legal_2026_12_05",Date.now()).run();}})().catch(e=>{complianceReady=null;throw e;});await complianceReady;}
+let complianceReady=false;
+async function ensureCompliance(env:Env){if(complianceReady)return; await (async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_migrations (migration_key TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)").run();for(const sql of ["ALTER TABLE users ADD COLUMN date_of_birth TEXT","ALTER TABLE users ADD COLUMN terms_version TEXT","ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER"]){try{await env.DB.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}const m=await env.DB.prepare("SELECT migration_key FROM app_migrations WHERE migration_key=?").bind("force_logout_legal_2026_12_05").first();if(!m){await env.DB.prepare("DELETE FROM sessions").run();await env.DB.prepare("INSERT INTO app_migrations(migration_key,applied_at) VALUES(?,?)").bind("force_logout_legal_2026_12_05",Date.now()).run();}})(); complianceReady=true;}
 function validAdultDob(s:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+"T00:00:00Z");if(Number.isNaN(d.getTime())||d.toISOString().slice(0,10)!==s)return false;const n=new Date();let a=n.getUTCFullYear()-d.getUTCFullYear();if(n.getUTCMonth()<d.getUTCMonth()||(n.getUTCMonth()===d.getUTCMonth()&&n.getUTCDate()<d.getUTCDate()))a--;return a>=18&&d.getTime()<=Date.now();}
 async function ensureWsTicketsTable(db:D1Database){
  await db.prepare("CREATE TABLE IF NOT EXISTS ws_tickets (ticket_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, session_id_hash TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL)").run();
@@ -447,9 +438,9 @@ const DEFAULT_WALLPAPERS=[
  {id:"wp-royal-dusk",name:"सन्ध्या सुनौलो",bgCss:"radial-gradient(circle at top left, rgba(245,158,11,0.20), transparent 55%), linear-gradient(180deg, #19131C 0%, #0F141D 100%)",accentColor:"#F59E0B",bubbleMe:"#78350F",bubblePeer:"#221C2A",sortOrder:3},
  {id:"wp-midnight-violet",name:"नक्षत्र रात",bgCss:"radial-gradient(circle at 85% 15%, rgba(139,92,246,0.24), transparent 50%), linear-gradient(180deg, #101223 0%, #090C14 100%)",accentColor:"#8B5CF6",bubbleMe:"#4C1D95",bubblePeer:"#1B1F34",sortOrder:4}
 ];
-let superSchemaReady:Promise<void>|null=null;
+let superSchemaReady=false;
 async function ensureSuperFeaturesSchema(db:D1Database){
- if(!superSchemaReady)superSchemaReady=(async()=>{
+ if(superSchemaReady)return; await (async()=>{
   for(const sql of [
    "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
    "ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0",
@@ -491,8 +482,7 @@ async function ensureSuperFeaturesSchema(db:D1Database){
   if(!existingSecret){
    await db.prepare("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES('scheduler_secret',?,?)").bind(b64urlEncode(crypto.getRandomValues(new Uint8Array(24))),Date.now()).run();
   }
- })().catch(e=>{superSchemaReady=null;throw e;});
- await superSchemaReady;
+ })(); superSchemaReady=true;
 }
 async function getAppFeatures(db:D1Database):Promise<AppFeatures>{
  await ensureSuperFeaturesSchema(db);
@@ -1359,8 +1349,7 @@ export default {
       return json({error:"Family operation not supported"},400);
     }
     if(path==="/api/g/profile"&&(req.method==="GET"||req.method==="PUT")){
-      if(!gAiProfileSchemaReady)gAiProfileSchemaReady=(async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}})().catch(e=>{gAiProfileSchemaReady=null;throw e;});
-      await gAiProfileSchemaReady;
+      if(!gAiProfileSchemaReady){await (async()=>{await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_profiles (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, preferred_name TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', age_range TEXT NOT NULL DEFAULT '', school_grade TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '[]', behavior_style TEXT NOT NULL DEFAULT '', memory_consent INTEGER NOT NULL DEFAULT 0, onboarding_complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();try{await env.DB.prepare("ALTER TABLE g_ai_profiles ADD COLUMN school_grade TEXT NOT NULL DEFAULT ''").run();}catch{}})();gAiProfileSchemaReady=true;}
       if(req.method==="GET"){
         const row=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent,onboarding_complete AS onboardingComplete,updated_at AS updatedAt FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
         return json({profile:row?{...row,interests:JSON.parse(row.interests||"[]"),memoryConsent:!!row.memoryConsent,onboardingComplete:!!row.onboardingComplete}:null});
