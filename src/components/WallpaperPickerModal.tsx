@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
-import { apiUrl } from '../lib/cloudflareAuth';
+import { sanitizeWallpaperCss, sanitizeWallpaperImageUrl } from '../lib/cloudflareAuth';
 import { WallpaperPreset, WallpaperQuota } from '../types/game';
 
 interface Props {
@@ -123,9 +123,9 @@ export const WallpaperPickerModal: React.FC<Props> = ({
                         : 'border-white/12 hover:border-white/30'
                     } disabled:opacity-60`}
                     style={{
-                      background: wp.imageUrl
-                        ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${apiUrl(wp.imageUrl)}) center/cover no-repeat`
-                        : wp.bgCss,
+                      background: sanitizeWallpaperImageUrl(wp.imageUrl)
+                        ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${sanitizeWallpaperImageUrl(wp.imageUrl)}) center/cover no-repeat`
+                        : sanitizeWallpaperCss(wp.bgCss),
                     }}
                   >
                     <div className="flex items-center justify-between gap-1">

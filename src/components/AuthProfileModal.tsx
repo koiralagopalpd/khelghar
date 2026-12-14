@@ -8,6 +8,8 @@ import {
   deleteCloudflareAccount,
   isNativePlatform,
   requestPasswordReset,
+  sanitizeWallpaperCss,
+  sanitizeWallpaperImageUrl,
   signInWithEmail,
   verifyEmailRegistration,
   signOutCloudflare,
@@ -1545,9 +1547,9 @@ export const AuthProfileModal: React.FC<Props> = ({
                             : 'border-white/10 hover:border-white/25'
                         }`}
                         style={{
-                          background: wp.imageUrl
-                            ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${apiUrl(wp.imageUrl)}) center/cover no-repeat`
-                            : wp.bgCss,
+                          background: sanitizeWallpaperImageUrl(wp.imageUrl)
+                            ? `linear-gradient(180deg, rgba(10,16,24,0.35), rgba(10,16,24,0.82)), url(${sanitizeWallpaperImageUrl(wp.imageUrl)}) center/cover no-repeat`
+                            : sanitizeWallpaperCss(wp.bgCss),
                         }}
                       >
                         <div className="flex items-center justify-between gap-1">

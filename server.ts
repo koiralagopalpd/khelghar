@@ -136,6 +136,9 @@ const chatHides = new Map<string, number>();
 const privateChatObjects = new Map<string, StoredPrivateObject>();
 const gameRooms = new Map<string, Record<string, any>>();
 const scoreClaims = new Set<string>();
+const soloScoreCooldowns = new Map<string, number>();
+const soloScoreDaily = new Map<string, number>();
+const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 const callInbox = new Map<string, any[]>();
 const callInboxSockets = new Map<string, Set<WebSocket>>();
 const callPresence = new Map<string, number>();
@@ -153,6 +156,19 @@ const chatReads = new Map<string, number>();
 const fcmTokens = new Map<string, { token: string; uid: string; platform: string; updatedAt: number }>();
 const nativeOauthCodes = new Map<string, { uid: string; expiresAt: number; used: boolean }>();
 const LEGAL_VERSION = '2026-12-05';
+
+function safeDecodeUriComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function getNepalDateKey(nowMs: number): string {
+  const npt = new Date(nowMs + 20700000);
+  return `${npt.getUTCFullYear()}-${String(npt.getUTCMonth() + 1).padStart(2, '0')}-${String(npt.getUTCDate()).padStart(2, '0')}`;
+}
 
 function isBlockedBetweenLocal(uidA: string, uidB: string): boolean {
   return Boolean(userBlocks.get(uidA)?.has(uidB) || userBlocks.get(uidB)?.has(uidA));
@@ -427,7 +443,9 @@ async function startServer() {
   });
 
   app.get('/api/avatar/:uid', (req, res) => {
-    const item = avatarMedia.get(decodeURIComponent(req.params.uid));
+    const uid = safeDecodeUriComponent(req.params.uid);
+    if (!uid) return res.status(400).send('Invalid uid');
+    const item = avatarMedia.get(uid);
     if (!item) return res.status(404).send('Not found');
     res.setHeader('content-type', item.contentType);
     res.setHeader('cache-control', 'public, max-age=3600');
@@ -845,7 +863,8 @@ async function startServer() {
 
   app.delete('/api/blocks/:targetUid', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const targetUid = decodeURIComponent(req.params.targetUid);
+    const targetUid = safeDecodeUriComponent(req.params.targetUid);
+    if (!targetUid) return res.status(400).json({ error: 'Invalid user' });
     userBlocks.get(user.uid)?.delete(targetUid);
     res.json({ ok: true });
   });
@@ -1261,7 +1280,8 @@ async function startServer() {
 
   app.patch('/api/notifications/:id', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const id = decodeURIComponent(req.params.id);
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid notification id' });
     const list = notificationsStore.get(user.uid) || [];
     const target = list.find((item) => item.id === id);
     if (!target) return res.status(404).json({ error: 'Notification not found' });
@@ -1391,7 +1411,8 @@ async function startServer() {
 
   app.get('/api/call-hub/:chatId/poll', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Private chat not found' });
@@ -1406,7 +1427,8 @@ async function startServer() {
 
   app.post('/api/call-hub/:chatId/signal', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const { toUid, type, callId, payload, mode, reason } = req.body || {};
     if (!toUid || toUid === user.uid || [user.uid, toUid].sort().join('_') !== chatId) {
       return res.status(403).json({ error: 'Invalid call recipient' });
@@ -1515,7 +1537,8 @@ async function startServer() {
   // Chat hub
   app.post('/api/chat-hub/:chatId/broadcast', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1532,7 +1555,8 @@ async function startServer() {
   // Room hub
   app.post('/api/room-hub/:roomId/broadcast', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = gameRooms.get(roomId);
     if (!room || !room.playerUids?.includes(user.uid)) {
       return res.status(403).json({ error: 'तपाईं यो Group Room को सदस्य हुनुहुन्न।' });
@@ -1553,7 +1577,8 @@ async function startServer() {
 
   app.post('/api/room-hub/:roomId/add-khelghar', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = gameRooms.get(roomId);
     if (!room) return res.status(404).json({ error: 'Room not found' });
     if (!room.playerUids?.includes(user.uid)) return res.status(403).json({ error: 'Only room members can add Khelghar.' });
@@ -1581,7 +1606,8 @@ async function startServer() {
 
   app.post('/api/room-hub/:roomId/join', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = gameRooms.get(roomId);
     if (!room) return res.status(404).json({ error: 'Room not found' });
     if (!user.username) return res.status(409).json({ error: 'Profile setup required' });
@@ -1612,7 +1638,8 @@ async function startServer() {
 
   app.get('/api/room-hub/:roomId', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = gameRooms.get(roomId) || null;
     if (room && !room.playerUids?.includes(user.uid) && room.status !== 'waiting') {
       return res.status(403).json({ error: 'Forbidden' });
@@ -1622,7 +1649,8 @@ async function startServer() {
 
   app.put('/api/room-hub/:roomId', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = req.body;
     const existing = gameRooms.get(roomId);
     if (!room || typeof room !== 'object' || !room.gameState) {
@@ -1636,14 +1664,28 @@ async function startServer() {
     if (!room.playerUids?.includes(user.uid) && !isSelfLeaving) {
       return res.status(403).json({ error: 'Forbidden' });
     }
-    gameRooms.set(roomId, room);
-    broadcastToRoom(roomId, { type: 'room:state', room });
-    return res.json({ ok: true, room });
+    const safeRoom = existing
+      ? {
+          ...existing,
+          status: ['waiting', 'playing', 'finished'].includes(room.status) ? room.status : existing.status,
+          currentTurnSeat: Number.isInteger(room.currentTurnSeat) ? room.currentTurnSeat : existing.currentTurnSeat,
+          moveCount: Number.isFinite(room.moveCount) ? room.moveCount : existing.moveCount,
+          winnerUid: typeof room.winnerUid === 'string' ? room.winnerUid.slice(0, 64) : existing.winnerUid,
+          winnerName: typeof room.winnerName === 'string' ? room.winnerName.slice(0, 40) : existing.winnerName,
+          gameState: room.gameState,
+          ...(isSelfLeaving ? { playerUids: room.playerUids, players: room.players } : {}),
+          updatedAt: Date.now(),
+        }
+      : room;
+    gameRooms.set(roomId, safeRoom);
+    broadcastToRoom(roomId, { type: 'room:state', room: safeRoom });
+    return res.json({ ok: true, room: safeRoom });
   });
 
   app.delete('/api/room-hub/:roomId', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const roomId = decodeURIComponent(req.params.roomId);
+    const roomId = safeDecodeUriComponent(req.params.roomId);
+    if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const existing = gameRooms.get(roomId);
     if (existing && !existing.playerUids?.includes(user.uid)) {
       return res.status(403).json({ error: 'Forbidden' });
@@ -1655,7 +1697,9 @@ async function startServer() {
 
   // Data API routes
   app.get('/api/data/username/:username', (req, res) => {
-    const lower = decodeURIComponent(req.params.username).toLowerCase();
+    const decoded = safeDecodeUriComponent(req.params.username);
+    if (!decoded) return res.status(400).json({ error: 'Invalid username' });
+    const lower = decoded.toLowerCase();
     const uid = usersByUsername.get(lower);
     const u = uid ? users.get(uid) : undefined;
     res.json({ item: u ? toPublicProfile(u) : null });
@@ -1671,7 +1715,9 @@ async function startServer() {
   });
 
   app.get('/api/data/users/:uid', (req, res) => {
-    const u = users.get(decodeURIComponent(req.params.uid));
+    const targetUid = safeDecodeUriComponent(req.params.uid);
+    if (!targetUid) return res.status(400).json({ error: 'Invalid uid' });
+    const u = users.get(targetUid);
     res.json({ item: u?.username ? toPublicProfile(u) : null });
   });
 
@@ -1698,7 +1744,9 @@ async function startServer() {
 
   app.patch('/api/data/users/:uid', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    if (decodeURIComponent(req.params.uid) !== user.uid) {
+    const targetUid = safeDecodeUriComponent(req.params.uid);
+    if (!targetUid) return res.status(400).json({ error: 'Invalid uid' });
+    if (targetUid !== user.uid) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     user.displayName = String(req.body?.displayName || user.displayName).slice(0, 40);
@@ -1747,7 +1795,8 @@ async function startServer() {
 
   app.patch('/api/data/friendRequests/:id', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const id = decodeURIComponent(req.params.id);
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid id' });
     const status = req.body?.status;
     if (status !== 'accepted' && status !== 'declined') {
       return res.status(400).json({ error: 'Invalid status' });
@@ -1763,7 +1812,8 @@ async function startServer() {
 
   app.delete('/api/data/friendRequests/:id', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const id = decodeURIComponent(req.params.id);
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid id' });
     const existing = friendRequests.get(id);
     if (existing && (existing.fromUid === user.uid || existing.toUid === user.uid)) {
       friendRequests.delete(id);
@@ -1815,7 +1865,8 @@ async function startServer() {
 
   app.post('/api/data/chats/:chatId/read', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1828,7 +1879,8 @@ async function startServer() {
 
   app.post('/api/data/chats/:chatId/hide', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1846,7 +1898,8 @@ async function startServer() {
 
   app.get('/api/data/chats/:chatId/messages', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1862,8 +1915,9 @@ async function startServer() {
 
   app.delete('/api/data/chats/:chatId/messages/:msgId', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
-    const msgId = decodeURIComponent(req.params.msgId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    const msgId = safeDecodeUriComponent(req.params.msgId);
+    if (!chatId || !msgId) return res.status(400).json({ error: 'Invalid id' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1879,7 +1933,8 @@ async function startServer() {
 
   app.post('/api/data/chats/:chatId/messages', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const chatId = decodeURIComponent(req.params.chatId);
+    const chatId = safeDecodeUriComponent(req.params.chatId);
+    if (!chatId) return res.status(400).json({ error: 'Invalid chatId' });
     const chat = chats.get(chatId);
     if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
       return res.status(404).json({ error: 'Chat not found' });
@@ -1890,6 +1945,11 @@ async function startServer() {
     }
     const text = String(req.body?.text || '').trim().slice(0, 500);
     if (!text) return res.json({ ok: true });
+    const inviteRoomId = String(req.body?.inviteRoomId || '').slice(0, 64);
+    const inviteGameType = String(req.body?.inviteGameType || '').slice(0, 32);
+    if (!inviteGameType || !ALLOWED_CHAT_INVITE_TYPES.has(inviteGameType)) {
+      return res.status(400).json({ error: 'निजी सन्देशका लागि सुरक्षित E2EE मार्ग प्रयोग गर्नुहोस्।' });
+    }
     const now = Date.now();
     const id = crypto.randomUUID();
     const msg: StoredChatMessage = {
@@ -1900,8 +1960,8 @@ async function startServer() {
       uid_a: chat.uid_a,
       uid_b: chat.uid_b,
       text,
-      inviteRoomId: String(req.body?.inviteRoomId || '').slice(0, 64),
-      inviteGameType: String(req.body?.inviteGameType || '').slice(0, 32),
+      inviteRoomId,
+      inviteGameType,
       createdAt: now,
     };
     const arr = chatMessages.get(chatId) || [];
@@ -1924,7 +1984,13 @@ async function startServer() {
   });
 
   app.get('/api/data/rooms/:id', (req, res) => {
-    const room = gameRooms.get(decodeURIComponent(req.params.id)) || null;
+    const user = (req as any).khelUser as StoredUser;
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid room id' });
+    const room = gameRooms.get(id) || null;
+    if (room && !room.playerUids?.includes(user.uid) && !(Array.isArray(room.gameState?._spectatorUids) && room.gameState._spectatorUids.includes(user.uid))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     res.json({ item: room });
   });
 
@@ -1968,23 +2034,26 @@ async function startServer() {
 
   app.patch('/api/data/rooms/:id', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const id = decodeURIComponent(req.params.id);
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid room id' });
     const existing = gameRooms.get(id);
     if (!existing) return res.status(404).json({ error: 'Room not found' });
     if (!existing.playerUids?.includes(user.uid)) return res.status(403).json({ error: 'Forbidden' });
-    const next = { ...existing, ...req.body, updatedAt: Date.now() };
+    const next = { ...existing, updatedAt: Date.now() };
     gameRooms.set(id, next);
     res.json({ item: next });
   });
 
   app.delete('/api/data/rooms/:id', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    const id = decodeURIComponent(req.params.id);
+    const id = safeDecodeUriComponent(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid room id' });
     const existing = gameRooms.get(id);
     if (existing && !existing.playerUids?.includes(user.uid)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     gameRooms.delete(id);
+    broadcastToRoom(id, { type: 'room:state', room: null });
     res.json({ ok: true });
   });
 
@@ -1992,19 +2061,55 @@ async function startServer() {
     const user = (req as any).khelUser as StoredUser;
     const claim = req.body?.claim || req.body;
     if (!claim || claim.uid !== user.uid) return res.status(403).json({ error: 'Forbidden' });
-    if (scoreClaims.has(claim.id)) return res.json({ points: 0 });
+    const claimId = String(claim.id || '').trim();
+    const gameType = String(claim.gameType || '').trim();
+    const allowedGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal']);
+    if (!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId) || !allowedGames.has(gameType)) {
+      return res.status(400).json({ error: 'अमान्य अङ्क दाबी डेटा।' });
+    }
+    if (scoreClaims.has(claimId)) return res.json({ points: 0 });
     const won = Boolean(claim.won);
-    const points = won ? 25 : 5;
-    scoreClaims.add(claim.id);
+    const now = Date.now();
+    if (claim.roomId) {
+      if (claimId !== `${String(claim.roomId)}_${user.uid}`) {
+        return res.status(400).json({ error: 'Invalid score claim id' });
+      }
+      const room = gameRooms.get(String(claim.roomId));
+      if (!room || room.status !== 'finished' || !room.playerUids?.includes(user.uid) || room.gameType !== gameType) {
+        return res.status(409).json({ error: 'खेल सकिएपछि मात्र अंक दाबी गर्न मिल्छ।' });
+      }
+      if (Array.isArray(room.gameState?._forfeitedUids) && room.gameState._forfeitedUids.includes(user.uid)) {
+        return res.status(403).json({ error: 'खेल बीचमै छोड्नुभएकोले अङ्क दाबी गर्न मिल्दैन।' });
+      }
+      const player = room.players?.find((p: any) => p.uid === user.uid);
+      const winner = room.players?.find((p: any) => p.uid === room.winnerUid);
+      if (!player) return res.status(403).json({ error: 'Player not found' });
+      const actualWon = gameType === 'carrom' && winner ? player.seatIndex % 2 === winner.seatIndex % 2 : room.winnerUid === user.uid;
+      if (won !== actualWon) return res.status(403).json({ error: 'नतिजा मिलेन।' });
+    } else {
+      const lastSolo = soloScoreCooldowns.get(user.uid) || 0;
+      if (now - lastSolo < 20_000) {
+        return res.status(429).json({ error: 'कृपया अङ्क दाबी गर्नुअघि एकछिन पर्खनुहोस्।', points: 0 });
+      }
+      const dayKey = `${user.uid}:${getNepalDateKey(now)}`;
+      const dailyCount = soloScoreDaily.get(dayKey) || 0;
+      if (dailyCount >= 20) {
+        return res.status(429).json({ error: 'आजको Solo AI अङ्क सीमा पूरा भयो। अनलाइन साथीसँग खेलेर थप अङ्क जित्नुहोस्!', points: 0 });
+      }
+      soloScoreCooldowns.set(user.uid, now);
+      soloScoreDaily.set(dayKey, dailyCount + 1);
+    }
+    const points = claim.roomId ? (won ? 25 : 5) : (won ? 10 : 2);
+    scoreClaims.add(claimId);
     user.totalScore += points;
     if (won) user.wins += 1;
     else user.losses += 1;
     user.gamesPlayed += 1;
-    if (won && claim.gameType === 'pasa_ludo') user.ludoWins += 1;
-    if (won && claim.gameType === 'kaudi_ludo') user.kaudiWins += 1;
-    if (won && claim.gameType === 'bagh_chal') user.baghChalWins += 1;
-    if (won && claim.gameType === 'carrom') user.carromWins += 1;
-    user.updatedAt = Date.now();
+    if (won && gameType === 'pasa_ludo') user.ludoWins += 1;
+    if (won && gameType === 'kaudi_ludo') user.kaudiWins += 1;
+    if (won && gameType === 'bagh_chal') user.baghChalWins += 1;
+    if (won && gameType === 'carrom') user.carromWins += 1;
+    user.updatedAt = now;
     res.json({ points });
   });
 
@@ -2207,7 +2312,11 @@ async function startServer() {
         return;
       }
       if (pathname.startsWith('/ws/chat/')) {
-        const chatId = decodeURIComponent(pathname.slice('/ws/chat/'.length));
+        const chatId = safeDecodeUriComponent(pathname.slice('/ws/chat/'.length));
+        if (!chatId) {
+          ws.close(1008, 'Invalid chatId');
+          return;
+        }
         const chat = chats.get(chatId);
         if (!chat || (chat.uid_a !== user.uid && chat.uid_b !== user.uid)) {
           ws.close(1008, 'Forbidden');
@@ -2224,7 +2333,20 @@ async function startServer() {
           try {
             const event = JSON.parse(data.toString());
             if (event?.type === 'music:control') {
-              const state = { ...event, serverAt: Date.now() };
+              const allowed = ['play', 'pause', 'seek', 'next', 'prev', 'track', 'volume'];
+              const action = String(event.action || '');
+              if (!allowed.includes(action)) return;
+              const state = {
+                type: 'music:control',
+                action,
+                ...(typeof event.trackIndex === 'number' && Number.isFinite(event.trackIndex) ? { trackIndex: Math.max(0, Math.min(200, Math.floor(event.trackIndex))) } : {}),
+                ...(typeof event.positionMs === 'number' && Number.isFinite(event.positionMs) ? { positionMs: Math.max(0, Math.floor(event.positionMs)) } : {}),
+                ...(typeof event.playing === 'boolean' ? { playing: event.playing } : {}),
+                ...(typeof event.volume === 'number' && Number.isFinite(event.volume) ? { volume: Math.max(0, Math.min(100, event.volume)) } : {}),
+                ...(typeof event.sentAt === 'number' && Number.isFinite(event.sentAt) ? { sentAt: Math.floor(event.sentAt) } : {}),
+                senderUid: user.uid,
+                serverAt: Date.now(),
+              };
               musicStates.set(chatId, state);
               broadcastToChat(chatId, state, ws);
             } else if (event?.type === 'chat:typing') {
@@ -2238,7 +2360,11 @@ async function startServer() {
         return;
       }
 
-      const roomId = decodeURIComponent(pathname.slice('/ws/'.length));
+      const roomId = safeDecodeUriComponent(pathname.slice('/ws/'.length));
+      if (!roomId) {
+        ws.close(1008, 'Invalid roomId');
+        return;
+      }
       const room = gameRooms.get(roomId);
       if (!room || !room.playerUids?.includes(user.uid)) {
         ws.close(1008, 'Forbidden');
@@ -2256,8 +2382,26 @@ async function startServer() {
           const event = JSON.parse(data.toString());
           if (event?.type === 'room:get') {
             ws.send(JSON.stringify({ type: 'room:state', room: gameRooms.get(roomId) ?? null, serverAt: Date.now() }));
-          } else if (event && ['room:chat', 'room:ping'].includes(event.type)) {
-            broadcastToRoom(roomId, event);
+          } else if (event?.type === 'room:chat') {
+            const text = String(event.text || '').trim().slice(0, 240);
+            if (!text) return;
+            const latestRoom = gameRooms.get(roomId);
+            const playerObj = Array.isArray(latestRoom?.players) ? latestRoom.players.find((p: any) => p?.uid === user.uid) : null;
+            const senderName = String(playerObj?.displayName || playerObj?.username || user.displayName || 'खेलाडी').slice(0, 40);
+            broadcastToRoom(roomId, {
+              type: 'room:chat',
+              id: typeof event.id === 'string' && event.id ? event.id.slice(0, 64) : crypto.randomUUID(),
+              roomId,
+              senderUid: user.uid,
+              senderName,
+              text,
+            });
+          } else if (event?.type === 'room:ping') {
+            broadcastToRoom(roomId, {
+              type: 'room:ping',
+              senderUid: user.uid,
+              roomId,
+            });
           }
         } catch {}
       });

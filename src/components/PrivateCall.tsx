@@ -1790,12 +1790,21 @@ export const PrivateCall: React.FC<{
   }, [remoteStream, phase, mode, isMinimized, inPiP, pageHidden, audioInterrupted, peerScreenSharing, isScreenSharing]);
 
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
-      if (localVideoRef.current.srcObject !== localStream) {
-        localVideoRef.current.srcObject = localStream;
+    const syncLocalVideo = () => {
+      const el = localVideoRef.current;
+      if (!el || !localStream) return;
+      if (el.srcObject !== localStream) {
+        el.srcObject = localStream;
       }
-      void localVideoRef.current.play().catch(() => {});
-    }
+      void el.play().catch(() => {});
+    };
+    syncLocalVideo();
+    const rafId = typeof requestAnimationFrame === "function" ? requestAnimationFrame(syncLocalVideo) : 0;
+    const retryTimer = setTimeout(syncLocalVideo, 140);
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      clearTimeout(retryTimer);
+    };
   }, [
     localStream,
     phase,
@@ -2486,16 +2495,29 @@ export const PrivateCall: React.FC<{
       targetDeviceId = preferred?.deviceId || other?.deviceId || "";
     } catch {}
 
-    // Android Camera2/WebView locks the active camera hardware until its track is stopped first.
+    // Android Camera2/WebView locks the active camera hardware until the track is detached and stopped.
+    if (sender) {
+      await sender.replaceTrack(null).catch(() => {});
+    }
     if (currentTrack) {
       try {
         currentStream.removeTrack(currentTrack);
         currentTrack.stop();
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 90));
+      await new Promise((resolve) => setTimeout(resolve, 180));
     }
 
     const attempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { exact: nextFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: false,
+      },
+      { video: { facingMode: { exact: nextFacing } }, audio: false },
       ...(targetDeviceId
         ? [
             {
@@ -2510,16 +2532,6 @@ export const PrivateCall: React.FC<{
             { video: { deviceId: { exact: targetDeviceId } }, audio: false } as MediaStreamConstraints,
           ]
         : []),
-      {
-        video: {
-          facingMode: { exact: nextFacing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 24, max: 30 },
-        },
-        audio: false,
-      },
-      { video: { facingMode: { exact: nextFacing } }, audio: false },
       { video: { facingMode: { ideal: nextFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
     ];
 
@@ -2855,7 +2867,7 @@ export const PrivateCall: React.FC<{
 
                 {showVideoStage ? (
                   <div
-                    className="relative min-h-0 flex-1 bg-black"
+                    className="relative isolate min-h-0 flex-1 bg-black"
                     onClick={() => {
                       if (remoteRole !== "controller" && (isImmersive || phase === "connected")) {
                         if (!isImmersive) {
@@ -2939,7 +2951,7 @@ export const PrivateCall: React.FC<{
                       <div
                         onClick={(e) => e.stopPropagation()}
                         className={
-                          "pointer-events-auto absolute right-4 z-30 h-32 w-20 overflow-hidden rounded-2xl border border-white/35 bg-[#0E1621] shadow-2xl transition-all [transform:translateZ(0)] " +
+                          "pointer-events-auto absolute right-4 z-40 h-32 w-20 overflow-hidden rounded-2xl border border-white/35 bg-[#0E1621] shadow-2xl transition-[bottom] [transform:translate3d(0,0,1px)] " +
                           (isImmersive && hideControlsInImmersive
                             ? "bottom-6"
                             : phase === "connected"
@@ -2948,6 +2960,7 @@ export const PrivateCall: React.FC<{
                         }
                       >
                         <video
+                          key={isFrontCamera ? "cam-front" : "cam-back"}
                           ref={localVideoRef}
                           autoPlay
                           muted

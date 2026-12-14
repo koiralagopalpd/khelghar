@@ -978,12 +978,23 @@ export class GameRoomHub {
       }
       if (event?.type === "music:control") {
         const allowed = ["play", "pause", "seek", "next", "prev", "track", "volume"];
-        if (!allowed.includes(String(event.action))) return;
-        const state = { ...event, senderUid: attachment.uid, serverAt: Date.now() };
+        const action = String(event.action || "");
+        if (!allowed.includes(action)) return;
+        const state = {
+          type: "music:control",
+          action,
+          ...(typeof event.trackIndex === "number" && Number.isFinite(event.trackIndex) ? { trackIndex: Math.max(0, Math.min(200, Math.floor(event.trackIndex))) } : {}),
+          ...(typeof event.positionMs === "number" && Number.isFinite(event.positionMs) ? { positionMs: Math.max(0, Math.floor(event.positionMs)) } : {}),
+          ...(typeof event.playing === "boolean" ? { playing: event.playing } : {}),
+          ...(typeof event.volume === "number" && Number.isFinite(event.volume) ? { volume: Math.max(0, Math.min(100, event.volume)) } : {}),
+          ...(typeof event.sentAt === "number" && Number.isFinite(event.sentAt) ? { sentAt: Math.floor(event.sentAt) } : {}),
+          senderUid: attachment.uid,
+          serverAt: Date.now(),
+        };
         await this.state.storage.put("musicState", state);
         const packet = JSON.stringify(state);
         for (const peer of this.state.getWebSockets()) {
-          const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string } | null;
+          const peerAtt = (peer as any).deserializeAttachment() as { kind?: string } | null;
           if (peer !== socket && peerAtt?.kind === "group") { try { peer.send(packet); } catch {} }
         }
         return;
@@ -994,8 +1005,19 @@ export class GameRoomHub {
       if (!attachment.uid) { try { socket.close(1008, "auth required"); } catch {} return; }
       if (event?.type === "music:control") {
         const allowed = ["play","pause","seek","next","prev","track","volume"];
-        if (!allowed.includes(String(event.action))) return;
-        const state = {...event, senderUid:attachment.uid, serverAt:Date.now()};
+        const action = String(event.action || "");
+        if (!allowed.includes(action)) return;
+        const state = {
+          type: "music:control",
+          action,
+          ...(typeof event.trackIndex === "number" && Number.isFinite(event.trackIndex) ? { trackIndex: Math.max(0, Math.min(200, Math.floor(event.trackIndex))) } : {}),
+          ...(typeof event.positionMs === "number" && Number.isFinite(event.positionMs) ? { positionMs: Math.max(0, Math.floor(event.positionMs)) } : {}),
+          ...(typeof event.playing === "boolean" ? { playing: event.playing } : {}),
+          ...(typeof event.volume === "number" && Number.isFinite(event.volume) ? { volume: Math.max(0, Math.min(100, event.volume)) } : {}),
+          ...(typeof event.sentAt === "number" && Number.isFinite(event.sentAt) ? { sentAt: Math.floor(event.sentAt) } : {}),
+          senderUid: attachment.uid,
+          serverAt: Date.now(),
+        };
         await this.state.storage.put("musicState", state);
         const packet = JSON.stringify(state);
         for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
@@ -1007,7 +1029,12 @@ export class GameRoomHub {
         return;
       }
       if (event?.type === "room:ping") {
-        const packet = JSON.stringify({...event, serverAt:Date.now()});
+        const packet = JSON.stringify({
+          type: "room:ping",
+          senderUid: attachment.uid,
+          ...(typeof event.roomId === "string" ? { roomId: event.roomId.slice(0, 64) } : {}),
+          serverAt: Date.now(),
+        });
         for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
       }
       return;
@@ -1024,14 +1051,47 @@ export class GameRoomHub {
     if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
     if (event.type === "music:control") {
       const allowed = ["play","pause","seek","next","prev","track","volume"];
-      if (!allowed.includes(String(event.action))) return;
-      const state = {...event, serverAt:Date.now()};
+      const action = String(event.action || "");
+      if (!allowed.includes(action)) return;
+      const state = {
+        type: "music:control",
+        action,
+        ...(typeof event.trackIndex === "number" && Number.isFinite(event.trackIndex) ? { trackIndex: Math.max(0, Math.min(200, Math.floor(event.trackIndex))) } : {}),
+        ...(typeof event.positionMs === "number" && Number.isFinite(event.positionMs) ? { positionMs: Math.max(0, Math.floor(event.positionMs)) } : {}),
+        ...(typeof event.playing === "boolean" ? { playing: event.playing } : {}),
+        ...(typeof event.volume === "number" && Number.isFinite(event.volume) ? { volume: Math.max(0, Math.min(100, event.volume)) } : {}),
+        ...(typeof event.sentAt === "number" && Number.isFinite(event.sentAt) ? { sentAt: Math.floor(event.sentAt) } : {}),
+        senderUid: attachment.uid,
+        serverAt: Date.now(),
+      };
       await this.state.storage.put("musicState", state);
       const packet = JSON.stringify(state);
       for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
       return;
     }
-    const packet = JSON.stringify({...event,serverAt:Date.now()});
+    if (event.type === "room:chat") {
+      const text = String(event.text || "").trim().slice(0, 240);
+      if (!text) return;
+      const playerObj = Array.isArray(roomNow?.players) ? roomNow.players.find((p: any) => p?.uid === attachment.uid) : null;
+      const senderName = String(playerObj?.displayName || playerObj?.username || event.senderName || "खेलाडी").slice(0, 40);
+      const packet = JSON.stringify({
+        type: "room:chat",
+        id: typeof event.id === "string" && event.id ? event.id.slice(0, 64) : crypto.randomUUID(),
+        roomId: String(roomNow?.id || event.roomId || "").slice(0, 64),
+        senderUid: attachment.uid,
+        senderName,
+        text,
+        serverAt: Date.now(),
+      });
+      for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+      return;
+    }
+    const packet = JSON.stringify({
+      type: "room:ping",
+      senderUid: attachment.uid,
+      roomId: String(roomNow?.id || event.roomId || "").slice(0, 64),
+      serverAt: Date.now(),
+    });
     for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
   }
   async alarm() {

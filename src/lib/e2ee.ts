@@ -227,7 +227,7 @@ export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity 
 
     const pair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
-      false,
+      true,
       ['deriveBits']
     );
     const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
@@ -262,7 +262,7 @@ export async function resetAndGenerateE2eeIdentity(uid: string): Promise<StoredI
   if (!uid || !isWebCryptoSupported()) return null;
   const pair = await crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
-    false,
+    true,
     ['deriveBits']
   );
   const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
@@ -398,11 +398,11 @@ export async function createAndUploadE2eeBackup(
   }
 
   if (newIdentity) {
-    const nonExtractablePriv = await crypto.subtle.importKey(
+    const importedPriv = await crypto.subtle.importKey(
       'jwk',
       exportedPriv,
       { name: 'ECDH', namedCurve: 'P-256' },
-      false,
+      true,
       ['deriveBits']
     );
     const publicKey = await crypto.subtle.importKey(
@@ -414,7 +414,7 @@ export async function createAndUploadE2eeBackup(
     );
     const identity: StoredIdentity = {
       uid,
-      privateKey: nonExtractablePriv,
+      privateKey: importedPriv,
       publicKey,
       publicJwk: exportedPub,
       fingerprint,
@@ -502,11 +502,11 @@ export async function restoreE2eeBackup(
     throw new Error('Backup साँचो अमान्य छ।');
   }
 
-  const nonExtractablePriv = await crypto.subtle.importKey(
+  const restoredPriv = await crypto.subtle.importKey(
     'jwk',
     parsed.privJwk,
     { name: 'ECDH', namedCurve: 'P-256' },
-    false,
+    true,
     ['deriveBits']
   );
   const publicKey = await crypto.subtle.importKey(
@@ -519,7 +519,7 @@ export async function restoreE2eeBackup(
   const fingerprint = await computeJwkFingerprint(publicJwk);
   const identity: StoredIdentity = {
     uid,
-    privateKey: nonExtractablePriv,
+    privateKey: restoredPriv,
     publicKey,
     publicJwk,
     fingerprint,

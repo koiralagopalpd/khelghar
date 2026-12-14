@@ -35,7 +35,7 @@ import {
   type AdminReportItem,
   type AdminUserItem,
 } from '../lib/cloudflareService';
-import { apiUrl } from '../lib/cloudflareAuth';
+import { sanitizeWallpaperCss, sanitizeWallpaperImageUrl } from '../lib/cloudflareAuth';
 import { triggerHaptic } from '../lib/haptics';
 
 type AdminTab = 'controls' | 'groups' | 'users' | 'wallpapers' | 'reports' | 'broadcast';
@@ -682,7 +682,7 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                 <div
                   className="relative overflow-hidden rounded-2xl border border-white/15 p-3"
                   style={{
-                    background: wpImageUrl ? `linear-gradient(rgba(10,16,24,0.45), rgba(10,16,24,0.55)), url(${apiUrl(wpImageUrl)}) center/cover` : wpBgCss,
+                    background: sanitizeWallpaperImageUrl(wpImageUrl) ? `linear-gradient(rgba(10,16,24,0.45), rgba(10,16,24,0.55)), url(${sanitizeWallpaperImageUrl(wpImageUrl)}) center/cover` : sanitizeWallpaperCss(wpBgCss),
                   }}
                 >
                   <div className="mb-2 w-fit rounded-2xl px-3 py-1.5 text-xs text-white shadow" style={{ backgroundColor: wpBubblePeer }}>
@@ -708,9 +708,9 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                     <div
                       className="h-20 w-full p-2"
                       style={{
-                        background: wp.imageUrl
-                          ? `linear-gradient(rgba(10,16,24,0.35), rgba(10,16,24,0.5)), url(${apiUrl(wp.imageUrl)}) center/cover`
-                          : wp.bgCss,
+                        background: sanitizeWallpaperImageUrl(wp.imageUrl)
+                          ? `linear-gradient(rgba(10,16,24,0.35), rgba(10,16,24,0.5)), url(${sanitizeWallpaperImageUrl(wp.imageUrl)}) center/cover`
+                          : sanitizeWallpaperCss(wp.bgCss),
                       }}
                     >
                       <span className="rounded-lg bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">{wp.name}</span>
