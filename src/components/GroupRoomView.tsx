@@ -87,15 +87,33 @@ const QUICK_REPLIES = [
 
 const GROUP_GAMES = GAMES_CATALOG.filter((g) => g.id !== 'yatra');
 
-const RemoteAudioPlayer: React.FC<{ stream: MediaStream }> = ({ stream }) => {
+const RemoteAudioPlayer: React.FC<{
+  stream: MediaStream;
+  onPlaybackBlocked?: () => void;
+  onPlaybackStarted?: () => void;
+}> = ({ stream, onPlaybackBlocked, onPlaybackStarted }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    el.srcObject = stream;
-    void el.play().catch(() => {});
-  }, [stream]);
-  return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    const tryPlay = () => {
+      void el
+        .play()
+        .then(() => onPlaybackStarted?.())
+        .catch(() => onPlaybackBlocked?.());
+    };
+    tryPlay();
+    el.onloadedmetadata = tryPlay;
+    el.oncanplay = tryPlay;
+    return () => {
+      el.onloadedmetadata = null;
+      el.oncanplay = null;
+    };
+  }, [stream, onPlaybackBlocked, onPlaybackStarted]);
+  return <audio ref={audioRef} autoPlay playsInline className="hidden" data-group-remote-audio="1" />;
 };
 
 export const GroupRoomView: React.FC<Props> = ({
@@ -148,6 +166,8 @@ export const GroupRoomView: React.FC<Props> = ({
   const [myMicOn, setMyMicOn] = useState(false);
   const [micBusy, setMicBusy] = useState(false);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [groupAudioNeedsTap, setGroupAudioNeedsTap] = useState(false);
+  const wasGroupAudioActiveRef = useRef(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -395,8 +415,20 @@ export const GroupRoomView: React.FC<Props> = ({
       };
 
       pc.ontrack = (e) => {
-        const stream = e.streams?.[0] || new MediaStream([e.track]);
-        setRemoteStreams((prev) => ({ ...prev, [peerUid]: stream }));
+        const baseStream = e.streams?.[0] || new MediaStream([e.track]);
+        if (!baseStream.getTracks().includes(e.track)) {
+          baseStream.addTrack(e.track);
+        }
+        const refreshStream = () => {
+          const fresh = new MediaStream(baseStream.getTracks());
+          setRemoteStreams((prev) => ({ ...prev, [peerUid]: fresh }));
+          try {
+            (window as unknown as { GChautariAndroid?: { reapplyAudioRoute?: () => void } }).GChautariAndroid?.reapplyAudioRoute?.();
+          } catch {}
+        };
+        refreshStream();
+        e.track.onunmute = refreshStream;
+        e.track.onended = refreshStream;
       };
 
       pc.oniceconnectionstatechange = () => {
@@ -450,9 +482,48 @@ export const GroupRoomView: React.FC<Props> = ({
     [loadIceServers, sendRtcSignal, syncLocalTracksToPeer]
   );
 
+  const hasGroupVoice = myMicOn || Object.keys(remoteStreams).length > 0;
+  useEffect(() => {
+    const bridge = (window as unknown as {
+      GChautariAndroid?: {
+        setCallAudioState?: (active: boolean, isVideo: boolean, preferredRoute: string) => void;
+        setActiveAudioCall?: (active: boolean) => void;
+        reapplyAudioRoute?: () => void;
+      };
+    }).GChautariAndroid;
+    if (!bridge) return;
+    if (hasGroupVoice) {
+      wasGroupAudioActiveRef.current = true;
+      try {
+        bridge.setActiveAudioCall?.(true);
+        bridge.setCallAudioState?.(true, false, 'speaker');
+        bridge.reapplyAudioRoute?.();
+      } catch {}
+    } else if (wasGroupAudioActiveRef.current) {
+      wasGroupAudioActiveRef.current = false;
+      try {
+        bridge.setActiveAudioCall?.(false);
+        bridge.setCallAudioState?.(false, false, 'auto');
+      } catch {}
+    }
+  }, [hasGroupVoice]);
+
   // Clean up all mic & peer connections on unmount or groupId change
   useEffect(() => {
     return () => {
+      if (wasGroupAudioActiveRef.current) {
+        wasGroupAudioActiveRef.current = false;
+        const bridge = (window as unknown as {
+          GChautariAndroid?: {
+            setCallAudioState?: (active: boolean, isVideo: boolean, preferredRoute: string) => void;
+            setActiveAudioCall?: (active: boolean) => void;
+          };
+        }).GChautariAndroid;
+        try {
+          bridge?.setActiveAudioCall?.(false);
+          bridge?.setCallAudioState?.(false, false, 'auto');
+        } catch {}
+      }
       for (const peerUid of Array.from(pcsRef.current.keys())) {
         closePeer(peerUid);
       }
@@ -669,7 +740,21 @@ export const GroupRoomView: React.FC<Props> = ({
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error('यो उपकरणमा माइक उपलब्ध छैन।');
         }
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: { ideal: true },
+              noiseSuppression: { ideal: true },
+              autoGainControl: { ideal: true },
+              channelCount: { ideal: 1 },
+            },
+          });
+        } catch (err) {
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
         localStreamRef.current = stream;
         await setSocialGroupMic(groupId, true);
         setMyMicOn(true);
@@ -934,8 +1019,27 @@ export const GroupRoomView: React.FC<Props> = ({
     <div className="fixed inset-0 z-[10600] flex flex-col bg-[#0A1420] text-white">
       {/* Hidden audio sinks for remote active speakers */}
       {Object.entries(remoteStreams).map(([uid, stream]) => (
-        <RemoteAudioPlayer key={uid} stream={stream} />
+        <RemoteAudioPlayer
+          key={uid}
+          stream={stream}
+          onPlaybackBlocked={() => setGroupAudioNeedsTap(true)}
+          onPlaybackStarted={() => setGroupAudioNeedsTap(false)}
+        />
       ))}
+      {groupAudioNeedsTap && Object.keys(remoteStreams).length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            const nodes = Array.from(document.querySelectorAll<HTMLAudioElement>('audio[data-group-remote-audio="1"]'));
+            void Promise.all(nodes.map((el) => el.play()))
+              .then(() => setGroupAudioNeedsTap(false))
+              .catch(() => {});
+          }}
+          className="fixed bottom-20 left-1/2 z-[10700] -translate-x-1/2 rounded-full bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl"
+        >
+          समूह आवाज सुन्न यहाँ थिच्नुहोस्
+        </button>
+      )}
 
       {/* Top Header */}
       <header className="chautari-topbar flex shrink-0 items-center justify-between gap-2 px-3 py-3 sm:px-4">

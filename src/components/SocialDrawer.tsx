@@ -784,10 +784,14 @@ export const SocialDrawer: React.FC<Props> = ({
         (window as unknown as { __gchautariPendingCallAction?: unknown }).__gchautariPendingCallAction = pendingAction;
         window.dispatchEvent(new CustomEvent('khelghar:native-call-action', { detail: pendingAction }));
       }
+      if (detail.callId) {
+        window.dispatchEvent(new CustomEvent('khelghar:incoming-call-push'));
+      }
       if (!targetUid) return;
       void getUserProfile(targetUid)
         .then((profile) => {
           if (profile) {
+            setFriends((prev) => (prev.some((f) => f.uid === profile.uid) ? prev : [profile, ...prev]));
             setActiveFriend(profile);
             setTab('chat');
           }

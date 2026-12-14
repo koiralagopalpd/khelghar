@@ -309,32 +309,60 @@ export class GameRoomHub {
           recipientOnline=now-lastSeen<=300000;
         }
       }
-      const peers=this.state.getWebSockets();
-      // Do not report a connected browser as Offline just because its page-level
-      // presence timer was throttled while the phone was locked/backgrounded.
-      if(peers.length) recipientOnline=true;
+      const peers=this.state.getWebSockets().filter((peer)=>{
+        try{
+          const att=(peer as any).deserializeAttachment() as {kind?:string}|null;
+          return !att?.kind||att.kind==="call";
+        }catch{return true;}
+      });
       const key="callInbox:"+event.toUid;
       let queue=await this.state.storage.get<any[]>(key)||[];
-      queue=queue.filter(item=>now-Number(item.createdAt||0)<45000);
+      queue=queue.filter(item=>now-Number(item.createdAt||0)<60000);
       if(["answer","end","reject"].includes(event.signalType)){
-        queue=queue.filter(item=>!(item.callId===event.callId&&item.signalType==="offer"));
+        if(event.signalType==="answer"){
+          queue=queue.filter(item=>!(item.callId===event.callId&&item.signalType==="offer"));
+        }else{
+          queue=queue.filter(item=>item.callId!==event.callId);
+        }
       }
+      let deliveredCount=0;
       if(peers.length){
         const packet=JSON.stringify(event);
-        for(const peer of peers){try{peer.send(packet);}catch{}}
+        for(const peer of peers){
+          try{
+            peer.send(packet);
+            deliveredCount+=1;
+          }catch{
+            try{peer.close(1011,"stale");}catch{}
+          }
+        }
       }
-      // Always retain offers (and fallback signals when no active sockets) so a reconnecting
-      // mobile WebView drains any missed call signal (client deduplicates by signalId).
-      const persistControl = ["offer","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
-      if(!peers.length||persistControl){
+      if(deliveredCount>0) recipientOnline=true;
+      // Persist critical WebRTC signaling even when stale half-open DO WebSockets exist
+      // so mobile WebViews that reconnect or poll drain every answer/ICE/restart (deduped by signalId).
+      const persistCritical=["offer","answer","ice","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
+      if(deliveredCount===0||persistCritical){
         queue.push(event);
-        await this.state.storage.put(key,queue.slice(-40));
+        await this.state.storage.put(key,queue.slice(-90));
       }else if(queue.length){
-        await this.state.storage.put(key,queue.slice(-40));
+        await this.state.storage.put(key,queue.slice(-90));
       }else{
         await this.state.storage.delete(key);
       }
       return Response.json({ok:true,recipientOnline});
+    }
+    if (url.pathname === "/call/clear-call" && request.method === "POST") {
+      const body=await request.json().catch(()=>({})) as any;
+      const uid=String(body.uid||"");
+      const callId=String(body.callId||"");
+      if(uid&&callId){
+        const key="callInbox:"+uid;
+        const queue=await this.state.storage.get<any[]>(key)||[];
+        const next=queue.filter(item=>item.callId!==callId);
+        if(next.length) await this.state.storage.put(key,next);
+        else await this.state.storage.delete(key);
+      }
+      return Response.json({ok:true});
     }
     if (url.pathname === "/call/poll" && request.method === "GET") {
       const uid=new URL(request.url).searchParams.get("uid")||"";
@@ -343,7 +371,7 @@ export class GameRoomHub {
       await this.state.storage.put("callPresence:"+uid,now);
       const key="callInbox:"+uid;
       const queue=await this.state.storage.get<any[]>(key)||[];
-      const events=queue.filter(item=>now-Number(item.createdAt||0)<45000);
+      const events=queue.filter(item=>now-Number(item.createdAt||0)<60000);
       await this.state.storage.delete(key);
       return Response.json({events});
     }
@@ -828,7 +856,7 @@ export class GameRoomHub {
       const queued = await this.state.storage.get<any[]>(key) || [];
       await this.state.storage.delete(key);
       server.send(JSON.stringify({type:"call:ready",at:Date.now()}));
-      for (const event of queued) { if (Date.now()-Number(event.createdAt||0)<45_000) { try { server.send(JSON.stringify(event)); } catch {} } }
+      for (const event of queued) { if (Date.now()-Number(event.createdAt||0)<60_000) { try { server.send(JSON.stringify(event)); } catch {} } }
       return new Response(null,{status:101,webSocket:client} as any);
     }
     if (url.pathname === "/chat/ws" && request.headers.get("Upgrade") === "websocket") {

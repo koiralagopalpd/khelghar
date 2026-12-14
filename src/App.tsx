@@ -248,7 +248,12 @@ function GameShell() {
   const exitLocalDeadlinesRef = useRef<Record<string, number>>({});
   const reopenLocalDeadlinesRef = useRef<Record<string, number>>({});
   const socialPresenceRef = useRef<{ view: 'none' | 'chat'; targetId: string }>({ view: 'none', targetId: '' });
-  const callPresenceRef = useRef<{ active: boolean; peerUid: string }>({ active: false, peerUid: '' });
+  const callPresenceRef = useRef<{ active: boolean; peerUid: string; expanded: boolean; mode: 'audio' | 'video' }>({
+    active: false,
+    peerUid: '',
+    expanded: false,
+    mode: 'audio',
+  });
 
   // Whenever a game ends, returns to paused state, or is dismissed, land back on its Group Room or Messenger.
   useEffect(() => {
@@ -395,6 +400,11 @@ function GameShell() {
     if (!showSocialDrawer) return;
     window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
     const handleBack = () => {
+      if (callPresenceRef.current.active && callPresenceRef.current.expanded) {
+        window.dispatchEvent(new CustomEvent('khelghar:minimize-call'));
+        window.history.pushState({ ...(window.history.state || {}), khelgharSocialDrawer: true }, '');
+        return;
+      }
       let currentTab = 'friends';
       try { currentTab = localStorage.getItem('khelghar.social.tab') || 'friends'; } catch {}
       if (currentTab === 'chat') {
@@ -472,6 +482,10 @@ function GameShell() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const listenerPromise = CapApp.addListener('backButton', () => {
+      if (callPresenceRef.current.active && callPresenceRef.current.expanded) {
+        window.dispatchEvent(new CustomEvent('khelghar:minimize-call'));
+        return;
+      }
       const state = nativeBackStateRef.current;
       if (state.showAuthModal && state.hasProfile) {
         setShowAuthModal(false);
@@ -504,6 +518,19 @@ function GameShell() {
           window.dispatchEvent(new Event('khelghar-social-back'));
           return;
         }
+      }
+      if (callPresenceRef.current.active) {
+        const bridge = (window as unknown as {
+          GChautariAndroid?: { enterVideoPiP?: () => void; moveToBackground?: () => void };
+        }).GChautariAndroid;
+        if (callPresenceRef.current.mode === 'video' && bridge?.enterVideoPiP) {
+          bridge.enterVideoPiP();
+        } else if (bridge?.moveToBackground) {
+          bridge.moveToBackground();
+        } else {
+          showToast('कल चलिरहेकाले एप पृष्ठभूमिमा राखियो।', 'info');
+        }
+        return;
       }
       const now = Date.now();
       if (now - lastBackTapRef.current < 2000) {
@@ -878,10 +905,12 @@ function GameShell() {
       syncCombinedPresence();
     };
     const onCallState = (event: Event) => {
-      const detail = (event as CustomEvent<{ active?: boolean; peerUid?: string }>).detail;
+      const detail = (event as CustomEvent<{ active?: boolean; peerUid?: string; expanded?: boolean; mode?: string }>).detail;
       callPresenceRef.current = {
         active: Boolean(detail?.active),
         peerUid: detail?.active ? String(detail?.peerUid || '') : '',
+        expanded: Boolean(detail?.active && detail?.expanded !== false),
+        mode: detail?.mode === 'video' ? 'video' : 'audio',
       };
       syncCombinedPresence();
     };

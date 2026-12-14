@@ -1973,6 +1973,10 @@ export default {
         const added=await addNotification(env.DB,{uid:user.uid,type:"missed_call",title:"मिस्ड कल",body:callerName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:toUid,actorName:callerName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId},env);
         if(added)await sendPushToUser(env,user.uid,{title:"G CHAUTARI · मिस्ड कल",body:callerName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId),data:{type:"open_chat",chatId:String(chatId)}});
       }
+      if(["answer","end","reject"].includes(type)){
+        const actorInbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
+        await actorInbox.fetch("https://room.internal/call/clear-call",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({uid:user.uid,callId})}).catch(()=>{});
+      }
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;

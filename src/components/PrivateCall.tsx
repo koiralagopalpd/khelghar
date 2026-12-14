@@ -75,7 +75,12 @@ declare global {
       startCallService?: (peerName: string, isVideo: boolean) => void;
       stopCallService?: () => void;
       setActiveVideoCall?: (active: boolean) => void;
+      setActiveAudioCall?: (active: boolean) => void;
       setActiveScreenShare?: (active: boolean) => void;
+      reapplyAudioRoute?: () => void;
+      moveToBackground?: () => void;
+      startIncomingRingtone?: (callId: string) => void;
+      stopIncomingRingtone?: () => void;
       setImmersiveMode?: (enabled: boolean) => void;
       enterVideoPiP?: () => void;
       requestScreenShare?: () => void;
@@ -99,6 +104,7 @@ declare global {
       action?: string;
       at?: number;
     } | null;
+    __gchautariOnScreenFrame?: (dataUrl: string, width: number, height: number) => void;
   }
 }
 
@@ -143,6 +149,7 @@ type RemoteGesturePayload = {
 
 type CallInboxHandler = (packet: any) => void;
 const callInboxSubscribers = new Map<string, Set<CallInboxHandler>>();
+const pendingInboxPackets = new Map<string, Array<{ packet: any; bufferedAt: number }>>();
 let callInboxSocket: WebSocket | null = null;
 let callInboxSocketUid: string | null = null;
 let callInboxFallbackTimer: ReturnType<typeof setInterval> | null = null;
@@ -192,7 +199,15 @@ function dispatchCallInboxPacket(userUid: string, packet: any) {
     return;
   }
   if (!rememberSeenKey(signalDedupeKey(packet))) return;
-  for (const callback of [...(callInboxSubscribers.get(packet.fromUid) || [])]) {
+  const listeners = callInboxSubscribers.get(packet.fromUid);
+  if (!listeners || listeners.size === 0) {
+    const now = Date.now();
+    const existing = (pendingInboxPackets.get(packet.fromUid) || []).filter((item) => now - item.bufferedAt < 45000);
+    existing.push({ packet, bufferedAt: now });
+    pendingInboxPackets.set(packet.fromUid, existing.slice(-40));
+    return;
+  }
+  for (const callback of [...listeners]) {
     callback(packet);
   }
 }
@@ -319,11 +334,24 @@ function startCallInboxTransport(userUid: string) {
 }
 
 let callInboxVisibilityListener: (() => void) | null = null;
+let callInboxPushListener: (() => void) | null = null;
 
 function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInboxHandler) {
   const listeners = callInboxSubscribers.get(friendUid) || new Set<CallInboxHandler>();
   listeners.add(handler);
   callInboxSubscribers.set(friendUid, listeners);
+  const buffered = pendingInboxPackets.get(friendUid);
+  if (buffered?.length) {
+    pendingInboxPackets.delete(friendUid);
+    const now = Date.now();
+    for (const item of buffered) {
+      if (now - item.bufferedAt < 45000) {
+        try {
+          handler(item.packet);
+        } catch {}
+      }
+    }
+  }
   if (!callInboxVisibilityListener && typeof document !== "undefined") {
     callInboxVisibilityListener = () => {
       if (document.visibilityState === "visible" && callInboxSubscribers.size > 0) {
@@ -331,6 +359,14 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
       }
     };
     document.addEventListener("visibilitychange", callInboxVisibilityListener);
+  }
+  if (!callInboxPushListener && typeof window !== "undefined") {
+    callInboxPushListener = () => {
+      if (callInboxSubscribers.size > 0) {
+        void pollCallInbox(userUid);
+      }
+    };
+    window.addEventListener("khelghar:incoming-call-push", callInboxPushListener);
   }
   startCallInboxTransport(userUid);
   return () => {
@@ -341,6 +377,10 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
       if (callInboxVisibilityListener && typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", callInboxVisibilityListener);
         callInboxVisibilityListener = null;
+      }
+      if (callInboxPushListener && typeof window !== "undefined") {
+        window.removeEventListener("khelghar:incoming-call-push", callInboxPushListener);
+        callInboxPushListener = null;
       }
       stopCallInboxTransport();
     }
@@ -364,30 +404,76 @@ function mediaErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "माइक्रोफोन वा क्यामेरा खोल्न सकिएन।";
 }
 
-async function getCallMedia(mode: Mode): Promise<MediaStream> {
+async function getCallMedia(mode: Mode): Promise<{ stream: MediaStream; videoFallbackAudioOnly: boolean }> {
   if (!window.isSecureContext) {
     throw new Error("यो उपकरणमा सुरक्षित HTTPS जडानमा मात्र माइक्रोफोन/क्यामेरा चलाउन सकिन्छ।");
   }
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
     throw new Error("यो उपकरणले कलका लागि आवश्यक Microphone/Camera API समर्थन गर्दैन।");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: { ideal: true },
-      noiseSuppression: { ideal: true },
-      autoGainControl: { ideal: true },
-      channelCount: { ideal: 1 },
-    },
-    video:
-      mode === "video"
-        ? {
-            facingMode: { ideal: "user" },
-            width: { ideal: 1280, max: 1280 },
-            height: { ideal: 720, max: 720 },
-            frameRate: { ideal: 24, max: 30 },
-          }
-        : false,
-  });
+  const audioIdeal: MediaTrackConstraints = {
+    echoCancellation: { ideal: true },
+    noiseSuppression: { ideal: true },
+    autoGainControl: { ideal: true },
+    channelCount: { ideal: 1 },
+  };
+  let stream: MediaStream | null = null;
+  let videoFallbackAudioOnly = false;
+  if (mode === "video") {
+    const attempts: MediaStreamConstraints[] = [
+      {
+        audio: audioIdeal,
+        video: {
+          facingMode: { ideal: "user" },
+          width: { ideal: 1280, max: 1280 },
+          height: { ideal: 720, max: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+      },
+      {
+        audio: audioIdeal,
+        video: {
+          facingMode: { ideal: "user" },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+      },
+      { audio: true, video: true },
+    ];
+    let lastErr: unknown = null;
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastErr = err;
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "NotAllowedError" || name === "SecurityError") break;
+      }
+    }
+    if (!stream) {
+      const name = lastErr instanceof DOMException ? lastErr.name : "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        throw lastErr;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioIdeal, video: false });
+        videoFallbackAudioOnly = true;
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        videoFallbackAudioOnly = true;
+      }
+    }
+  } else {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioIdeal, video: false });
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotAllowedError" || name === "SecurityError") throw err;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    }
+  }
+
   const mic = stream.getAudioTracks()[0];
   if (mic) {
     mic.contentHint = "speech";
@@ -400,7 +486,7 @@ async function getCallMedia(mode: Mode): Promise<MediaStream> {
       });
     } catch {}
   }
-  return stream;
+  return { stream, videoFallbackAudioOnly };
 }
 
 export const PrivateCall: React.FC<{
@@ -441,6 +527,9 @@ export const PrivateCall: React.FC<{
   const [isMinimized, setIsMinimized] = useState(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [inPiP, setInPiP] = useState(false);
+  const [pageHidden, setPageHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
   const [hideControlsInImmersive, setHideControlsInImmersive] = useState(false);
 
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -464,6 +553,10 @@ export const PrivateCall: React.FC<{
   const remoteRef = useRef<MediaStream | null>(null);
   const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
+  const screenFrameImgRef = useRef<HTMLImageElement | null>(null);
+  const screenFrameDecodingRef = useRef(false);
+  const screenFrameLatestUrlRef = useRef<string | null>(null);
+  const screenShareRenegotiatingRef = useRef(false);
   const callRef = useRef<{ id: string; mode: Mode; role: "caller" | "callee"; remoteUid: string; startedAt: number } | null>(null);
   const offerRef = useRef<RTCSessionDescriptionInit | null>(null);
   const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -487,6 +580,17 @@ export const PrivateCall: React.FC<{
   const remoteRoleRef = useRef<RemoteRole>("none");
   remoteRoleRef.current = remoteRole;
   const pointerDownRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+  const pendingCameraRestoreRef = useRef(false);
+  const cameraFlippingRef = useRef(false);
+  const scheduleIceRecoveryRef = useRef<((immediate?: boolean) => void) | null>(null);
+  const isScreenSharingRef = useRef(false);
+  isScreenSharingRef.current = isScreenSharing;
+  const isFrontCameraRef = useRef(true);
+  isFrontCameraRef.current = isFrontCamera;
+  const cameraOffRef = useRef(false);
+  cameraOffRef.current = cameraOff;
+  const isImmersiveRef = useRef(false);
+  isImmersiveRef.current = isImmersive;
 
   const iceServersRef = useRef<RTCIceServer[]>([
     { urls: "stun:stun.cloudflare.com:3478" },
@@ -509,11 +613,119 @@ export const PrivateCall: React.FC<{
   useEffect(() => {
     const onPiPChange = (e: Event) => {
       const detail = (e as CustomEvent<{ inPiP?: boolean }>).detail;
-      setInPiP(Boolean(detail?.inPiP));
+      const nextPiP = Boolean(detail?.inPiP);
+      setInPiP(nextPiP);
+      if (nextPiP) {
+        setIsImmersive(false);
+        setHideControlsInImmersive(false);
+        try {
+          window.GChautariAndroid?.setImmersiveMode?.(false);
+        } catch {}
+      }
+    };
+    const onFullscreenChange = () => {
+      if (!window.GChautariAndroid?.setImmersiveMode) {
+        const fsActive = Boolean(document.fullscreenElement);
+        setIsImmersive(fsActive);
+        if (!fsActive) setHideControlsInImmersive(false);
+      }
+    };
+    const restoreForegroundCallMedia = async () => {
+      const active = callRef.current;
+      if (!active) return;
+      try {
+        window.GChautariAndroid?.reapplyAudioRoute?.();
+        window.GChautariAndroid?.setImmersiveMode?.(isImmersiveRef.current);
+      } catch {}
+      void remoteVideoRef.current?.play().catch(() => {});
+      void remoteAudioRef.current?.play().catch(() => {});
+      void localVideoRef.current?.play().catch(() => {});
+
+      const pc = peerRef.current;
+      if (
+        pc &&
+        (pc.iceConnectionState === "disconnected" ||
+          pc.iceConnectionState === "failed" ||
+          pc.connectionState === "disconnected" ||
+          pc.connectionState === "failed")
+      ) {
+        scheduleIceRecoveryRef.current?.(true);
+      }
+
+      if (active.mode === "video" && !isScreenSharingRef.current) {
+        const currentTracks = localRef.current?.getVideoTracks() || [];
+        const needsCamRestore =
+          pendingCameraRestoreRef.current ||
+          currentTracks.length === 0 ||
+          currentTracks.every((t) => t.readyState === "ended");
+        if (needsCamRestore && pc && navigator.mediaDevices?.getUserMedia) {
+          pendingCameraRestoreRef.current = false;
+          try {
+            let camStream: MediaStream | null = null;
+            try {
+              camStream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: { ideal: isFrontCameraRef.current ? "user" : "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                audio: false,
+              });
+            } catch {
+              camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+            }
+            const newCamTrack = camStream?.getVideoTracks()[0];
+            if (newCamTrack && callRef.current?.id === active.id) {
+              newCamTrack.enabled = !cameraOffRef.current;
+              localRef.current?.getVideoTracks().forEach((t) => {
+                localRef.current?.removeTrack(t);
+                t.stop();
+              });
+              localRef.current?.addTrack(newCamTrack);
+              const sender = findVideoSender(pc);
+              if (sender) {
+                await sender.replaceTrack(newCamTrack).catch(() => {});
+              }
+              if (localRef.current) {
+                const updated = new MediaStream(localRef.current.getTracks());
+                setLocalStream(updated);
+                if (localVideoRef.current) {
+                  localVideoRef.current.srcObject = updated;
+                  void localVideoRef.current.play().catch(() => {});
+                }
+              }
+            } else {
+              camStream?.getTracks().forEach((t) => t.stop());
+            }
+          } catch {
+            pendingCameraRestoreRef.current = true;
+          }
+        }
+      }
+    };
+    const onVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      setPageHidden(hidden);
+      if (!hidden) {
+        void restoreForegroundCallMedia();
+      }
+    };
+    const onOnline = () => {
+      const active = callRef.current;
+      if (!active) return;
+      void pollCallInbox(currentUser.uid);
+      const pc = peerRef.current;
+      if (pc && pc.iceConnectionState !== "connected" && pc.iceConnectionState !== "completed") {
+        scheduleIceRecoveryRef.current?.(true);
+      }
     };
     window.addEventListener("khelghar:pip-changed", onPiPChange);
-    return () => window.removeEventListener("khelghar:pip-changed", onPiPChange);
-  }, []);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => {
+      window.removeEventListener("khelghar:pip-changed", onPiPChange);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+    };
+  }, [currentUser.uid]);
 
   useEffect(() => {
     const onMusicState = (evt: Event) => {
@@ -528,10 +740,19 @@ export const PrivateCall: React.FC<{
   }, [phase]);
 
   useEffect(() => {
-    if (phase === "connected") {
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: true, peerUid: friend.uid } }));
-    }
-  }, [phase, friend.uid]);
+    if (phase === "idle") return;
+    window.dispatchEvent(
+      new CustomEvent("khelghar:call-state", {
+        detail: {
+          active: true,
+          connected: phase === "connected",
+          expanded: !isMinimized && !inPiP,
+          mode,
+          peerUid: friend.uid,
+        },
+      })
+    );
+  }, [phase, isMinimized, inPiP, mode, friend.uid]);
 
   useEffect(() => {
     if (phase === "idle") return;
@@ -657,9 +878,12 @@ export const PrivateCall: React.FC<{
         wasActiveAndroidRef.current = true;
         const activeMode = callRef.current?.mode ?? mode;
         const peerName = callerName || friend.displayName;
+        const hasVideoStage = activeMode === "video" || isScreenSharing || peerScreenSharing;
+        window.GChautariAndroid?.setActiveAudioCall?.(true);
         window.GChautariAndroid?.setActiveVideoCall?.(
-          activeMode === "video" && (phase === "connecting" || phase === "connected")
+          hasVideoStage && (phase === "connecting" || phase === "connected")
         );
+        window.GChautariAndroid?.setActiveScreenShare?.(isScreenSharing);
         if (phase === "outgoing" || phase === "connecting" || phase === "connected") {
           if (window.GChautariAndroid?.setCallAudioState) {
             window.GChautariAndroid.setCallAudioState(true, activeMode === "video", preferredRoute);
@@ -701,7 +925,7 @@ export const PrivateCall: React.FC<{
               window.GChautariAndroid?.setTelecomCallActive?.(callRef.current.id);
             }
           }
-          window.GChautariAndroid?.startCallService?.(peerName, activeMode === "video");
+          window.GChautariAndroid?.startCallService?.(peerName, hasVideoStage);
         }
       } else if (wasActiveAndroidRef.current) {
         wasActiveAndroidRef.current = false;
@@ -711,12 +935,40 @@ export const PrivateCall: React.FC<{
           window.GChautariAndroid?.setCallAudioMode?.(false, false);
         }
         window.GChautariAndroid?.keepScreenOn?.(false);
+        window.GChautariAndroid?.setActiveAudioCall?.(false);
         window.GChautariAndroid?.setActiveVideoCall?.(false);
+        window.GChautariAndroid?.setActiveScreenShare?.(false);
         window.GChautariAndroid?.setImmersiveMode?.(false);
         window.GChautariAndroid?.stopCallService?.();
       }
     } catch {}
-  }, [phase, preferredRoute, callerName, friend.displayName, friend.uid, chatId, mode, isMinimized, inPiP]);
+  }, [
+    phase,
+    preferredRoute,
+    callerName,
+    friend.displayName,
+    friend.uid,
+    chatId,
+    mode,
+    isMinimized,
+    inPiP,
+    localStream,
+    isScreenSharing,
+    peerScreenSharing,
+  ]);
+
+  useEffect(() => {
+    if (phase !== "connected") return;
+    try {
+      window.GChautariAndroid?.reapplyAudioRoute?.();
+    } catch {}
+    const t = setTimeout(() => {
+      try {
+        window.GChautariAndroid?.reapplyAudioRoute?.();
+      } catch {}
+    }, 450);
+    return () => clearTimeout(t);
+  }, [phase]);
 
   useEffect(() => {
     try {
@@ -726,20 +978,22 @@ export const PrivateCall: React.FC<{
       }
       const activeMode = callRef.current?.mode ?? mode;
       const shouldKeepScreenOn =
-        activeMode === "video" || phase === "incoming" || audioRouteState.activeRoute !== "earpiece";
+        activeMode === "video" || isScreenSharing || peerScreenSharing || phase === "incoming" || audioRouteState.activeRoute !== "earpiece";
       window.GChautariAndroid?.keepScreenOn?.(shouldKeepScreenOn);
     } catch {}
-  }, [phase, mode, audioRouteState.activeRoute]);
+  }, [phase, mode, isScreenSharing, peerScreenSharing, audioRouteState.activeRoute]);
 
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
-    if (
-      phase === "incoming" &&
-      typeof document !== "undefined" &&
-      document.visibilityState !== "visible" &&
-      (window.GChautariAndroid?.showIncomingCallWithContext || window.GChautariAndroid?.showIncomingCall)
-    ) {
-      return;
+    if (phase === "incoming" && window.GChautariAndroid?.startIncomingRingtone) {
+      try {
+        window.GChautariAndroid.startIncomingRingtone(callRef.current?.id || "");
+      } catch {}
+      return () => {
+        try {
+          window.GChautariAndroid?.stopIncomingRingtone?.();
+        } catch {}
+      };
     }
     let vibTimer: ReturnType<typeof setInterval> | null = null;
     if (phase === "incoming") {
@@ -845,14 +1099,22 @@ export const PrivateCall: React.FC<{
     acceptingRef.current = false;
     if (activeCallFriendUid === friend.uid) {
       activeCallFriendUid = null;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: false, connected: false, peerUid: "" } }));
+      window.dispatchEvent(
+        new CustomEvent("khelghar:call-state", {
+          detail: { active: false, connected: false, expanded: false, mode: "audio", peerUid: "" },
+        })
+      );
     }
     clearTimer();
+    pendingCameraRestoreRef.current = false;
+    cameraFlippingRef.current = false;
+    scheduleIceRecoveryRef.current = null;
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
     iceRestartAttemptsRef.current = 0;
 
     try {
+      window.GChautariAndroid?.stopIncomingRingtone?.();
       window.GChautariAndroid?.stopScreenShare?.();
       window.GChautariAndroid?.setActiveScreenShare?.(false);
       window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
@@ -865,6 +1127,9 @@ export const PrivateCall: React.FC<{
       displayStreamRef.current.getTracks().forEach((t) => t.stop());
       displayStreamRef.current = null;
     }
+    screenFrameDecodingRef.current = false;
+    screenFrameLatestUrlRef.current = null;
+    screenShareRenegotiatingRef.current = false;
 
     if (dataChannelRef.current) {
       try {
@@ -929,6 +1194,7 @@ export const PrivateCall: React.FC<{
           window.GChautariAndroid?.setCallAudioMode?.(false, false);
         }
         window.GChautariAndroid?.keepScreenOn?.(false);
+        window.GChautariAndroid?.setActiveAudioCall?.(false);
         window.GChautariAndroid?.setActiveVideoCall?.(false);
         window.GChautariAndroid?.stopCallService?.();
       }
@@ -952,6 +1218,15 @@ export const PrivateCall: React.FC<{
     dc.onclose = () => {
       if (dataChannelRef.current === dc) dataChannelRef.current = null;
     };
+  };
+
+  const findVideoSender = (pc: RTCPeerConnection | null): RTCRtpSender | null => {
+    if (!pc) return null;
+    const byTransceiver = pc
+      .getTransceivers()
+      .find((t) => t.sender?.track?.kind === "video" || t.receiver?.track?.kind === "video");
+    if (byTransceiver?.sender) return byTransceiver.sender;
+    return pc.getSenders().find((s) => s.track?.kind === "video") || null;
   };
 
   const makePeer = (callId: string, _callMode: Mode, remoteUid: string, isCaller: boolean) => {
@@ -978,14 +1253,84 @@ export const PrivateCall: React.FC<{
       }
     };
     pc.ontrack = (event) => {
-      let stream = event.streams[0];
-      if (!stream) {
-        stream = remoteRef.current || new MediaStream();
-        stream.addTrack(event.track);
+      const baseStream = event.streams?.[0] || remoteRef.current || new MediaStream();
+      if (!baseStream.getTracks().includes(event.track)) {
+        baseStream.addTrack(event.track);
       }
-      remoteRef.current = stream;
-      setRemoteStream(stream);
+      const refreshRemoteStream = () => {
+        if (callRef.current?.id !== callId) return;
+        const nextStream = new MediaStream(baseStream.getTracks());
+        remoteRef.current = nextStream;
+        setRemoteStream(nextStream);
+        try {
+          window.GChautariAndroid?.reapplyAudioRoute?.();
+        } catch {}
+      };
+      refreshRemoteStream();
+      event.track.onunmute = refreshRemoteStream;
+      event.track.onended = refreshRemoteStream;
     };
+    const scheduleIceRecovery = (immediate = false) => {
+      if (peerRef.current !== pc || callRef.current?.id !== callId) return;
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") return;
+      if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+      const attempt = iceRestartAttemptsRef.current;
+      const backoffTable = [400, 2200, 4500, 8000, 12000, 15000];
+      const baseDelay = immediate
+        ? 250
+        : callRef.current?.role === "callee" && attempt === 0
+          ? pc.iceConnectionState === "failed"
+            ? 1400
+            : 5200
+          : backoffTable[Math.min(attempt, backoffTable.length - 1)];
+
+      recoveryTimerRef.current = setTimeout(async () => {
+        const active = callRef.current;
+        if (!active || active.id !== callId || peerRef.current !== pc) return;
+        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") return;
+        iceRestartAttemptsRef.current += 1;
+        setNotice("नेटवर्क कमजोर छ — कल पुनः जडान हुँदैछ…");
+        try {
+          if (
+            Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
+            iceServersRef.current.length <= 2
+          ) {
+            await loadIceServers();
+            try {
+              pc.setConfiguration({ iceServers: iceServersRef.current, iceCandidatePoolSize: 4 });
+            } catch {}
+          }
+          if (pc.signalingState !== "stable") {
+            try {
+              await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
+            } catch {}
+          }
+          const offer = await pc.createOffer({ iceRestart: true });
+          await pc.setLocalDescription(offer);
+          await signal({
+            type: "restart",
+            callId: active.id,
+            toUid: active.remoteUid,
+            mode: active.mode,
+            payload: pc.localDescription,
+          });
+        } catch {
+        } finally {
+          // Never auto-hangup an active call: keep retrying cleanly until network recovers or user hangs up.
+          const currentPeer = peerRef.current;
+          if (
+            callRef.current?.id === callId &&
+            currentPeer === pc &&
+            currentPeer.iceConnectionState !== "connected" &&
+            currentPeer.iceConnectionState !== "completed"
+          ) {
+            scheduleIceRecovery(false);
+          }
+        }
+      }, baseDelay);
+    };
+    scheduleIceRecoveryRef.current = scheduleIceRecovery;
+
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
         if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
@@ -994,50 +1339,28 @@ export const PrivateCall: React.FC<{
         clearTimer();
         if (callRef.current && !callRef.current.startedAt) callRef.current.startedAt = Date.now();
         setPhase("connected");
+        setNotice((prev) => (prev.includes("नेटवर्क") || prev.includes("पुनः जडान") ? "" : prev));
+        try {
+          window.GChautariAndroid?.reapplyAudioRoute?.();
+        } catch {}
         return;
       }
       if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
-        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
-        recoveryTimerRef.current = setTimeout(async () => {
-          const active = callRef.current;
-          if (!active || active.role !== "caller" || peerRef.current !== pc || iceRestartAttemptsRef.current >= 2) return;
-          iceRestartAttemptsRef.current += 1;
-          try {
-            if (
-              Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
-              iceServersRef.current.length <= 2
-            ) {
-              await loadIceServers();
-              try {
-                pc.setConfiguration({ iceServers: iceServersRef.current, iceCandidatePoolSize: 4 });
-              } catch {}
-            }
-            const offer = await pc.createOffer({ iceRestart: true });
-            await pc.setLocalDescription(offer);
-            await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: active.mode, payload: pc.localDescription });
-            setPhase("connecting");
-            clearTimer();
-            timeoutRef.current = setTimeout(() => {
-              if (callRef.current?.id === active.id && peerRef.current?.connectionState !== "connected") {
-                void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "reconnect_failed" }).catch(() => {});
-                cleanup();
-                setNotice("नेटवर्क पुनः जडान हुन सकेन। कल समाप्त भयो।");
-              }
-            }, 15000);
-          } catch {
-            setNotice("नेटवर्क पुनः जडान हुन सकेन। कल काटेर फेरि प्रयास गर्नुहोस्।");
-          }
-        }, pc.iceConnectionState === "failed" ? 300 : 6500);
+        scheduleIceRecovery(false);
       }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
+        if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = null;
+        iceRestartAttemptsRef.current = 0;
         clearTimer();
         if (callRef.current && !callRef.current.startedAt) callRef.current.startedAt = Date.now();
         setPhase("connected");
-      } else if (pc.connectionState === "failed") {
-        setNotice("नेटवर्क कमजोर भयो। पुनः जडान प्रयास हुँदैछ…");
-      } else if (pc.connectionState === "closed") {
+        setNotice((prev) => (prev.includes("नेटवर्क") || prev.includes("पुनः जडान") ? "" : prev));
+      } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+        scheduleIceRecovery(pc.connectionState === "failed");
+      } else if (pc.connectionState === "closed" && peerRef.current === pc && !callRef.current?.startedAt) {
         cleanup();
       }
     };
@@ -1082,8 +1405,12 @@ export const PrivateCall: React.FC<{
       }
       callCancelledRef.current = false;
       activeCallFriendUid = friend.uid;
-      window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false, peerUid: friend.uid } }));
       const incomingMode = incoming.mode || "audio";
+      window.dispatchEvent(
+        new CustomEvent("khelghar:call-state", {
+          detail: { active: true, connected: false, expanded: true, mode: incomingMode, peerUid: friend.uid },
+        })
+      );
       callRef.current = { id: incoming.callId, mode: incomingMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
       offerRef.current = incoming.payload as RTCSessionDescriptionInit;
       iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
@@ -1126,31 +1453,46 @@ export const PrivateCall: React.FC<{
       return;
     }
 
-    if (incoming.type === "restart" && active.role === "callee" && incoming.payload && peerRef.current) {
-      void peerRef.current
-        .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
-        .then(flushIce)
-        .then(async () => {
-          const answer = await peerRef.current!.createAnswer();
-          await peerRef.current!.setLocalDescription(answer);
+    if (incoming.type === "restart" && incoming.payload && peerRef.current) {
+      const pc = peerRef.current;
+      const polite = currentUser.uid < active.remoteUid;
+      const offerCollision = pc.signalingState !== "stable";
+      if (!polite && offerCollision) return;
+      void (async () => {
+        try {
+          if (offerCollision && pc.signalingState === "have-local-offer") {
+            await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
+          }
+          await pc.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit);
+          await flushIce();
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
           await signal({
             type: "answer",
             callId: active.id,
             toUid: active.remoteUid,
             mode: active.mode,
-            payload: peerRef.current!.localDescription,
+            payload: pc.localDescription,
           });
-        })
-        .catch(() => setNotice("नेटवर्क पुनः जडान गर्न सकिएन।"));
-    } else if (incoming.type === "answer" && active.role === "caller" && incoming.payload && peerRef.current) {
-      void peerRef.current
-        .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
-        .then(flushIce)
-        .then(() => setPhase("connecting"))
-        .catch(() => {
-          setNotice("कलको जवाफ बुझ्न सकिएन।");
-          cleanup();
-        });
+        } catch {
+          setNotice("नेटवर्क पुनः जडान गर्न सकिएन।");
+        }
+      })();
+    } else if (incoming.type === "answer" && incoming.payload && peerRef.current) {
+      if (peerRef.current.signalingState === "have-local-offer") {
+        void peerRef.current
+          .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
+          .then(flushIce)
+          .then(() => setPhase((prev) => (prev === "connected" ? prev : "connecting")))
+          .catch(() => {
+            if (callRef.current?.startedAt) {
+              scheduleIceRecoveryRef.current?.(true);
+            } else {
+              setNotice("कलको जवाफ बुझ्न सकिएन।");
+              cleanup();
+            }
+          });
+      }
     } else if (incoming.type === "ice" && incoming.payload) {
       const candidate = incoming.payload as RTCIceCandidateInit;
       if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
@@ -1202,12 +1544,14 @@ export const PrivateCall: React.FC<{
     const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, (packet) => signalHandlerRef.current(packet));
     const onNativeCallAction = (event: Event) => {
       const detail = (event as CustomEvent<{ callId?: string; peerUid?: string; action?: string; at?: number }>).detail;
-      if (!detail || !detail.callId) return;
-      if (detail.action === "hangup_call" && callRef.current?.id === detail.callId) {
-        hangUpRef.current?.();
+      if (!detail || !detail.action) return;
+      if (detail.action === "hangup_call") {
+        if (!detail.callId || callRef.current?.id === detail.callId) {
+          hangUpRef.current?.();
+        }
         return;
       }
-      if (detail.action !== "accept_call") return;
+      if (detail.action !== "accept_call" || !detail.callId) return;
       if (callRef.current?.id === detail.callId && callRef.current.role === "callee" && offerRef.current) {
         window.__gchautariPendingCallAction = null;
         void acceptCallRef.current?.();
@@ -1234,17 +1578,93 @@ export const PrivateCall: React.FC<{
 
   // Native Android MediaProjection Screen Capture Listener
   useEffect(() => {
+    const attachTrackAndMaybeRenegotiate = async (track: MediaStreamTrack, stream: MediaStream) => {
+      const pc = peerRef.current;
+      const active = callRef.current;
+      if (!pc || !active) return;
+
+      const sender = findVideoSender(pc);
+      const matchingTransceiver = sender
+        ? pc.getTransceivers().find((t) => t.sender === sender)
+        : pc.getTransceivers().find((t) => t.receiver?.track?.kind === "video");
+
+      if (sender) {
+        const needsDirectionUpgrade =
+          matchingTransceiver &&
+          matchingTransceiver.direction !== "sendrecv" &&
+          matchingTransceiver.direction !== "sendonly";
+        if (matchingTransceiver && needsDirectionUpgrade) {
+          try {
+            matchingTransceiver.direction = "sendrecv";
+          } catch {}
+        }
+        await sender.replaceTrack(track).catch(() => {});
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings?.length) params.encodings = [{}];
+          params.degradationPreference = "maintain-resolution";
+          params.encodings[0].maxBitrate = 1_500_000;
+          params.encodings[0].maxFramerate = 24;
+          params.encodings[0].scaleResolutionDownBy = 1;
+          void sender.setParameters(params).catch(() => {});
+        } catch {}
+
+        if (!needsDirectionUpgrade) return;
+        if (screenShareRenegotiatingRef.current) return;
+        screenShareRenegotiatingRef.current = true;
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          await signal({
+            type: "restart",
+            callId: active.id,
+            toUid: active.remoteUid,
+            mode: active.mode,
+            payload: pc.localDescription,
+          });
+        } catch {
+        } finally {
+          screenShareRenegotiatingRef.current = false;
+        }
+        return;
+      }
+
+      if (screenShareRenegotiatingRef.current) return;
+      screenShareRenegotiatingRef.current = true;
+      try {
+        pc.addTrack(track, stream);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await signal({
+          type: "restart",
+          callId: active.id,
+          toUid: active.remoteUid,
+          mode: active.mode,
+          payload: pc.localDescription,
+        });
+      } catch {
+      } finally {
+        screenShareRenegotiatingRef.current = false;
+      }
+    };
+
     const onNativeScreenState = (evt: Event) => {
       const detail = (evt as CustomEvent<{ sharing?: boolean; error?: string }>).detail;
       if (detail?.error) {
         setNotice(detail.error);
         setIsScreenSharing(false);
+        try {
+          window.GChautariAndroid?.setActiveScreenShare?.(false);
+        } catch {}
         return;
       }
       if (detail?.sharing === false) {
         void stopScreenShare(true);
       } else if (detail?.sharing === true) {
         setIsScreenSharing(true);
+        try {
+          window.GChautariAndroid?.setActiveScreenShare?.(true);
+        } catch {}
         const active = callRef.current;
         if (active) {
           void signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: true } }).catch(() => {});
@@ -1252,52 +1672,105 @@ export const PrivateCall: React.FC<{
       }
     };
 
-    const onNativeFrame = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ dataUrl?: string; width?: number; height?: number }>).detail;
-      if (!detail?.dataUrl || !peerRef.current) return;
+    const pumpNextFrame = () => {
+      const nextUrl = screenFrameLatestUrlRef.current;
+      if (!nextUrl || screenFrameDecodingRef.current) return;
+      screenFrameLatestUrlRef.current = null;
+      screenFrameDecodingRef.current = true;
+      if (!screenFrameImgRef.current) {
+        screenFrameImgRef.current = new Image();
+      }
+      const img = screenFrameImgRef.current;
+      img.onload = () => {
+        screenFrameDecodingRef.current = false;
+        const canvas = screenCanvasRef.current;
+        const ctx = canvas?.getContext("2d");
+        if (canvas && ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const videoTrack = displayStreamRef.current?.getVideoTracks()[0] as
+            | (MediaStreamTrack & { requestFrame?: () => void })
+            | undefined;
+          try {
+            videoTrack?.requestFrame?.();
+          } catch {}
+        }
+        if (screenFrameLatestUrlRef.current) pumpNextFrame();
+      };
+      img.onerror = () => {
+        screenFrameDecodingRef.current = false;
+        if (screenFrameLatestUrlRef.current) pumpNextFrame();
+      };
+      img.src = nextUrl;
+    };
+
+    const handleNativeScreenFrame = (dataUrl: string, rawWidth?: number, rawHeight?: number) => {
+      if (!dataUrl || !peerRef.current) return;
       if (!screenCanvasRef.current) {
         screenCanvasRef.current = document.createElement("canvas");
       }
       const canvas = screenCanvasRef.current;
-      const w = Math.max(240, detail.width || 480);
-      const h = Math.max(240, detail.height || 854);
-      if (canvas.width !== w || canvas.height !== h) {
+      const w = Math.max(240, rawWidth || 540);
+      const h = Math.max(240, rawHeight || 960);
+      const existingTrack = displayStreamRef.current?.getVideoTracks()[0];
+      if (canvas.width !== w || canvas.height !== h || !existingTrack || existingTrack.readyState !== "live") {
         canvas.width = w;
         canvas.height = h;
-        const stream = (canvas as HTMLCanvasElement & { captureStream: (fps: number) => MediaStream }).captureStream(12);
-        const track = stream.getVideoTracks()[0];
-        const sender = peerRef.current.getSenders().find((s) => s.track?.kind === "video");
-        if (track && sender) {
-          displayStreamRef.current?.getTracks().forEach((t) => t.stop());
-          displayStreamRef.current = stream;
-          void sender.replaceTrack(track).catch(() => {});
+        const captureFn = (canvas as HTMLCanvasElement & { captureStream?: (fps: number) => MediaStream }).captureStream;
+        if (captureFn) {
+          let stream = captureFn.call(canvas, 0);
+          let track = stream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
+          if (!track || typeof track.requestFrame !== "function") {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = captureFn.call(canvas, 18);
+            track = stream.getVideoTracks()[0];
+          }
+          if (track) {
+            track.contentHint = "detail";
+            displayStreamRef.current?.getTracks().forEach((t) => t.stop());
+            displayStreamRef.current = stream;
+            void attachTrackAndMaybeRenegotiate(track, stream);
+          }
         }
       }
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      };
-      img.src = detail.dataUrl;
+      screenFrameLatestUrlRef.current = dataUrl;
+      pumpNextFrame();
     };
 
+    const onNativeFrame = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ dataUrl?: string; width?: number; height?: number }>).detail;
+      if (detail?.dataUrl) {
+        handleNativeScreenFrame(detail.dataUrl, detail.width, detail.height);
+      }
+    };
+
+    window.__gchautariOnScreenFrame = handleNativeScreenFrame;
     window.addEventListener("khelghar:native-screen-state", onNativeScreenState);
     window.addEventListener("khelghar:native-screen-frame", onNativeFrame);
     return () => {
+      if (window.__gchautariOnScreenFrame === handleNativeScreenFrame) {
+        delete window.__gchautariOnScreenFrame;
+      }
       window.removeEventListener("khelghar:native-screen-state", onNativeScreenState);
       window.removeEventListener("khelghar:native-screen-frame", onNativeFrame);
     };
   }, []);
 
   useEffect(() => {
-    const useAudioElement = mode === "audio" || (mode === "video" && isMinimized && !inPiP);
+    const showVideoStage = mode === "video" || peerScreenSharing || isScreenSharing;
+    const useAudioElement = !showVideoStage || (!inPiP && (isMinimized || pageHidden));
     if (remoteVideoRef.current && remoteStream) {
       if (remoteVideoRef.current.srcObject !== remoteStream) {
         remoteVideoRef.current.srcObject = remoteStream;
       }
       remoteVideoRef.current.muted = audioInterrupted || useAudioElement;
-      void remoteVideoRef.current.play().catch(() => {});
+      void remoteVideoRef.current
+        .play()
+        .then(() => {
+          if (!useAudioElement && !audioInterrupted) setAudioNeedsTap(false);
+        })
+        .catch(() => {
+          if (!useAudioElement && !audioInterrupted) setAudioNeedsTap(true);
+        });
     }
     if (remoteAudioRef.current) {
       const targetSrc = useAudioElement ? remoteStream : null;
@@ -1310,17 +1783,31 @@ export const PrivateCall: React.FC<{
           .play()
           .then(() => setAudioNeedsTap(false))
           .catch(() => setAudioNeedsTap(true));
-      } else {
+      } else if (!showVideoStage) {
         setAudioNeedsTap(false);
       }
     }
-  }, [remoteStream, phase, mode, isMinimized, inPiP, audioInterrupted]);
+  }, [remoteStream, phase, mode, isMinimized, inPiP, pageHidden, audioInterrupted, peerScreenSharing, isScreenSharing]);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) {
-      localVideoRef.current.srcObject = localStream;
+      if (localVideoRef.current.srcObject !== localStream) {
+        localVideoRef.current.srcObject = localStream;
+      }
+      void localVideoRef.current.play().catch(() => {});
     }
-  }, [localStream, phase, isMinimized, inPiP]);
+  }, [
+    localStream,
+    phase,
+    mode,
+    isMinimized,
+    inPiP,
+    isImmersive,
+    hideControlsInImmersive,
+    cameraOff,
+    isScreenSharing,
+    peerScreenSharing,
+  ]);
 
   useEffect(() => {
     if (phase !== "connected") return;
@@ -1354,10 +1841,17 @@ export const PrivateCall: React.FC<{
             try {
               const params = sender.getParameters();
               if (!params.encodings?.length) params.encodings = [{}];
-              params.degradationPreference = "maintain-framerate";
-              params.encodings[0].maxBitrate = poor ? 180_000 : moderate ? 450_000 : 1_200_000;
-              params.encodings[0].maxFramerate = poor ? 12 : moderate ? 18 : 24;
-              params.encodings[0].scaleResolutionDownBy = poor ? 3 : moderate ? 2 : 1;
+              if (isScreenSharingRef.current) {
+                params.degradationPreference = "maintain-resolution";
+                params.encodings[0].maxBitrate = poor ? 450_000 : moderate ? 900_000 : 1_500_000;
+                params.encodings[0].maxFramerate = poor ? 10 : moderate ? 16 : 24;
+                params.encodings[0].scaleResolutionDownBy = 1;
+              } else {
+                params.degradationPreference = "maintain-framerate";
+                params.encodings[0].maxBitrate = poor ? 180_000 : moderate ? 450_000 : 1_200_000;
+                params.encodings[0].maxFramerate = poor ? 12 : moderate ? 18 : 24;
+                params.encodings[0].scaleResolutionDownBy = poor ? 3 : moderate ? 2 : 1;
+              }
               void sender.setParameters(params).catch(() => {});
             } catch {}
           }
@@ -1469,13 +1963,20 @@ export const PrivateCall: React.FC<{
     try {
       window.GChautariAndroid?.reportOutgoingCallTelecom?.(callId, chatId, friend.uid, friend.displayName, callMode);
     } catch {}
-    window.dispatchEvent(new CustomEvent("khelghar:call-state", { detail: { active: true, connected: false, peerUid: friend.uid } }));
+    window.dispatchEvent(
+      new CustomEvent("khelghar:call-state", {
+        detail: { active: true, connected: false, expanded: true, mode: callMode, peerUid: friend.uid },
+      })
+    );
 
     try {
-      const [stream] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
+      const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
       if (callCancelledRef.current || callRef.current?.id !== callId) {
         stream.getTracks().forEach((track) => track.stop());
         return;
+      }
+      if (videoFallbackAudioOnly) {
+        setNotice("क्यामेरा नखुलेकाले अडियो मोडमा कल सुरु हुँदैछ।");
       }
       localRef.current = stream;
       setLocalStream(stream);
@@ -1532,10 +2033,13 @@ export const PrivateCall: React.FC<{
     clearTimer();
     setPhase("connecting");
     try {
-      const [stream] = await Promise.all([getCallMedia(active.mode), loadIceServers()]);
+      const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(active.mode), loadIceServers()]);
       if (callCancelledRef.current || callRef.current?.id !== active.id) {
         stream.getTracks().forEach((track) => track.stop());
         return;
+      }
+      if (videoFallbackAudioOnly) {
+        setNotice("तपाईंको क्यामेरा नखुलेकाले अडियोबाट जडान हुँदैछ।");
       }
       localRef.current = stream;
       setLocalStream(stream);
@@ -1553,12 +2057,15 @@ export const PrivateCall: React.FC<{
         payload: pc.localDescription,
       });
       timeoutRef.current = setTimeout(() => {
-        if (callRef.current?.id === active.id && peerRef.current?.connectionState !== "connected") {
-          void signal({ type: "end", callId: active.id, toUid: active.remoteUid, reason: "connect_timeout" }).catch(() => {});
-          cleanup();
-          setNotice("कल जडान हुन सकेन।");
+        const cur = peerRef.current;
+        const isAlive =
+          cur?.connectionState === "connected" ||
+          cur?.iceConnectionState === "connected" ||
+          cur?.iceConnectionState === "completed";
+        if (callRef.current?.id === active.id && !callRef.current.startedAt && !isAlive) {
+          scheduleIceRecoveryRef.current?.(true);
         }
-      }, 25000);
+      }, 15000);
     } catch (error) {
       if (!callCancelledRef.current) {
         void signal({ type: "reject", callId: active.id, toUid: active.remoteUid, reason: "media_error" }).catch(() => {});
@@ -1604,8 +2111,9 @@ export const PrivateCall: React.FC<{
     setIsImmersive(next);
     setHideControlsInImmersive(false);
     try {
-      window.GChautariAndroid?.setImmersiveMode?.(next);
-      if (next && callContainerRef.current?.requestFullscreen && !document.fullscreenElement) {
+      if (window.GChautariAndroid?.setImmersiveMode) {
+        window.GChautariAndroid.setImmersiveMode(next);
+      } else if (next && callContainerRef.current?.requestFullscreen && !document.fullscreenElement) {
         await callContainerRef.current.requestFullscreen().catch(() => {});
       } else if (!next && document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
@@ -1635,18 +2143,57 @@ export const PrivateCall: React.FC<{
       return;
     }
     try {
-      const displayStream = await navMedia.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 24 } }, audio: false });
+      const displayStream = await navMedia.getDisplayMedia({ video: { frameRate: { ideal: 18, max: 24 } }, audio: false });
       const screenTrack = displayStream.getVideoTracks()[0];
-      const sender = peerRef.current?.getSenders().find((s) => s.track?.kind === "video");
-      if (!screenTrack || !sender) {
+      const pc = peerRef.current;
+      if (!screenTrack || !pc) {
         displayStream.getTracks().forEach((t) => t.stop());
         throw new Error("भिडियो च्यानल उपलब्ध छैन।");
       }
+      screenTrack.contentHint = "detail";
       displayStreamRef.current = displayStream;
       screenTrack.onended = () => {
         void stopScreenShare(false);
       };
-      await sender.replaceTrack(screenTrack);
+      const sender = findVideoSender(pc);
+      const matchingTransceiver = sender
+        ? pc.getTransceivers().find((t) => t.sender === sender)
+        : pc.getTransceivers().find((t) => t.receiver?.track?.kind === "video");
+
+      if (sender) {
+        const needsDirectionUpgrade =
+          matchingTransceiver &&
+          matchingTransceiver.direction !== "sendrecv" &&
+          matchingTransceiver.direction !== "sendonly";
+        if (matchingTransceiver && needsDirectionUpgrade) {
+          try {
+            matchingTransceiver.direction = "sendrecv";
+          } catch {}
+        }
+        await sender.replaceTrack(screenTrack);
+        if (needsDirectionUpgrade) {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          await signal({
+            type: "restart",
+            callId: active.id,
+            toUid: active.remoteUid,
+            mode: active.mode,
+            payload: pc.localDescription,
+          });
+        }
+      } else {
+        pc.addTrack(screenTrack, displayStream);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await signal({
+          type: "restart",
+          callId: active.id,
+          toUid: active.remoteUid,
+          mode: active.mode,
+          payload: pc.localDescription,
+        });
+      }
       setIsScreenSharing(true);
       await signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: true } }).catch(() => {});
     } catch (error) {
@@ -1661,6 +2208,8 @@ export const PrivateCall: React.FC<{
         window.GChautariAndroid?.setActiveScreenShare?.(false);
       } catch {}
     }
+    screenFrameDecodingRef.current = false;
+    screenFrameLatestUrlRef.current = null;
     if (displayStreamRef.current) {
       displayStreamRef.current.getTracks().forEach((t) => t.stop());
       displayStreamRef.current = null;
@@ -1669,25 +2218,47 @@ export const PrivateCall: React.FC<{
     const active = callRef.current;
     if (active) {
       void signal({ type: "screen_state", callId: active.id, toUid: active.remoteUid, payload: { sharing: false } }).catch(() => {});
+      const sender = findVideoSender(peerRef.current);
       if (active.mode === "video" && peerRef.current && navigator.mediaDevices?.getUserMedia) {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          pendingCameraRestoreRef.current = true;
+          if (sender) await sender.replaceTrack(null).catch(() => {});
+          return;
+        }
         try {
-          const camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: isFrontCamera ? "user" : "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-            audio: false,
-          });
-          const newCamTrack = camStream.getVideoTracks()[0];
-          const sender = peerRef.current.getSenders().find((s) => s.track?.kind === "video");
+          let camStream: MediaStream | null = null;
+          try {
+            camStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: isFrontCameraRef.current ? "user" : "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+              audio: false,
+            });
+          } catch {
+            camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
+          const newCamTrack = camStream?.getVideoTracks()[0];
           if (newCamTrack && sender) {
-            newCamTrack.enabled = !cameraOff;
+            pendingCameraRestoreRef.current = false;
+            newCamTrack.enabled = !cameraOffRef.current;
             localRef.current?.getVideoTracks().forEach((t) => {
               localRef.current?.removeTrack(t);
               t.stop();
             });
             localRef.current?.addTrack(newCamTrack);
             await sender.replaceTrack(newCamTrack);
-            if (localRef.current) setLocalStream(new MediaStream(localRef.current.getTracks()));
+            if (localRef.current) {
+              const updated = new MediaStream(localRef.current.getTracks());
+              setLocalStream(updated);
+              if (localVideoRef.current) {
+                localVideoRef.current.srcObject = updated;
+                void localVideoRef.current.play().catch(() => {});
+              }
+            }
           }
-        } catch {}
+        } catch {
+          pendingCameraRestoreRef.current = true;
+        }
+      } else if (sender) {
+        await sender.replaceTrack(null).catch(() => {});
       }
     }
   };
@@ -1885,29 +2456,147 @@ export const PrivateCall: React.FC<{
   };
 
   const switchCamera = async () => {
-    triggerHaptic("medium");
+    if (cameraFlippingRef.current || isScreenSharing) return;
     const currentStream = localRef.current;
-    const currentTrack = currentStream?.getVideoTracks()[0];
-    const sender = peerRef.current?.getSenders().find((item) => item.track?.kind === "video");
-    if (!currentTrack || !sender || !navigator.mediaDevices?.getUserMedia) return;
+    const pc = peerRef.current;
+    const sender = findVideoSender(pc);
+    if (!currentStream || !navigator.mediaDevices?.getUserMedia) return;
+
+    cameraFlippingRef.current = true;
+    triggerHaptic("medium");
+
+    const currentTrack = currentStream.getVideoTracks()[0];
+    const currentSettings = currentTrack?.getSettings?.() || {};
+    const currentDeviceId = currentSettings.deviceId || "";
+    const currentFacing = currentSettings.facingMode;
+    const nextFront =
+      currentFacing === "environment" ? true : currentFacing === "user" ? false : !isFrontCameraRef.current;
+    const nextFacing = nextFront ? "user" : "environment";
+
+    let targetDeviceId = "";
     try {
-      const nextFront = !isFrontCamera;
-      const nextFacing = nextFront ? "user" : "environment";
-      const replacementStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+      const wantBackRegex = /back|rear|environment/i;
+      const wantFrontRegex = /front|user|selfie|facetime/i;
+      const preferred = videoInputs.find((d) =>
+        d.deviceId !== currentDeviceId && (nextFront ? wantFrontRegex.test(d.label) : wantBackRegex.test(d.label))
+      );
+      const other = videoInputs.find((d) => d.deviceId !== currentDeviceId);
+      targetDeviceId = preferred?.deviceId || other?.deviceId || "";
+    } catch {}
+
+    // Android Camera2/WebView locks the active camera hardware until its track is stopped first.
+    if (currentTrack) {
+      try {
+        currentStream.removeTrack(currentTrack);
+        currentTrack.stop();
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    }
+
+    const attempts: MediaStreamConstraints[] = [
+      ...(targetDeviceId
+        ? [
+            {
+              video: {
+                deviceId: { exact: targetDeviceId },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 24, max: 30 },
+              },
+              audio: false,
+            } as MediaStreamConstraints,
+            { video: { deviceId: { exact: targetDeviceId } }, audio: false } as MediaStreamConstraints,
+          ]
+        : []),
+      {
+        video: {
+          facingMode: { exact: nextFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
         audio: false,
-      });
-      const replacementTrack = replacementStream.getVideoTracks()[0];
-      if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
-      replacementTrack.enabled = !cameraOff;
-      await sender.replaceTrack(replacementTrack);
-      currentStream.removeTrack(currentTrack);
-      currentTrack.stop();
-      currentStream.addTrack(replacementTrack);
-      setIsFrontCamera(nextFront);
-      setLocalStream(new MediaStream(currentStream.getTracks()));
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "क्यामेरा बदल्न सकिएन।");
+      },
+      { video: { facingMode: { exact: nextFacing } }, audio: false },
+      { video: { facingMode: { ideal: nextFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+    ];
+
+    let replacementStream: MediaStream | null = null;
+    let lastError: unknown = null;
+    for (const constraints of attempts) {
+      try {
+        replacementStream = await navigator.mediaDevices.getUserMedia(constraints);
+        const track = replacementStream.getVideoTracks()[0];
+        if (track) break;
+        replacementStream.getTracks().forEach((t) => t.stop());
+        replacementStream = null;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    try {
+      if (replacementStream) {
+        const replacementTrack = replacementStream.getVideoTracks()[0];
+        if (!replacementTrack) throw new Error("अर्को क्यामेरा भेटिएन।");
+        replacementTrack.enabled = !cameraOffRef.current;
+        if (sender) {
+          await sender.replaceTrack(replacementTrack);
+        }
+        currentStream.addTrack(replacementTrack);
+        const newSettings = replacementTrack.getSettings?.() || {};
+        const actualFront =
+          newSettings.facingMode === "user"
+            ? true
+            : newSettings.facingMode === "environment"
+              ? false
+              : /back|rear|environment/i.test(replacementTrack.label || "")
+                ? false
+                : /front|user|selfie/i.test(replacementTrack.label || "")
+                  ? true
+                  : nextFront;
+        setIsFrontCamera(actualFront);
+        const updatedStream = new MediaStream(currentStream.getTracks());
+        setLocalStream(updatedStream);
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = updatedStream;
+          void localVideoRef.current.play().catch(() => {});
+        }
+        return;
+      }
+
+      // Restore previous camera if switching hardware failed so the video feed is not lost.
+      try {
+        const restoreStream = await navigator.mediaDevices.getUserMedia({
+          video: currentDeviceId
+            ? { deviceId: { exact: currentDeviceId } }
+            : { facingMode: { ideal: currentFacing === "environment" ? "environment" : "user" } },
+          audio: false,
+        });
+        const restoreTrack = restoreStream.getVideoTracks()[0];
+        if (restoreTrack) {
+          restoreTrack.enabled = !cameraOffRef.current;
+          if (sender) await sender.replaceTrack(restoreTrack).catch(() => {});
+          currentStream.addTrack(restoreTrack);
+          const restored = new MediaStream(currentStream.getTracks());
+          setLocalStream(restored);
+          if (localVideoRef.current) {
+            localVideoRef.current.srcObject = restored;
+            void localVideoRef.current.play().catch(() => {});
+          }
+        }
+      } catch {
+        pendingCameraRestoreRef.current = true;
+      }
+      setNotice(
+        lastError instanceof Error && !lastError.message.includes("denied")
+          ? "पछाडिको क्यामेरा खुल्न सकेन, फेरि प्रयास गर्नुहोस्।"
+          : mediaErrorMessage(lastError)
+      );
+    } finally {
+      cameraFlippingRef.current = false;
     }
   };
 
@@ -1952,6 +2641,8 @@ export const PrivateCall: React.FC<{
         : phase === "connected"
           ? formatTime(elapsed)
           : "जडान हुँदैछ…";
+
+  const showVideoStage = mode === "video" || peerScreenSharing || isScreenSharing;
 
   return (
     <div className={backgroundOnly ? "contents" : "flex shrink-0 items-center gap-1"}>
@@ -2003,7 +2694,7 @@ export const PrivateCall: React.FC<{
                 ? "fixed inset-0 z-[14000] bg-black"
                 : isMinimized
                   ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[14000] flex justify-center"
-                  : "fixed inset-0 z-[14000] flex items-center justify-center bg-black/95 " + (isImmersive || mode === "video" ? "p-0" : "sm:p-4")
+                  : "fixed inset-0 z-[14000] flex items-center justify-center bg-black/95 " + (isImmersive || showVideoStage ? "p-0" : "sm:p-4")
             }
           >
             <div
@@ -2015,7 +2706,7 @@ export const PrivateCall: React.FC<{
                     ? "max-w-md rounded-2xl border border-emerald-400/35 bg-[#121D2B]/95 backdrop-blur-xl"
                     : isImmersive
                       ? "h-full"
-                      : mode === "video"
+                      : showVideoStage
                         ? "h-full bg-black sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15"
                         : "h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:h-[min(92dvh,800px)] sm:max-w-md sm:rounded-3xl sm:border sm:border-white/15 sm:pt-0 sm:pb-0")
               }
@@ -2086,7 +2777,7 @@ export const PrivateCall: React.FC<{
                   <div
                     className={
                       "absolute left-0 right-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3 pb-6 " +
-                      (mode === "video" && !isImmersive
+                      (showVideoStage && !isImmersive
                         ? "pt-[max(0.75rem,var(--gchautari-video-safe-top,env(safe-area-inset-top,0px)))]"
                         : "pt-3")
                     }
@@ -2101,7 +2792,7 @@ export const PrivateCall: React.FC<{
                       >
                         <Minimize2 className="h-4 w-4" />
                       </button>
-                      {mode === "video" && window.GChautariAndroid?.enterVideoPiP && (
+                      {showVideoStage && window.GChautariAndroid?.enterVideoPiP && (
                         <button
                           type="button"
                           onClick={() => window.GChautariAndroid?.enterVideoPiP?.()}
@@ -2116,10 +2807,16 @@ export const PrivateCall: React.FC<{
 
                     <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/90 backdrop-blur-md">
                       <Lock className="h-3 w-3 text-emerald-400" />
-                      <span>{peerScreenSharing ? "Screen Share हेरिँदैछ" : "G Chautari सुरक्षित कल"}</span>
+                      <span>
+                        {peerScreenSharing
+                          ? "Screen Share हेरिँदैछ"
+                          : isScreenSharing
+                            ? "तपाईंको Screen Share हुँदैछ"
+                            : "G Chautari सुरक्षित कल"}
+                      </span>
                     </div>
 
-                    {mode === "video" ? (
+                    {showVideoStage ? (
                       <button
                         type="button"
                         onClick={() => void toggleImmersive()}
@@ -2156,7 +2853,7 @@ export const PrivateCall: React.FC<{
                   </div>
                 )}
 
-                {mode === "video" ? (
+                {showVideoStage ? (
                   <div
                     className="relative min-h-0 flex-1 bg-black"
                     onClick={() => {
@@ -2204,7 +2901,7 @@ export const PrivateCall: React.FC<{
                       autoPlay
                       playsInline
                       className={
-                        "h-full w-full " +
+                        "relative z-0 h-full w-full " +
                         (peerScreenSharing || remoteRole === "controller" ? "object-contain bg-black" : "object-cover")
                       }
                     />
@@ -2215,8 +2912,8 @@ export const PrivateCall: React.FC<{
                         style={{ left: `${touchRipple.x * 100}%`, top: `${touchRipple.y * 100}%` }}
                       />
                     )}
-                    {!remoteStream && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
+                    {(!remoteStream || (mode === "audio" && !peerScreenSharing)) && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
                         <div className="relative flex items-center justify-center">
                           {(phase === "incoming" || phase === "outgoing") && (
                             <span className="absolute h-36 w-36 animate-ping rounded-full bg-emerald-400/20" />
@@ -2238,22 +2935,39 @@ export const PrivateCall: React.FC<{
                         </div>
                       </div>
                     )}
-                    {localStream && !inPiP && (
-                      <video
-                        ref={localVideoRef}
-                        autoPlay
-                        muted
-                        playsInline
+                    {localStream && mode === "video" && !inPiP && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
                         className={
-                          "absolute right-4 z-10 h-32 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-2xl transition-all " +
+                          "pointer-events-auto absolute right-4 z-30 h-32 w-20 overflow-hidden rounded-2xl border border-white/35 bg-[#0E1621] shadow-2xl transition-all [transform:translateZ(0)] " +
                           (isImmersive && hideControlsInImmersive
-                            ? "bottom-6 "
+                            ? "bottom-6"
                             : phase === "connected"
-                              ? "bottom-44 "
-                              : "bottom-32 ") +
-                          (isFrontCamera && !isScreenSharing ? "-scale-x-100" : "")
+                              ? "bottom-44"
+                              : "bottom-32")
                         }
-                      />
+                      >
+                        <video
+                          ref={localVideoRef}
+                          autoPlay
+                          muted
+                          playsInline
+                          onLoadedMetadata={() => {
+                            void localVideoRef.current?.play().catch(() => {});
+                          }}
+                          className={
+                            "h-full w-full object-cover " +
+                            (isFrontCamera && !isScreenSharing ? "-scale-x-100 " : "") +
+                            (cameraOff ? "opacity-0" : "opacity-100")
+                          }
+                        />
+                        {cameraOff && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#14202E] text-white/80">
+                            <CameraOff className="h-5 w-5 text-slate-300" />
+                            <span className="text-[10px] font-medium">Off</span>
+                          </div>
+                        )}
+                      </div>
                     )}
                     {remoteStream && !inPiP && !(isImmersive && hideControlsInImmersive) && remoteRole === "none" && (
                       <div
@@ -2294,16 +3008,17 @@ export const PrivateCall: React.FC<{
                 )}
 
                 <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-                {audioNeedsTap && mode === "audio" && remoteStream && !inPiP && (
+                {audioNeedsTap && remoteStream && !inPiP && (
                   <button
                     type="button"
                     onClick={() => {
-                      void remoteAudioRef.current
-                        ?.play()
+                      const p1 = remoteAudioRef.current?.srcObject ? remoteAudioRef.current.play() : Promise.resolve();
+                      const p2 = remoteVideoRef.current?.srcObject ? remoteVideoRef.current.play() : Promise.resolve();
+                      void Promise.all([p1, p2])
                         .then(() => setAudioNeedsTap(false))
                         .catch(() => setNotice("आवाज सुन्न फोनको Media Volume खोल्नुहोस्।"));
                     }}
-                    className="absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full bg-amber-500 px-5 py-2.5 text-xs font-bold text-black shadow-xl"
+                    className="absolute bottom-28 left-1/2 z-30 -translate-x-1/2 rounded-full bg-amber-500 px-5 py-2.5 text-xs font-bold text-black shadow-xl"
                   >
                     आवाज सुन्न यहाँ थिच्नुहोस्
                   </button>
@@ -2340,7 +3055,7 @@ export const PrivateCall: React.FC<{
                 {!inPiP && !(isImmersive && hideControlsInImmersive) && (
                   <div
                     className={
-                      mode === "video" && remoteRole !== "controller"
+                      showVideoStage && remoteRole !== "controller"
                         ? "absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3 pt-10 " +
                           (isImmersive
                             ? "pb-6"
@@ -2409,7 +3124,7 @@ export const PrivateCall: React.FC<{
                             </div>
                           </div>
                         )}
-                        {phase === "connected" && (appFeatures?.gamesEnabled !== false || (mode === "video" && (screenShareEnabledByAdmin || remoteHelpEnabledByAdmin))) && (
+                        {phase === "connected" && (appFeatures?.gamesEnabled !== false || screenShareEnabledByAdmin || (mode === "video" && remoteHelpEnabledByAdmin)) && (
                           <div className="flex flex-wrap items-center justify-center gap-2">
                             {appFeatures?.gamesEnabled !== false && (
                               <button
@@ -2424,7 +3139,7 @@ export const PrivateCall: React.FC<{
                                 <span>खेल खेल्नुहोस्</span>
                               </button>
                             )}
-                            {mode === "video" && screenShareEnabledByAdmin && (
+                            {screenShareEnabledByAdmin && (
                               <button
                                 type="button"
                                 onClick={() => void toggleScreenShare()}
@@ -2439,7 +3154,7 @@ export const PrivateCall: React.FC<{
                                 <span>{isScreenSharing ? "Share रोक्नुहोस्" : "Screen Share"}</span>
                               </button>
                             )}
-                            {mode === "video" && remoteHelpEnabledByAdmin && (
+                            {(mode === "video" || peerScreenSharing || isScreenSharing) && remoteHelpEnabledByAdmin && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2592,7 +3307,9 @@ export const PrivateCall: React.FC<{
                             <span className="text-[10px] text-white/70">{muted ? "Muted" : "Mute"}</span>
                           </div>
 
-                          {mode === "video" && localRef.current?.getVideoTracks().length ? (
+                          {mode === "video" &&
+                          !isScreenSharing &&
+                          Boolean(localStream?.getVideoTracks().length || localRef.current?.getVideoTracks().length) ? (
                             <div className="flex flex-col items-center gap-1">
                               <button
                                 type="button"
