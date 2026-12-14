@@ -57,7 +57,45 @@ const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 
 const COMBO_WORDS = ['', '', 'मीठो! Sweet!', 'वाह! Tasty!', 'कमाल! Divine!', 'अद्भुत! Delicious!'];
 
+interface StoredYatraProgress {
+  level: number;
+  stars: number;
+  inventory: Inventory;
+  district: string | null;
+  progress: number;
+}
+
+function readStoredYatraProgress(): StoredYatraProgress {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        level: Number.isFinite(p.level) ? Math.max(1, Math.min(100, p.level)) : 1,
+        stars: Number.isFinite(p.stars) ? Math.max(0, p.stars) : 0,
+        inventory: {
+          hammer: Number.isFinite(p?.inventory?.hammer) ? Math.max(0, p.inventory.hammer) : 2,
+          bomb: Number.isFinite(p?.inventory?.bomb) ? Math.max(0, p.inventory.bomb) : 1,
+          rocket: Number.isFinite(p?.inventory?.rocket) ? Math.max(0, p.inventory.rocket) : 1,
+        },
+        district: typeof p.district === 'string' && p.district ? p.district : null,
+        progress: Number.isFinite(p.progress) ? Math.max(0, Math.min(100, p.progress)) : 0,
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {
+    level: 1,
+    stars: 0,
+    inventory: { hammer: 2, bomb: 1, rocket: 1 },
+    district: null,
+    progress: 0,
+  };
+}
+
 export function JourneyGame({ onExit }: { onExit?: () => void }) {
+  const initialStored = useMemo(() => readStoredYatraProgress(), []);
   const [query, setQuery] = useState('');
   const [district, setDistrict] = useState<District | null>(null);
   const [savedSnapshot, setSavedSnapshot] = useState<{
@@ -65,7 +103,16 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
     level: number;
     stars: number;
     progress: number;
-  } | null>(null);
+  } | null>(() =>
+    initialStored.district
+      ? {
+          district: initialStored.district,
+          level: initialStored.level,
+          stars: initialStored.stars,
+          progress: initialStored.progress,
+        }
+      : null
+  );
 
   const [route, setRoute] = useState<number[][]>([]);
   const [routeIsApproximate, setRouteIsApproximate] = useState(false);
@@ -74,12 +121,12 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const [mapStatus, setMapStatus] = useState('');
   const [loadingRoute, setLoadingRoute] = useState(false);
 
-  const [level, setLevel] = useState(1);
-  const [stars, setStars] = useState(0);
-  const [inventory, setInventory] = useState<Inventory>({ hammer: 2, bomb: 1, rocket: 1 });
-  const [journeyProgress, setJourneyProgress] = useState(0);
+  const [level, setLevel] = useState(initialStored.level);
+  const [stars, setStars] = useState(initialStored.stars);
+  const [inventory, setInventory] = useState<Inventory>(initialStored.inventory);
+  const [journeyProgress, setJourneyProgress] = useState(initialStored.progress);
 
-  const [levelConfig, setLevelConfig] = useState<LevelConfig>(() => buildLevelConfig(1));
+  const [levelConfig, setLevelConfig] = useState<LevelConfig>(() => buildLevelConfig(initialStored.level));
   const [board, setBoard] = useState<BoardState>(createPlayableBoard);
   const [jelly, setJelly] = useState<number[]>(() => new Array(64).fill(0));
   const [score, setScore] = useState(0);
@@ -95,7 +142,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const [won, setWon] = useState(false);
   const [lost, setLost] = useState(false);
   const [earnedStars, setEarnedStars] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => soundFX.muted);
   const [showShop, setShowShop] = useState(false);
 
   // Visual FX states
@@ -125,36 +172,6 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const runTokenRef = useRef(0);
   const dragRef = useRef<{ index: number; x: number; y: number; fired: boolean } | null>(null);
   const suppressNextClickRef = useRef(false);
-
-  // Load saved progress on mount
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (Number.isFinite(p.level)) setLevel(Math.max(1, Math.min(100, p.level)));
-        if (Number.isFinite(p.stars)) setStars(Math.max(0, p.stars));
-        if (p.inventory) {
-          setInventory({
-            hammer: p.inventory.hammer ?? 2,
-            bomb: p.inventory.bomb ?? 1,
-            rocket: p.inventory.rocket ?? 1,
-          });
-        }
-        if (Number.isFinite(p.progress)) setJourneyProgress(Math.max(0, Math.min(100, p.progress)));
-        if (p.district) {
-          setSavedSnapshot({
-            district: p.district,
-            level: Math.max(1, Math.min(100, p.level || 1)),
-            stars: Math.max(0, p.stars || 0),
-            progress: Math.max(0, Math.min(100, p.progress || 0)),
-          });
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
 
   // Persist progress
   useEffect(() => {
@@ -1078,6 +1095,9 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const toggleMute = () => {
     const next = !muted;
     soundFX.muted = next;
+    try {
+      localStorage.setItem('chautari_muted', next ? '1' : '0');
+    } catch {}
     setMuted(next);
   };
 
@@ -1138,7 +1158,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
     const resumeTarget = savedSnapshot ? DISTRICTS.find((d) => d.en === savedSnapshot.district) : null;
 
     return (
-      <div className="min-h-screen bg-[radial-gradient(circle_at_top,#4c1d95_0%,#25104b_48%,#120826_100%)] text-white flex flex-col">
+      <div className="h-full w-full overflow-y-auto bg-[radial-gradient(circle_at_top,#4c1d95_0%,#25104b_48%,#120826_100%)] text-white flex flex-col">
         <header className="flex items-center justify-between px-4 md:px-8 py-4 border-b border-white/10 bg-black/20 backdrop-blur-md">
           <div className="flex items-center gap-3">
             {onExit && (
@@ -1256,7 +1276,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
 
   // Screen 2: Full-Screen Live Nepal Map BEHIND the Translucent Candy Crush Board
   return (
-    <div className="relative h-[100dvh] w-full bg-[#101c18] text-white flex flex-col overflow-hidden">
+    <div className="relative h-full w-full bg-[#101c18] text-white flex flex-col overflow-hidden">
       {/* Full-Viewport Background Map Layer (Always live & interactive!) */}
       <div className="absolute inset-0 z-0 pointer-events-auto">
         <RouteMap
@@ -1446,9 +1466,9 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
           )}
 
           {/* 8x8 Translucent Candy Crush Board (Live Map shines behind it!) */}
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center py-2">
+          <div className="flex-1 min-h-0 w-full flex items-center justify-center py-1.5">
             <div
-              className={`pointer-events-auto relative h-full max-h-[520px] w-auto max-w-full aspect-square p-2 sm:p-2.5 rounded-[26px] bg-[#2a124e]/58 backdrop-blur-[2px] border-[4px] ${
+              className={`pointer-events-auto relative w-[min(94vw,480px,calc(100dvh-18rem))] max-w-full aspect-square p-2 sm:p-2.5 rounded-[26px] bg-[#2a124e]/58 backdrop-blur-[2px] border-[4px] ${
                 booster ? 'border-emerald-300 ring-4 ring-amber-300/60' : 'border-amber-300/90'
               } shadow-[0_16px_42px_rgba(0,0,0,0.58),inset_0_2px_10px_rgba(255,255,255,0.22)] ${
                 boardShaking ? 'animate-board-shake' : ''
@@ -1471,6 +1491,9 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                       onPointerDown={(e) => {
                         if (resolving || won || lost || sugarCrushing) return;
                         e.preventDefault();
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {}
                         dragRef.current = { index: idx, x: e.clientX, y: e.clientY, fired: false };
                       }}
                       onPointerMove={(e) => {

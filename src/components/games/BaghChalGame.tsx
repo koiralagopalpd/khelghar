@@ -18,9 +18,10 @@ export interface BaghChalState {
   lastFrom: number | null;
   lastTo: number | null;
   lastEvent: string;
+  aiSide?: 'G' | 'T';
 }
 
-export function createInitialBaghChalState(): BaghChalState {
+export function createInitialBaghChalState(aiSide: 'G' | 'T' = 'G'): BaghChalState {
   const board: Piece[] = Array(25).fill(null);
   board[0] = 'T';
   board[4] = 'T';
@@ -35,6 +36,7 @@ export function createInitialBaghChalState(): BaghChalState {
     lastFrom: null,
     lastTo: null,
     lastEvent: 'खाली विन्दुमा बाख्रा राख्नुहोस्',
+    aiSide,
   };
 }
 
@@ -57,7 +59,7 @@ function getNeighbors(idx: number): number[] {
   return res;
 }
 
-function getTigerMovesAndJumps(board: Piece[], idx: number): { to: number; capturedIdx: number | null }[] {
+export function getTigerMovesAndJumps(board: Piece[], idx: number): { to: number; capturedIdx: number | null }[] {
   const r = Math.floor(idx / 5);
   const c = idx % 5;
   const allowDiag = (r + c) % 2 === 0;
@@ -88,7 +90,7 @@ function getTigerMovesAndJumps(board: Piece[], idx: number): { to: number; captu
   return moves;
 }
 
-function countAllTigerLegalMoves(board: Piece[]): number {
+export function countAllTigerLegalMoves(board: Piece[]): number {
   let count = 0;
   for (let i = 0; i < 25; i++) {
     if (board[i] === 'T') {
@@ -98,7 +100,17 @@ function countAllTigerLegalMoves(board: Piece[]): number {
   return count;
 }
 
-function applyBaghChalAction(
+export function countAllGoatLegalMoves(board: Piece[]): number {
+  let count = 0;
+  for (let i = 0; i < 25; i++) {
+    if (board[i] === 'G') {
+      count += getNeighbors(i).filter((n) => board[n] === null).length;
+    }
+  }
+  return count;
+}
+
+export function applyBaghChalAction(
   state: BaghChalState,
   action: { type: 'place'; to: number } | { type: 'move'; from: number; to: number }
 ): BaghChalState {
@@ -106,7 +118,7 @@ function applyBaghChalAction(
   let goatsToPlace = state.goatsToPlace;
   let goatsCaptured = state.goatsCaptured;
   let lastFrom: number | null = null;
-  let lastTo = action.to;
+  const lastTo = action.to;
   let msg = '';
 
   if (action.type === 'place') {
@@ -137,6 +149,7 @@ function applyBaghChalAction(
     }
   }
 
+  const nextTurn: 'G' | 'T' = state.turn === 'G' ? 'T' : 'G';
   let winner: 'G' | 'T' | null = null;
   if (goatsCaptured >= 5) {
     winner = 'T';
@@ -144,17 +157,21 @@ function applyBaghChalAction(
   } else if (countAllTigerLegalMoves(board) === 0) {
     winner = 'G';
     msg = 'चारै बाघ थुनिए! बाख्रा विजयी!';
+  } else if (nextTurn === 'G' && goatsToPlace === 0 && countAllGoatLegalMoves(board) === 0) {
+    winner = 'T';
+    msg = 'बाख्राको चाल बाँकी रहेन — बाघ विजयी!';
   }
 
   return {
     board,
-    turn: state.turn === 'G' ? 'T' : 'G',
+    turn: nextTurn,
     goatsToPlace,
     goatsCaptured,
     winner,
     lastFrom,
     lastTo,
     lastEvent: msg,
+    ...(state.aiSide ? { aiSide: state.aiSide } : {}),
   };
 }
 
@@ -164,13 +181,17 @@ function chooseBaghChalAIMove(state: BaghChalState): BaghChalState {
     for (let i = 0; i < 25; i++) {
       if (state.board[i] === 'T') {
         for (const m of getTigerMovesAndJumps(state.board, i)) {
-          let score = m.capturedIdx !== null ? 200 : 10;
+          let score = m.capturedIdx !== null ? 210 : 12;
           const next = applyBaghChalAction(state, { type: 'move', from: i, to: m.to });
+          if (next.winner === 'T') score += 500;
           const mobility = countAllTigerLegalMoves(next.board);
           score += mobility * 3;
           const r = Math.floor(m.to / 5);
           const c = m.to % 5;
           if (r >= 1 && r <= 3 && c >= 1 && c <= 3) score += 8;
+          if (state.lastFrom !== null && state.lastTo !== null && i === state.lastTo && m.to === state.lastFrom) {
+            score -= 18;
+          }
           allMoves.push({ from: i, to: m.to, score: score + Math.random() * 4 });
         }
       }
@@ -186,6 +207,7 @@ function chooseBaghChalAIMove(state: BaghChalState): BaghChalState {
       for (let i = 0; i < 25; i++) {
         if (state.board[i] !== null) continue;
         const sim = applyBaghChalAction(state, { type: 'place', to: i });
+        if (sim.winner === 'G') return sim;
         let canBeCaptured = false;
         let capturesAvailable = 0;
         for (let t = 0; t < 25; t++) {
@@ -199,8 +221,8 @@ function chooseBaghChalAIMove(state: BaghChalState): BaghChalState {
           }
         }
         const tigerMobility = countAllTigerLegalMoves(sim.board);
-        let score = -tigerMobility * 6 - capturesAvailable * 45;
-        if (canBeCaptured) score -= 90;
+        let score = -tigerMobility * 6 - capturesAvailable * 48;
+        if (canBeCaptured) score -= 95;
         const r = Math.floor(i / 5);
         const c = i % 5;
         if ((r === 0 || r === 4) && (c === 0 || c === 4)) score += 6;
@@ -227,7 +249,11 @@ function chooseBaghChalAIMove(state: BaghChalState): BaghChalState {
                 }
               }
               const mob = countAllTigerLegalMoves(sim.board);
-              moves.push({ from: i, to: nb, score: -mob * 5 - capRisk * 50 + Math.random() * 3 });
+              let score = (sim.winner === 'G' ? 500 : 0) - mob * 5 - capRisk * 50 + Math.random() * 3;
+              if (state.lastFrom !== null && state.lastTo !== null && i === state.lastTo && nb === state.lastFrom) {
+                score -= 18;
+              }
+              moves.push({ from: i, to: nb, score });
             }
           }
         }
@@ -260,14 +286,14 @@ export const BaghChalGame: React.FC<Props> = ({
   chatBubbles,
   onSendInGameChat,
 }) => {
-  const [aiPlayerSide, setAiPlayerSide] = useState<'G' | 'T'>('G');
   const [localState, setLocalState] = useState<BaghChalState>(() => {
     const saved = loadAiGameState<BaghChalState>('bagh_chal');
     if (saved && Array.isArray(saved.board) && saved.board.length === 25) {
-      return saved;
+      return { ...saved, aiSide: saved.aiSide ?? 'G' };
     }
-    return createInitialBaghChalState();
+    return createInitialBaghChalState('G');
   });
+  const [aiPlayerSide, setAiPlayerSide] = useState<'G' | 'T'>(() => localState.aiSide ?? 'G');
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winner !== null);
   const localStateRef = useRef(localState);
@@ -275,13 +301,13 @@ export const BaghChalGame: React.FC<Props> = ({
 
   useEffect(() => {
     if (mode === 'ai') {
-      saveAiGameState('bagh_chal', localState);
+      saveAiGameState('bagh_chal', { ...localState, aiSide: aiPlayerSide });
     }
-  }, [mode, localState]);
+  }, [mode, localState, aiPlayerSide]);
 
   useEffect(() => {
     const persist = () => {
-      if (mode === 'ai') saveAiGameState('bagh_chal', localStateRef.current);
+      if (mode === 'ai') saveAiGameState('bagh_chal', { ...localStateRef.current, aiSide: aiPlayerSide });
     };
     window.addEventListener('pagehide', persist);
     document.addEventListener('visibilitychange', persist);
@@ -289,7 +315,7 @@ export const BaghChalGame: React.FC<Props> = ({
       window.removeEventListener('pagehide', persist);
       document.removeEventListener('visibilitychange', persist);
     };
-  }, [mode]);
+  }, [mode, aiPlayerSide]);
 
   const state: BaghChalState = useMemo(() => {
     if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as unknown as BaghChalState).board)) {
@@ -385,19 +411,23 @@ export const BaghChalGame: React.FC<Props> = ({
         // Room snapshot reconciles state
       }
     } else {
-      setLocalState(next);
+      setLocalState({ ...next, aiSide: aiPlayerSide });
     }
   };
 
-  const validTargets = useMemo(() => {
-    if (!canActNow || selectedIdx === null) return new Set<number>();
+  const validTargetMap = useMemo(() => {
+    const map = new Map<number, { isCapture: boolean }>();
+    if (!canActNow || selectedIdx === null) return map;
     if (state.turn === 'T' && state.board[selectedIdx] === 'T') {
-      return new Set(getTigerMovesAndJumps(state.board, selectedIdx).map((m) => m.to));
+      for (const m of getTigerMovesAndJumps(state.board, selectedIdx)) {
+        map.set(m.to, { isCapture: m.capturedIdx !== null });
+      }
+    } else if (state.turn === 'G' && state.goatsToPlace === 0 && state.board[selectedIdx] === 'G') {
+      for (const n of getNeighbors(selectedIdx)) {
+        if (state.board[n] === null) map.set(n, { isCapture: false });
+      }
     }
-    if (state.turn === 'G' && state.goatsToPlace === 0 && state.board[selectedIdx] === 'G') {
-      return new Set(getNeighbors(selectedIdx).filter((n) => state.board[n] === null));
-    }
-    return new Set<number>();
+    return map;
   }, [canActNow, selectedIdx, state]);
 
   const handleNodeClick = async (idx: number) => {
@@ -416,7 +446,7 @@ export const BaghChalGame: React.FC<Props> = ({
       return;
     }
 
-    if (selectedIdx !== null && validTargets.has(idx)) {
+    if (selectedIdx !== null && validTargetMap.has(idx)) {
       const next = applyBaghChalAction(state, { type: 'move', from: selectedIdx, to: idx });
       if (next.goatsCaptured > state.goatsCaptured) soundFX.playCapture();
       else soundFX.playStep();
@@ -429,15 +459,16 @@ export const BaghChalGame: React.FC<Props> = ({
     const timer = setTimeout(() => {
       const next = chooseBaghChalAIMove(state);
       if (next.goatsCaptured > state.goatsCaptured) soundFX.playCapture();
-      else soundFX.playPlace();
-      setLocalState(next);
+      else if (next.goatsToPlace < state.goatsToPlace) soundFX.playPlace();
+      else soundFX.playStep();
+      setLocalState({ ...next, aiSide: aiPlayerSide });
     }, 550);
     return () => clearTimeout(timer);
   }, [mode, state, aiPlayerSide]);
 
   const handleRestart = (side: 'G' | 'T' = aiPlayerSide) => {
     setAiPlayerSide(side);
-    setLocalState(createInitialBaghChalState());
+    setLocalState(createInitialBaghChalState(side));
     setSelectedIdx(null);
     setScoreSaved(false);
   };
@@ -465,7 +496,7 @@ export const BaghChalGame: React.FC<Props> = ({
       <div
         className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
           isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.28)]'
+            ? 'bg-emerald-950/80 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
             : 'bg-[#1E1712] border-amber-500/20'
         }`}
       >
@@ -497,6 +528,10 @@ export const BaghChalGame: React.FC<Props> = ({
 
   const topSide: 'G' | 'T' = mySide === 'G' ? 'T' : 'G';
   const bottomSide: 'G' | 'T' = mySide;
+  const lastMoveLine =
+    state.lastFrom !== null && state.lastTo !== null
+      ? { from: coord(state.lastFrom), to: coord(state.lastTo) }
+      : null;
 
   return (
     <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
@@ -514,9 +549,14 @@ export const BaghChalGame: React.FC<Props> = ({
           {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
-        <span className="text-xs font-display font-semibold text-amber-200 truncate">
-          बाघचाल (Bagh-Chal)
-        </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs sm:text-sm font-display font-bold text-amber-200 truncate">
+            बाघचाल
+          </span>
+          <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/30 text-amber-200/90 whitespace-nowrap">
+            {state.goatsToPlace > 0 ? `चरण १ (${20 - state.goatsToPlace}/20)` : 'चरण २: चाल'}
+          </span>
+        </div>
 
         {mode !== 'online' ? (
           <div className="flex items-center gap-1 shrink-0">
@@ -524,7 +564,7 @@ export const BaghChalGame: React.FC<Props> = ({
               type="button"
               onClick={() => handleRestart('G')}
               className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                aiPlayerSide === 'G' ? 'bg-amber-600 text-white' : 'bg-white/5 text-[#CBBBA6]'
+                aiPlayerSide === 'G' ? 'bg-amber-600 text-white shadow' : 'bg-white/5 text-[#CBBBA6]'
               }`}
             >
               बाख्रा
@@ -533,7 +573,7 @@ export const BaghChalGame: React.FC<Props> = ({
               type="button"
               onClick={() => handleRestart('T')}
               className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                aiPlayerSide === 'T' ? 'bg-orange-600 text-white' : 'bg-white/5 text-[#CBBBA6]'
+                aiPlayerSide === 'T' ? 'bg-orange-600 text-white shadow' : 'bg-white/5 text-[#CBBBA6]'
               }`}
             >
               बाघ
@@ -564,23 +604,48 @@ export const BaghChalGame: React.FC<Props> = ({
         </div>
 
         <div
-          className="w-full aspect-square bg-[#2C1B12] border-2 border-[#926239] rounded-2xl p-2.5 shadow-2xl relative"
+          className="w-full aspect-square bg-gradient-to-br from-[#3D2516] via-[#2C1B11] to-[#1C1009] border-2 border-[#A47141] rounded-2xl p-2 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
         >
           <svg viewBox="0 0 500 500" className="w-full h-full">
-            <rect x="8" y="8" width="484" height="484" rx="16" fill="#3A2317" stroke="#B48352" strokeWidth="2" opacity="0.9" />
+            <defs>
+              <radialGradient id="teakBoard" cx="50%" cy="45%" r="65%">
+                <stop offset="0%" stopColor="#563421" />
+                <stop offset="100%" stopColor="#2B190F" />
+              </radialGradient>
+              <radialGradient id="tigerDisc" cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor="#FB923C" />
+                <stop offset="55%" stopColor="#C2410C" />
+                <stop offset="100%" stopColor="#7C2D12" />
+              </radialGradient>
+              <radialGradient id="goatDisc" cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor="#FFFDF9" />
+                <stop offset="65%" stopColor="#EDE0CB" />
+                <stop offset="100%" stopColor="#B8A387" />
+              </radialGradient>
+            </defs>
+
+            <rect x="6" y="6" width="488" height="488" rx="18" fill="url(#teakBoard)" stroke="#C69259" strokeWidth="2.5" />
+            <rect x="16" y="16" width="468" height="468" rx="12" fill="none" stroke="#D4A36A" strokeWidth="1" opacity="0.25" />
+
+            {/* Brass corner studs */}
+            {[
+              [24, 24], [476, 24], [24, 476], [476, 476],
+            ].map(([bx, by], idx) => (
+              <circle key={idx} cx={bx} cy={by} r="3.8" fill="#EAB308" stroke="#78350F" strokeWidth="1" opacity="0.8" />
+            ))}
 
             {[0, 1, 2, 3, 4].map((i) => {
               const p = 55 + i * 97.5;
               return (
                 <g key={i}>
-                  <line x1={55} y1={p} x2={445} y2={p} stroke="#D4A36A" strokeWidth="3" strokeLinecap="round" opacity="0.75" />
-                  <line x1={p} y1={55} x2={p} y2={445} stroke="#D4A36A" strokeWidth="3" strokeLinecap="round" opacity="0.75" />
+                  <line x1={55} y1={p} x2={445} y2={p} stroke="#D9A76A" strokeWidth="3" strokeLinecap="round" opacity="0.72" />
+                  <line x1={p} y1={55} x2={p} y2={445} stroke="#D9A76A" strokeWidth="3" strokeLinecap="round" opacity="0.72" />
                 </g>
               );
             })}
 
-            <g stroke="#D4A36A" strokeWidth="2.8" strokeLinecap="round" opacity="0.72">
+            <g stroke="#D9A76A" strokeWidth="2.8" strokeLinecap="round" opacity="0.68">
               <line x1={55} y1={55} x2={445} y2={445} />
               <line x1={445} y1={55} x2={55} y2={445} />
               <line x1={250} y1={55} x2={55} y2={250} />
@@ -589,72 +654,118 @@ export const BaghChalGame: React.FC<Props> = ({
               <line x1={445} y1={250} x2={250} y2={445} />
             </g>
 
+            {/* Last-move trail */}
+            {lastMoveLine && (
+              <line
+                x1={lastMoveLine.from.x}
+                y1={lastMoveLine.from.y}
+                x2={lastMoveLine.to.x}
+                y2={lastMoveLine.to.y}
+                stroke="#FBBF24"
+                strokeWidth="5"
+                strokeDasharray="7 5"
+                strokeLinecap="round"
+                opacity="0.7"
+              />
+            )}
+
             {Array.from({ length: 25 }, (_, idx) => {
               const { x, y } = coord(idx);
               const piece = state.board[idx];
               const isSelected = selectedIdx === idx;
-              const isTarget = validTargets.has(idx);
+              const targetInfo = validTargetMap.get(idx);
+              const isTarget = Boolean(targetInfo);
+              const isCaptureTarget = Boolean(targetInfo?.isCapture);
               const isPlaceHint = canActNow && state.turn === 'G' && state.goatsToPlace > 0 && piece === null;
               const isLast = state.lastFrom === idx || state.lastTo === idx;
+              const isCanSelect = canActNow && (
+                (state.turn === 'T' && piece === 'T') ||
+                (state.turn === 'G' && state.goatsToPlace === 0 && piece === 'G')
+              );
 
               return (
                 <g
                   key={idx}
-                  onClick={() => handleNodeClick(idx)}
+                  onClick={() => void handleNodeClick(idx)}
                   className="cursor-pointer"
                 >
-                  <circle cx={x} cy={y} r={26} fill="transparent" />
+                  {/* Generous invisible hit area for mobile touch (>=44px equivalent) */}
+                  <circle cx={x} cy={y} r={30} fill="transparent" />
 
                   <circle
                     cx={x}
                     cy={y}
-                    r={isTarget ? 11 : 7}
-                    fill={isTarget ? '#10B981' : isLast ? '#F59E0B' : '#C89B62'}
-                    opacity={isTarget ? 0.95 : isPlaceHint ? 0.85 : 0.7}
+                    r={isTarget ? 11.5 : 7}
+                    fill={isCaptureTarget ? '#F43F5E' : isTarget ? '#10B981' : isLast ? '#F59E0B' : '#C89B62'}
+                    opacity={isTarget ? 0.95 : isPlaceHint ? 0.85 : 0.72}
                   />
+
+                  {isPlaceHint && (
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r={13}
+                      fill="none"
+                      stroke="#FDE68A"
+                      strokeWidth="1.2"
+                      strokeDasharray="2 3"
+                      opacity="0.45"
+                    />
+                  )}
 
                   {isTarget && (
                     <circle
                       cx={x}
                       cy={y}
-                      r={18}
+                      r={19}
                       fill="none"
-                      stroke="#34D399"
-                      strokeWidth="2.5"
-                      strokeDasharray="4 3"
+                      stroke={isCaptureTarget ? '#FB7185' : '#34D399'}
+                      strokeWidth="2.8"
+                      strokeDasharray="5 3"
                     />
                   )}
 
                   {piece === 'T' && (
                     <g transform={`translate(${x}, ${y})`}>
+                      {isSelected && <circle r={27} fill="none" stroke="#FDE047" strokeWidth="2.5" opacity="0.85" />}
+                      <circle cx={0} cy={3} r={22} fill="rgba(0,0,0,0.45)" />
                       <circle
-                        r={20}
-                        fill="#C2410C"
-                        stroke={isSelected ? '#FDE047' : '#FDBA74'}
-                        strokeWidth={isSelected ? 4 : 2.5}
+                        r={22}
+                        fill="url(#tigerDisc)"
+                        stroke={isSelected ? '#FDE047' : isCanSelect ? '#FED7AA' : '#D97706'}
+                        strokeWidth={isSelected ? 3.5 : 2}
                       />
-                      <text
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fontSize="16"
-                        fontWeight="bold"
-                        fill="#FFF7ED"
-                        className="pointer-events-none"
-                      >
-                        बाघ
-                      </text>
+                      {/* Sculpted Geometric Tiger Emblem */}
+                      <path d="M-11,-9 L-6,-14 L-3,-7 Z M11,-9 L6,-14 L3,-7 Z" fill="#FFF7ED" opacity="0.92" />
+                      <circle cx="0" cy="1" r="10.5" fill="#7C2D12" opacity="0.35" />
+                      <path d="M-8,-3 L-3,-1 M8,-3 L3,-1 M0,-8 L0,-3" stroke="#FEF3C7" strokeWidth="2" strokeLinecap="round" />
+                      <circle cx="-4.2" cy="1.2" r="1.8" fill="#FEF08A" />
+                      <circle cx="4.2" cy="1.2" r="1.8" fill="#FEF08A" />
+                      <polygon points="0,5.5 -2.8,3 2.8,3" fill="#FFF7ED" />
                     </g>
                   )}
 
                   {piece === 'G' && (
                     <g transform={`translate(${x}, ${y})`}>
+                      {isSelected && <circle r={22} fill="none" stroke="#FDE047" strokeWidth="2.5" opacity="0.85" />}
+                      <circle cx={0} cy={2.5} r={17} fill="rgba(0,0,0,0.4)" />
                       <circle
-                        r={16}
-                        fill="#F5EFE6"
-                        stroke={isSelected ? '#FDE047' : '#A89682'}
-                        strokeWidth={isSelected ? 4 : 2}
+                        r={17}
+                        fill="url(#goatDisc)"
+                        stroke={isSelected ? '#FDE047' : isCanSelect ? '#86EFAC' : '#9C8263'}
+                        strokeWidth={isSelected ? 3.5 : 2}
                       />
-                      <circle r={9} fill="#D6C7B2" opacity="0.45" />
+                      {/* Sculpted Ivory Goat Crest */}
+                      <path
+                        d="M-6,-4 Q-9,-10 -3,-9 M6,-4 Q9,-10 3,-9"
+                        fill="none"
+                        stroke="#785B3C"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                      <ellipse cx="0" cy="2" rx="6.5" ry="7.2" fill="#D6C2A5" stroke="#856544" strokeWidth="1.2" />
+                      <circle cx="-2.4" cy="0.5" r="1.1" fill="#4A3520" />
+                      <circle cx="2.4" cy="0.5" r="1.1" fill="#4A3520" />
                     </g>
                   )}
                 </g>
@@ -709,10 +820,13 @@ export const BaghChalGame: React.FC<Props> = ({
 
       {/* Slim Bottom Event Hint */}
       <div
-        className="w-full bg-[#1E1712] border border-amber-500/20 rounded-xl px-3 py-1.5 text-center shrink-0"
+        className="w-full bg-[#1E1712] border border-amber-500/20 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 shrink-0"
         style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
       >
-        <p className="text-xs text-[#E6D9C7] truncate">{state.lastEvent}</p>
+        <span className="sm:hidden text-[10px] px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/30 text-amber-200 whitespace-nowrap shrink-0">
+          {state.goatsToPlace > 0 ? `चरण १ (${20 - state.goatsToPlace}/20)` : 'चरण २'}
+        </span>
+        <p className="text-xs text-[#E6D9C7] truncate text-center flex-1">{state.lastEvent}</p>
       </div>
     </div>
   );

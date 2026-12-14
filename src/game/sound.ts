@@ -4,6 +4,16 @@ class CandySoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
 
+  constructor() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        this.muted = localStorage.getItem('chautari_muted') === '1';
+      }
+    } catch {
+      this.muted = false;
+    }
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {

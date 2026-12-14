@@ -93,7 +93,6 @@ import { triggerHaptic } from '../lib/haptics';
 import {
   createInitialBaghChalState,
   createInitialCarromState,
-  createInitialKaudiLudoState,
   createInitialPasaLudoState,
   createInitialTayalChalState,
 } from '../lib/gameInitialStates';
@@ -125,7 +124,6 @@ const KHELGHAR_CONTACT: UserProfile = {
   losses: 0,
   gamesPlayed: 0,
   ludoWins: 0,
-  kaudiWins: 0,
   baghChalWins: 0,
   carromWins: 0,
   isPublicProfile: false,
@@ -436,7 +434,6 @@ function parseLocationPayload(raw: string): LocationSharePayload | null {
 
 function buildInitialGameState(gameType: GameType): Record<string, unknown> {
   if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
-  if (gameType === 'kaudi_ludo') return createInitialKaudiLudoState(2) as unknown as Record<string, unknown>;
   if (gameType === 'bagh_chal') return createInitialBaghChalState() as unknown as Record<string, unknown>;
   if (gameType === 'tayal_chal') return createInitialTayalChalState(1, getServerNowMs()) as unknown as Record<string, unknown>;
   return createInitialCarromState(2) as unknown as Record<string, unknown>;
@@ -2711,17 +2708,22 @@ export const SocialDrawer: React.FC<Props> = ({
                                       बन्द ✕
                                     </button>
                                   </div>
-                                  <div className="grid grid-cols-2 gap-2">
+                                  <div className="grid grid-cols-2 gap-2.5">
                                     {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
                                       <button
                                         key={g.id}
                                         type="button"
                                         disabled={inviting}
                                         onClick={() => handleInviteFriendToGame(g.id)}
-                                        className="min-h-16 rounded-xl border border-white/10 bg-[#1B2A3C] p-3 text-left text-xs text-white transition hover:border-emerald-400/40 disabled:opacity-50"
+                                        className="group overflow-hidden rounded-2xl border border-white/10 bg-[#1B2A3C] text-left text-xs text-white transition hover:border-emerald-400/50 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
                                       >
-                                        <div className="font-semibold">{g.titleNe}</div>
-                                        <div className="text-[10px] text-slate-400">{g.titleEn}</div>
+                                        <div className="h-20 w-full overflow-hidden bg-slate-900">
+                                          <img src={g.image} alt="" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                                        </div>
+                                        <div className="p-2.5">
+                                          <div className="font-bold text-[13px] truncate">{g.titleNe}</div>
+                                          <div className="text-[10px] text-emerald-300/80 truncate">{g.playersLabel}</div>
+                                        </div>
                                       </button>
                                     ))}
                                   </div>
@@ -2779,7 +2781,7 @@ export const SocialDrawer: React.FC<Props> = ({
                               : '🎮 G सँग खेल्नुहोस्'}
                           </button>
                           {showKhelgharGamePicker && (
-                            <div className="relative z-20 grid grid-cols-2 gap-2 rounded-xl border border-violet-300/30 bg-[#171B31] p-2 shadow-xl">
+                            <div className="relative z-20 grid grid-cols-2 gap-2 rounded-2xl border border-violet-300/30 bg-[#171B31] p-2.5 shadow-xl">
                               {GAMES_CATALOG.map((game) => (
                                 <button
                                   key={game.id}
@@ -2789,9 +2791,17 @@ export const SocialDrawer: React.FC<Props> = ({
                                     onStartAiGame(game.id);
                                     onClose();
                                   }}
-                                  className="rounded-lg border border-violet-500/25 bg-sky-600/15 p-2.5 text-left text-xs text-violet-50 disabled:opacity-40"
+                                  className="group flex items-center gap-2 rounded-xl border border-violet-500/25 bg-sky-600/15 p-2 text-left text-xs text-violet-50 transition hover:border-violet-300/60 hover:bg-violet-500/20 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
                                 >
-                                  {game.titleNe}
+                                  <img
+                                    src={game.image}
+                                    alt=""
+                                    className="h-10 w-10 shrink-0 rounded-lg border border-white/15 object-cover"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="truncate font-bold">{game.titleNe}</div>
+                                    <div className="truncate text-[10px] text-violet-200/75">{game.playersLabel}</div>
+                                  </div>
                                 </button>
                               ))}
                             </div>
@@ -2911,7 +2921,7 @@ export const SocialDrawer: React.FC<Props> = ({
                               const sourceText = relatedChallenge?.text || raw;
                               const game =
                                 sourceText.match(/🎮\s*(.*?)\s*(?:खेल्न अनुरोध पठाइयो|खेल्न अनुरोध|ले खेल)/)?.[1] ||
-                                sourceText.match(/(?:क्यारम|Carrom|लुडो|Ludo|कौडी|बाघचाल)/i)?.[0] ||
+                                sourceText.match(/(?:क्यारम|Carrom|लुडो|Ludo|बाघचाल|टायलचाल)/i)?.[0] ||
                                 'खेल';
                               const labels: Record<string, string> = {
                                 CHALLENGE: isMe ? 'निमन्त्रणा पठाइयो' : 'खेल निमन्त्रणा',

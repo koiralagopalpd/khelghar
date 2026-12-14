@@ -69,7 +69,7 @@ function normalizePrivateChatMime(raw:string):string{
  if(!base||ACTIVE_CONTENT_TYPES.has(base)||base.includes("svg")||base.includes("html"))return"application/octet-stream";
  return String(raw||"application/octet-stream").slice(0,160);
 }
-const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 function sanitizeWallpaperCssInput(raw:unknown):string{
  const s=String(raw||"").replace(/[\r\n\t]+/g," ").trim().slice(0,400);
  if(!s||/[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s))return"linear-gradient(180deg,#0E141B 0%,#12202E 100%)";
@@ -517,11 +517,10 @@ async function getUserWallpaperState(db:D1Database,uid:string,dailyLimitRaw:numb
  return{todayKey,roomWallpapers,wallpaperQuota:{dailyLimit,usedToday,remainingToday}};
 }
 function groupGameTitleNe(gameType:string){
- if(gameType==="pasa_ludo")return "पासा लुडो";
- if(gameType==="kaudi_ludo")return "कौडी लुडो";
+ if(gameType==="pasa_ludo")return "लुडो";
  if(gameType==="bagh_chal")return "बाघचाल";
  if(gameType==="carrom")return "क्यारम";
- if(gameType==="tayal_chal")return "तायलचाल";
+ if(gameType==="tayal_chal")return "टायलचाल";
  return gameType||"खेल";
 }
 function isValidGroupGamePlayerCount(gameType:string,count:number){
@@ -1530,7 +1529,7 @@ export default {
         familyContext,
         savedNotes.length?"सम्झिएका मुख्य कुरा:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार मायालु र सुरक्षित दाइ/दिदी वा साथीझैँ व्यवहार गर। गोप्य विवरण (पासवर्ड, ठेगाना, फोन) नसोध।":"यो वयस्क मोड हो। मिल्ने साथीको सहज र आत्मीय शैलीमा कुरा गर।",
-        path==="/api/g/chat"?"खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
+        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
         memoryEnabled?"स्थायी महत्वपूर्ण जानकारी (नाम, रुचि, लक्ष्य) बताए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख।":"",
         "नजानेको कुरा बनावटी नभन।"
       ].filter(Boolean).join("\n");
@@ -1546,7 +1545,7 @@ export default {
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
       if(!rawAnswer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
-      const validGames=new Set(["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal","yatra"]);
+      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","yatra"]);
       const gameMatch=rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame=gameMatch&&validGames.has(gameMatch[1].toLowerCase())?gameMatch[1].toLowerCase():"";
       const memMatch=rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1779,7 +1778,7 @@ export default {
       const gameType=String(b.gameType||"");
       const existingRoomId=String(b.existingRoomId||"").trim();
       const requireInChat=!existingRoomId||b.requireInChat===true;
-      const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
+      const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
       if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
       if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({error:"यो साथीसँग खेल अनुरोध पठाउन मिल्दैन।"},403);
       const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
@@ -2249,7 +2248,7 @@ export default {
         if(req.method==="POST"){
           if(!appFeatures.gamesEnabled)return json({error:"खेल कोठा सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
           const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
-          const input=body.room||body;const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
+          const input=body.room||body;const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
           if(!input||! /^[A-Z0-9]{6}$/.test(String(input.id||""))||input.roomCode!==input.id||!allowedGames.includes(input.gameType)||input.status!=="waiting"||!Number.isInteger(input.maxPlayers)||input.maxPlayers<2||input.maxPlayers>4||!Array.isArray(input.playerUids)||input.playerUids.length!==1||input.playerUids[0]!==user.uid||!Array.isArray(input.players)||input.players.length!==1||input.players[0].uid!==user.uid||input.players[0].seatIndex!==0||!input.gameState||typeof input.gameState!=="object")return json({error:"Invalid room creation data"},400);
           const host=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!host)return json({error:"Profile setup required"},409);
           const room={...input,hostUid:user.uid,hostName:host.display_name,players:[{uid:user.uid,username:host.username,displayName:host.display_name,avatarColor:host.avatar_color,seatIndex:0}],playerUids:[user.uid],currentTurnSeat:0,winnerUid:"",winnerName:"",moveCount:0,createdAt:now,updatedAt:now};
@@ -2262,7 +2261,7 @@ export default {
       if(table==="scoreClaims"&&req.method==="POST"){
         const claim=body.claim||body;if(!claim||claim.uid!==user.uid)return json({error:"Forbidden"},403);
         const claimId=String(claim.id||"").trim(),gameType=String(claim.gameType||"").trim();
-        const allowedGames=new Set(["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"]);
+        const allowedGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal"]);
         if(!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId)||!allowedGames.has(gameType))return json({error:"अमान्य अङ्क दाबी डेटा।"},400);
         const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claimId).first();if(exists)return json({points:0});
         const won=Boolean(claim.won);
@@ -2291,7 +2290,7 @@ export default {
         }
         const points=claim.roomId?(won?25:5):(won?10:2);
         await env.DB.prepare("INSERT INTO score_claims(id,uid,room_id,game_type,won,points,created_at) VALUES(?,?,?,?,?,?,?)").bind(claimId,user.uid,String(claim.roomId||"").slice(0,64),gameType,won?1:0,points,now).run();
-        await env.DB.prepare("UPDATE users SET total_score=total_score+?,wins=wins+?,losses=losses+?,games_played=games_played+?,ludo_wins=ludo_wins+?,kaudi_wins=kaudi_wins+?,bagh_chal_wins=bagh_chal_wins+?,carrom_wins=carrom_wins+?,updated_at=? WHERE uid=?").bind(points,won?1:0,won?0:1,1,won&&gameType==="pasa_ludo"?1:0,won&&gameType==="kaudi_ludo"?1:0,won&&gameType==="bagh_chal"?1:0,won&&gameType==="carrom"?1:0,now,user.uid).run();
+        await env.DB.prepare("UPDATE users SET total_score=total_score+?,wins=wins+?,losses=losses+?,games_played=games_played+?,ludo_wins=ludo_wins+?,kaudi_wins=kaudi_wins+?,bagh_chal_wins=bagh_chal_wins+?,carrom_wins=carrom_wins+?,updated_at=? WHERE uid=?").bind(points,won?1:0,won?0:1,1,won&&gameType==="pasa_ludo"?1:0,0,won&&gameType==="bagh_chal"?1:0,won&&gameType==="carrom"?1:0,now,user.uid).run();
         return json({points});
       }
       return json({error:"Unsupported operation",table,method:req.method},405);
@@ -2988,7 +2987,7 @@ export default {
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const gameType=String(b.gameType||"");
-        const allowedGames=["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal"];
+        const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
         if(!allowedGames.includes(gameType))return json({error:"मान्य खेल छान्नुहोस्।"},400);
         const requestedUids:string[]=Array.isArray(b.playerUids)?[...new Set<string>(b.playerUids.map((x:any)=>String(x||"").trim()).filter(Boolean))]:[];
         const snapBefore=await loadGroupSnapshot(groupId);

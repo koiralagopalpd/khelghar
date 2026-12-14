@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import confetti from 'canvas-confetti';
 import { ArrowLeft, Lightbulb, RotateCcw, Shuffle, Trophy, Undo2 } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
+import { soundFX } from '../../lib/sound';
 import { getServerNowMs, recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger } from '../InGameChatCorner';
 
-type Tile = { id: string; x: number; y: number; z: number; face: string; label: string; removed: boolean };
+export type TayalTile = { id: string; x: number; y: number; z: number; face: string; label: string; removed: boolean };
 type HistoryItem = { removedIds: string[]; seat: number; delta: number; byUid: string };
 export interface TayalChalState {
-  tiles: Tile[];
+  tiles: TayalTile[];
   scores: [number, number];
   turnSeat: number;
   turnEndsAtMs: number;
@@ -37,8 +39,6 @@ const FACES = [
 ];
 
 const TURN_MS = 15_000;
-const uidForSeat = (room: GameRoom | null, seat: number, currentUser: UserProfile | null) =>
-  room?.players.find((p) => p.seatIndex === seat)?.uid || (seat === 0 ? currentUser?.uid || 'human' : 'ai');
 
 function layoutForLevel(level: number): Array<{ w: number; h: number; z: number; ox: number; oy: number }> {
   const layouts = [
@@ -55,7 +55,7 @@ function layoutForLevel(level: number): Array<{ w: number; h: number; z: number;
 }
 
 export function createInitialTayalChalState(level = 1, now = Date.now()): TayalChalState {
-  const tiles: Tile[] = [];
+  const tiles: TayalTile[] = [];
   let pairNo = 0;
   let seed = (Math.max(1, level) * 2654435761) >>> 0;
   const seededRandom = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -87,10 +87,11 @@ export function createInitialTayalChalState(level = 1, now = Date.now()): TayalC
   };
 }
 
-function isCovered(tile: Tile, tiles: Tile[]): boolean {
+function isCovered(tile: TayalTile, tiles: TayalTile[]): boolean {
   return tiles.some((other) => !other.removed && other.z > tile.z && other.x === tile.x && other.y === tile.y);
 }
-export function getTayalChalFreeTiles(tiles: Tile[]): Tile[] {
+
+export function getTayalChalFreeTiles(tiles: TayalTile[]): TayalTile[] {
   const active = tiles.filter((t) => !t.removed);
   return active.filter((tile) => {
     if (isCovered(tile, active)) return false;
@@ -99,7 +100,8 @@ export function getTayalChalFreeTiles(tiles: Tile[]): Tile[] {
     return !leftBlocked || !rightBlocked;
   });
 }
-function findPair(tiles: Tile[]): Tile[] | null {
+
+export function findPair(tiles: TayalTile[]): TayalTile[] | null {
   const free = getTayalChalFreeTiles(tiles);
   for (let i = 0; i < free.length; i++) {
     const other = free.slice(i + 1).find((t) => t.face === free[i].face);
@@ -107,15 +109,22 @@ function findPair(tiles: Tile[]): Tile[] | null {
   }
   return null;
 }
-function shuffleTiles(tiles: Tile[]): Tile[] {
+
+export function shuffleTiles(tiles: TayalTile[]): TayalTile[] {
   const active = tiles.filter((t) => !t.removed);
-  const faces = active.map((t) => t.face);
-  for (let i = faces.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [faces[i], faces[j]] = [faces[j], faces[i]];
+  if (active.length <= 1) return tiles;
+  const pairs = active.map((t) => ({ face: t.face, label: t.label }));
+  for (let attempt = 0; attempt < 25; attempt++) {
+    for (let i = pairs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pairs[i], pairs[j]] = [pairs[j], pairs[i]];
+    }
+    let idx = 0;
+    const candidate = tiles.map((t) => (t.removed ? t : { ...t, face: pairs[idx].face, label: pairs[idx++].label }));
+    if (findPair(candidate)) return candidate;
   }
-  let index = 0;
-  return tiles.map((t) => t.removed ? t : { ...t, face: faces[index++] });
+  let idx = 0;
+  return tiles.map((t) => (t.removed ? t : { ...t, face: pairs[idx].face, label: pairs[idx++].label }));
 }
 
 interface Props {
@@ -123,12 +132,13 @@ interface Props {
   room: GameRoom | null;
   currentUser: UserProfile | null;
   onExit: () => void;
+  onScoreSaved?: () => void;
   chatBubbles?: Record<string, string>;
   onSendInGameChat?: (text: string) => void;
 }
 
 export const TayalChalGame: React.FC<Props> = ({
-  mode, room, currentUser, onExit, chatBubbles, onSendInGameChat,
+  mode, room, currentUser, onExit, onScoreSaved, onSendInGameChat,
 }) => {
   const [localState, setLocalState] = useState<TayalChalState>(() => {
     const saved = loadAiGameState<TayalChalState>('tayal_chal');
@@ -167,6 +177,7 @@ export const TayalChalGame: React.FC<Props> = ({
   const effectiveSeat = mySeat >= 0 ? mySeat : 0;
   const isMyTurn = !isSpectator && mySeat >= 0 && state.turnSeat === mySeat;
   const remaining = Math.max(0, state.turnEndsAtMs - (mode === 'online' ? getServerNowMs() : clock));
+  const remainingPct = Math.max(0, Math.min(100, (remaining / TURN_MS) * 100));
   const freeTiles = useMemo(() => getTayalChalFreeTiles(state.tiles), [state.tiles]);
   const freeIds = useMemo(() => new Set(freeTiles.map((t) => t.id)), [freeTiles]);
   const remainingTiles = state.tiles.filter((t) => !t.removed).length;
@@ -175,7 +186,7 @@ export const TayalChalGame: React.FC<Props> = ({
         room?.players.find((p) => p.seatIndex === 0)?.displayName || 'खेलाडी १',
         room?.players.find((p) => p.seatIndex === 1)?.displayName || 'खेलाडी २',
       ]
-    : [currentUser?.displayName || 'तपाईं', 'कम्प्युटर'];
+    : [currentUser?.displayName || 'तपाईं', 'चौतारी AI'];
   const opponentName = seatNames[1 - effectiveSeat] || 'साथी';
 
   useEffect(() => {
@@ -231,7 +242,7 @@ export const TayalChalGame: React.FC<Props> = ({
     const now = mode === 'online' ? getServerNowMs() : Date.now();
     const next = {
       ...state, turnSeat: nextSeat, turnEndsAtMs: now + TURN_MS, combo: 0,
-      lastEvent: nextSeat === mySeat ? 'तपाईंको पालो सुरु भयो!' : (mode === 'ai' && nextSeat === 1 ? 'कम्प्युटरको पालो…' : seatNames[nextSeat] + ' को पालो…'),
+      lastEvent: nextSeat === mySeat ? 'तपाईंको पालो सुरु भयो!' : (mode === 'ai' && nextSeat === 1 ? 'चौतारी AI को पालो…' : seatNames[nextSeat] + ' को पालो…'),
     };
     if (mode === 'ai') setLocalState({ ...next, lastAction: 'turn_pass', lastActionByUid: 'system', lastActionAtMs: now });
     else if (currentUser && room) {
@@ -241,7 +252,6 @@ export const TayalChalGame: React.FC<Props> = ({
           gameState: { ...next, lastAction: 'turn_pass', lastActionByUid: currentUser.uid, lastActionAtMs: now } as unknown as Record<string, unknown>,
         });
       } catch {
-        // Retry on the next timer tick if the server did not advance this turn.
         passLock.current = 0;
       }
     }
@@ -249,45 +259,75 @@ export const TayalChalGame: React.FC<Props> = ({
 
   useEffect(() => {
     if (!state.finished && remaining <= 0) void passTurn();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remaining, state.finished, state.turnEndsAtMs]);
 
-  const applyPair = async (a: Tile, b: Tile, bySeat: number, byUid: string) => {
+  const applyPair = async (a: TileChoice, b: TileChoice, bySeat: number, byUid: string) => {
     const ids = [a.id, b.id];
-    const tiles = state.tiles.map((t) => ids.includes(t.id) ? { ...t, removed: true } : t);
+    const baseTiles = state.tiles.map((t) => (ids.includes(t.id) ? { ...t, removed: true } : t));
     const combo = state.combo + 1;
     const delta = 10 + (combo >= 3 ? 5 : 0);
     const scores: [number, number] = [...state.scores];
     scores[bySeat] += delta;
     const history = [...state.history, { removedIds: ids, seat: bySeat, delta, byUid }].slice(-30);
+
+    const empty = baseTiles.every((t) => t.removed);
+    let tiles = baseTiles;
+    let extraNote = '';
+    if (!empty && !findPair(baseTiles)) {
+      tiles = shuffleTiles(baseTiles);
+      extraNote = ' · स्वतः फेरबदल!';
+    }
+
+    if (combo >= 3) soundFX.playCapture();
+    else soundFX.playStep();
+
     const next: TayalChalState = {
-      ...state, tiles, scores, combo, history, lastScoringSeat: bySeat,
-      turnSeat: bySeat, turnEndsAtMs: state.turnEndsAtMs,
-      lastEvent: combo >= 3 ? '🔥 लगातार जोडी! +' + delta : 'मिल्यो! +' + delta,
+      ...state,
+      tiles,
+      scores,
+      combo,
+      history,
+      lastScoringSeat: bySeat,
+      turnSeat: bySeat,
+      turnEndsAtMs: state.turnEndsAtMs,
+      lastEvent: (combo >= 3 ? `🔥 लगातार जोडी x${combo}! +${delta}` : `मिल्यो! +${delta}`) + extraNote,
     };
-    const empty = tiles.every((t) => t.removed);
-    const winnerSeat = empty ? (scores[0] === scores[1] ? state.lastScoringSeat : (scores[0] > scores[1] ? 0 : 1)) : null;
+    const winnerSeat = empty ? (scores[0] === scores[1] ? bySeat : (scores[0] > scores[1] ? 0 : 1)) : null;
     await commit(next, 'match', winnerSeat);
   };
 
-  const chooseTile = async (tile: Tile) => {
+  type TileChoice = TayalTile;
+
+  const chooseTile = async (tile: TayalTile) => {
     if (!freeIds.has(tile.id) || !isMyTurn || state.finished || busy || remaining <= 0) return;
+    setNotice('');
     if (selected.length === 0) {
+      soundFX.playPlace();
       setSelected([tile.id]);
       return;
     }
     const first = state.tiles.find((t) => t.id === selected[0]);
-    if (!first) { setSelected([tile.id]); return; }
-    if (first.id === tile.id) { setSelected([]); return; }
+    if (!first) {
+      soundFX.playPlace();
+      setSelected([tile.id]);
+      return;
+    }
+    if (first.id === tile.id) {
+      setSelected([]);
+      return;
+    }
     setSelected([]);
     if (first.face === tile.face) {
       await applyPair(first, tile, mySeat, currentUser?.uid || 'human');
     } else {
+      soundFX.playFoul();
       const scores: [number, number] = [...state.scores];
       scores[mySeat] -= 2;
       const next = {
         ...state, scores, combo: 0,
         history: [...state.history, { removedIds: [], seat: mySeat, delta: -2, byUid: currentUser?.uid || 'human' }].slice(-30),
-        lastEvent: 'मिलेन् — २ अङ्क घट्यो।',
+        lastEvent: 'मिलेन — २ अङ्क घट्यो।',
       };
       await commit(next, 'wrong');
     }
@@ -299,20 +339,24 @@ export const TayalChalGame: React.FC<Props> = ({
       setNotice('अहिले मिल्ने जोडी छैन। फेरबदल गर्नुहोस्।');
       return;
     }
+    soundFX.playPlace();
     setHintIds(pair.map((t) => t.id));
     setTimeout(() => setHintIds([]), 2200);
   };
 
   const handleShuffle = async () => {
     if (!isMyTurn || busy || state.finished) return;
+    soundFX.playStep();
     const next = { ...state, tiles: shuffleTiles(state.tiles), combo: 0, lastEvent: 'बाँकी टायलहरू फेरबदल गरियो।' };
     await commit(next, 'shuffle');
     setSelected([]);
   };
 
   const handleUndo = async () => {
+    if (mode !== 'ai') return;
     const last = state.history[state.history.length - 1];
     if (!last || last.removedIds.length === 0 || last.byUid !== (currentUser?.uid || 'human') || !isMyTurn || busy || state.finished) return;
+    soundFX.playPlace();
     const tiles = state.tiles.map((t) => last.removedIds.includes(t.id) ? { ...t, removed: false } : t);
     const scores: [number, number] = [...state.scores];
     scores[last.seat] -= last.delta;
@@ -330,29 +374,35 @@ export const TayalChalGame: React.FC<Props> = ({
         if (pair) await applyPair(pair[0], pair[1], 1, 'ai');
         else {
           const shuffled = shuffleTiles(state.tiles);
-          const next = { ...state, tiles: shuffled, lastEvent: 'कम्प्युटरले टायल फेरबदल गर्‍यो।' };
+          const next = { ...state, tiles: shuffled, lastEvent: 'चौतारी AI ले टायल फेरबदल गर्‍यो।' };
           setLocalState({ ...next, lastAction: 'shuffle', lastActionByUid: 'ai', lastActionAtMs: Date.now() });
         }
       } finally {
         aiLock.current = false;
         setClock(Date.now());
       }
-    }, 950);
+    }, 920);
     return () => {
       clearTimeout(timer);
       aiLock.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, state.turnSeat, state.lastActionAtMs, state.turnEndsAtMs, state.finished]);
 
   useEffect(() => {
-    if (!state.finished || !currentUser || scoreLock.current || isSpectator) return;
+    if (!state.finished) return;
+    soundFX.playWin();
+    confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+    if (!currentUser || scoreLock.current || isSpectator) return;
     scoreLock.current = true;
     const won = state.winnerSeat === mySeat;
     void recordMatchResult({
       uid: currentUser.uid, gameType: 'tayal_chal', won,
       roomId: mode === 'online' ? room?.id : undefined,
-    }).catch(() => { scoreLock.current = false; });
-  }, [state.finished, state.winnerSeat, currentUser?.uid, isSpectator, mySeat, mode, room?.id]);
+    })
+      .then(() => onScoreSaved?.())
+      .catch(() => { scoreLock.current = false; });
+  }, [state.finished, state.winnerSeat, currentUser, isSpectator, mySeat, mode, room?.id, onScoreSaved]);
 
   const startNextLevel = () => {
     const nextLevel = state.level + 1;
@@ -365,17 +415,17 @@ export const TayalChalGame: React.FC<Props> = ({
 
   const levelNumber = state.level;
   const lastHistory = state.history[state.history.length - 1];
-  const canUndo = !!lastHistory && lastHistory.removedIds.length > 0 && lastHistory.byUid === (currentUser?.uid || 'human') && isMyTurn && !state.finished;
+  const canUndo = mode === 'ai' && !!lastHistory && lastHistory.removedIds.length > 0 && lastHistory.byUid === (currentUser?.uid || 'human') && isMyTurn && !state.finished;
 
   return (
-    <div className="w-full h-full min-h-0 flex flex-col bg-[#120E0B] text-[#F8F1E5] overflow-hidden">
+    <div className="w-full h-full min-h-0 flex flex-col bg-[#120E0B] text-[#F8F1E5] overflow-hidden max-w-3xl mx-auto">
       <div className="w-full shrink-0 px-3 sm:px-5 pt-2 pb-1 flex items-center justify-between gap-2">
-        <button type="button" onClick={onExit} className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs text-amber-100 hover:bg-white/15">
+        <button type="button" onClick={onExit} className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs text-amber-100 hover:bg-white/15 cursor-pointer">
           <ArrowLeft className="w-4 h-4" /> बाहिर
         </button>
         <div className="text-center min-w-0">
-          <div className="text-[11px] text-amber-300">नेपाली टायल मिलाउने खेल</div>
-          <h2 className="font-display text-lg sm:text-2xl font-bold text-amber-100">तायलचाल</h2>
+          <div className="text-[11px] text-amber-300">नेपाली टायल जोडी खेल</div>
+          <h2 className="font-display text-lg sm:text-2xl font-bold text-amber-100">टायलचाल</h2>
         </div>
         <div className="text-right text-[11px] text-[#B9A58E]">
           चरण <b className="text-amber-200">{levelNumber}</b>
@@ -383,35 +433,63 @@ export const TayalChalGame: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Player Scoreboards with 15s Animated Countdown Bar */}
       <div className="w-full shrink-0 px-3 sm:px-5 pb-1 grid grid-cols-2 gap-2">
-        {[0, 1].map((seat) => (
-          <div key={seat} className={'rounded-xl border px-3 py-2 flex items-center justify-between ' + (state.turnSeat === seat ? 'border-amber-400 bg-amber-500/15' : 'border-white/10 bg-white/5')}>
-            <div className="min-w-0">
-              <div className="text-[11px] text-[#CBBBA6] truncate">
-                {!isSpectator && seat === mySeat ? (currentUser?.displayName || 'तपाईं') : seatNames[seat]}
+        {[0, 1].map((seat) => {
+          const isTurn = state.turnSeat === seat && !state.finished;
+          const secLeft = Math.ceil(remaining / 1000);
+          return (
+            <div
+              key={seat}
+              className={`relative overflow-hidden rounded-xl border px-3 py-2 flex items-center justify-between transition-colors ${
+                isTurn ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_12px_rgba(251,191,36,0.18)]' : 'border-white/10 bg-white/5'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] text-[#CBBBA6] truncate">
+                  {!isSpectator && seat === mySeat ? (currentUser?.displayName || 'तपाईं') : seatNames[seat]}
+                </div>
+                <div className="font-mono-tabular text-xl font-bold text-amber-100 flex items-center gap-1.5">
+                  <span>{state.scores[seat]}</span>
+                  {isTurn && state.combo >= 2 && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/50 text-orange-200 font-sans">
+                      🔥 x{state.combo}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="font-mono-tabular text-xl font-bold text-amber-100">{state.scores[seat]}</div>
+              <div className="text-right shrink-0">
+                <div className="text-[10px] text-[#A89682]">{isTurn ? 'खेल्दै' : 'प्रतीक्षा'}</div>
+                {isTurn && (
+                  <div className={`font-mono-tabular text-sm font-bold ${secLeft <= 4 ? 'text-rose-400 animate-pulse' : 'text-amber-300'}`}>
+                    {secLeft}s
+                  </div>
+                )}
+              </div>
+              {isTurn && (
+                <div
+                  className={`absolute bottom-0 left-0 h-1 transition-all duration-200 ${
+                    secLeft <= 4 ? 'bg-rose-500' : 'bg-amber-400'
+                  }`}
+                  style={{ width: `${remainingPct}%` }}
+                />
+              )}
             </div>
-            <div className="text-right">
-              <div className="text-[10px] text-[#A89682]">{state.turnSeat === seat ? 'खेल्दै' : 'प्रतीक्षा'}</div>
-              {state.turnSeat === seat && <div className="font-mono-tabular text-sm text-amber-300">{Math.ceil(remaining / 1000)}s</div>}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="w-full shrink-0 px-3 sm:px-5 flex items-center justify-between gap-2 text-[11px] text-[#B9A58E] pb-1">
-        <span>{isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (seatNames[state.turnSeat] + ' को पालो…')}</span>
+        <span className="font-medium text-amber-200/90">
+          {isMyTurn ? 'तपाईंको पालो — १५ सेकेन्ड!' : (seatNames[state.turnSeat] + ' को पालो…')}
+        </span>
         <span>{remainingTiles} टायल बाँकी · {freeTiles.length} खुला</span>
       </div>
-      <div className="w-full shrink-0 px-3 sm:px-5 pb-1 text-center text-[10px] sm:text-xs text-[#CBBBA6]">
-        एउटै चित्र भएका २ खुला टायल छान्नुहोस् · जोडी +१० · गलत जोडी −२ · लगातार जोडीमा बोनस +५
-      </div>
 
-      <div className="flex-1 min-h-0 w-full flex items-stretch justify-center px-1 pb-1">
-        <div className="relative w-full h-full max-w-none rounded-xl border border-amber-700/50 bg-gradient-to-br from-[#59402B] via-[#302014] to-[#1B120C] shadow-[inset_0_0_55px_rgba(0,0,0,.65)] overflow-hidden">
-          <div className="absolute inset-2 rounded-xl border border-amber-300/10 pointer-events-none" />
-          <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #D7A65A 0, transparent 60%)' }} />
+      <div className="flex-1 min-h-0 w-full flex items-stretch justify-center px-2 pb-1">
+        <div className="relative w-full h-full rounded-2xl border-2 border-amber-700/55 bg-gradient-to-br from-[#523A27] via-[#2B1C12] to-[#19100A] shadow-[inset_0_0_55px_rgba(0,0,0,.7),0_16px_36px_rgba(0,0,0,0.5)] overflow-hidden">
+          <div className="absolute inset-2 rounded-xl border border-amber-300/15 pointer-events-none" />
+          <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #D7A65A 0, transparent 62%)' }} />
           {state.tiles.filter((t) => !t.removed).sort((a, b) => a.z - b.z).map((tile) => {
             const free = freeIds.has(tile.id);
             const chosen = selected.includes(tile.id);
@@ -423,19 +501,20 @@ export const TayalChalGame: React.FC<Props> = ({
                 disabled={!free || !isMyTurn || state.finished || busy || remaining <= 0}
                 onClick={() => void chooseTile(tile)}
                 aria-label={tile.label + (free ? ' खुला' : ' रोकिएको')}
-                className={'absolute rounded-md sm:rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-all duration-150 select-none ' +
-                  (chosen ? 'border-yellow-200 bg-yellow-100 text-[#3B2412] scale-105 ring-2 ring-yellow-300 shadow-xl' :
-                   hinted ? 'border-emerald-200 bg-emerald-100 text-[#173A2A] ring-2 ring-emerald-300 animate-pulse' :
-                   free ? 'border-[#E6C98D] bg-gradient-to-br from-[#FFF5D9] to-[#DCC18A] text-[#4A2D18] shadow-[2px_4px_0_#7B542D] active:scale-95' :
-                   'border-[#92744D] bg-gradient-to-br from-[#9B8059] to-[#6B5236] text-[#CDBB9D] opacity-80')}
+                className={'absolute rounded-lg border flex flex-col items-center justify-center transition-all duration-150 select-none cursor-pointer disabled:cursor-default ' +
+                  (chosen ? 'border-yellow-200 bg-gradient-to-b from-[#FFFBEB] to-[#FDE68A] text-[#3B2412] scale-105 ring-2 ring-yellow-300 shadow-[0_6px_14px_rgba(250,204,21,0.45)]' :
+                   hinted ? 'border-emerald-200 bg-gradient-to-b from-[#ECFDF5] to-[#A7F3D0] text-[#173A2A] ring-2 ring-emerald-300 animate-pulse' :
+                   free ? 'border-[#E9CFA0] bg-gradient-to-b from-[#FFFBF0] via-[#F7E9CA] to-[#DFC186] text-[#4A2D18] shadow-[1px_4px_0_#7D542B,0_4px_10px_rgba(0,0,0,0.45)] hover:brightness-105 active:translate-y-0.5' :
+                   'border-[#785E3E] bg-gradient-to-b from-[#8A704D] to-[#574128] text-[#CDBB9D] opacity-75 shadow-[1px_2px_0_#3A2816]')}
                 style={{
-                  left: (tile.x * 12.0 + tile.z * 0.8) + '%',
-                  top: (tile.y * 16.0 - tile.z * 1.3) + '%',
-                  width: '11.4%', height: '15.5%',
-                  zIndex: 10 + tile.z,
+                  left: (2.2 + tile.x * 11.8 + tile.z * 0.7) + '%',
+                  top: (4.2 + tile.y * 15.0 - tile.z * 1.4) + '%',
+                  width: '11.2%',
+                  height: '14.5%',
+                  zIndex: 10 + tile.z * 5 + (chosen ? 20 : 0),
                 }}
               >
-                <span className="text-[clamp(20px,6vw,42px)] leading-none drop-shadow-sm">{tile.face}</span>
+                <span className="text-[clamp(19px,5.2vw,38px)] leading-none drop-shadow-sm">{tile.face}</span>
               </button>
             );
           })}
@@ -444,10 +523,14 @@ export const TayalChalGame: React.FC<Props> = ({
 
       <div className="w-full shrink-0 px-3 sm:px-5 pt-1 pb-2 space-y-1.5">
         <div className="flex items-center justify-center gap-2 flex-wrap">
-          <button type="button" onClick={handleHint} disabled={state.finished} className="flex items-center gap-1.5 rounded-xl bg-sky-700/80 hover:bg-sky-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Lightbulb className="w-4 h-4" /> सङ्केत</button>
-          <button type="button" onClick={() => void handleShuffle()} disabled={!isMyTurn || busy || state.finished} className="flex items-center gap-1.5 rounded-xl bg-violet-700/80 hover:bg-violet-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Shuffle className="w-4 h-4" /> फेरबदल</button>
-          <button type="button" onClick={() => void handleUndo()} disabled={!canUndo || busy} className="flex items-center gap-1.5 rounded-xl bg-amber-700/80 hover:bg-amber-600 px-3 py-2 text-xs font-semibold disabled:opacity-40"><Undo2 className="w-4 h-4" /> फिर्ता</button>
-          <button type="button" onClick={() => { setLocalState(createInitialTayalChalState(state.level)); setSelected([]); scoreLock.current = false; }} disabled={mode === 'online'} className="flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-2 text-xs font-semibold disabled:opacity-30"><RotateCcw className="w-4 h-4" /> फेरि</button>
+          <button type="button" onClick={handleHint} disabled={state.finished} className="flex items-center gap-1.5 rounded-xl bg-sky-700/85 hover:bg-sky-600 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-40"><Lightbulb className="w-4 h-4" /> सङ्केत</button>
+          <button type="button" onClick={() => void handleShuffle()} disabled={!isMyTurn || busy || state.finished} className="flex items-center gap-1.5 rounded-xl bg-violet-700/85 hover:bg-violet-600 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-40"><Shuffle className="w-4 h-4" /> फेरबदल</button>
+          {mode === 'ai' && (
+            <>
+              <button type="button" onClick={() => void handleUndo()} disabled={!canUndo || busy} className="flex items-center gap-1.5 rounded-xl bg-amber-700/85 hover:bg-amber-600 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-40"><Undo2 className="w-4 h-4" /> फिर्ता</button>
+              <button type="button" onClick={() => { setLocalState(createInitialTayalChalState(state.level)); setSelected([]); scoreLock.current = false; }} className="flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-2 text-xs font-semibold cursor-pointer"><RotateCcw className="w-4 h-4" /> फेरि</button>
+            </>
+          )}
         </div>
         <div className="min-h-5 text-center text-xs text-amber-200">{notice || state.lastEvent}</div>
       </div>
@@ -479,9 +562,9 @@ export const TayalChalGame: React.FC<Props> = ({
               </div>
             </div>
             {mode === 'ai' ? (
-              <button type="button" onClick={startNextLevel} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold">अर्को चरण खेल्नुहोस्</button>
+              <button type="button" onClick={startNextLevel} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold cursor-pointer">अर्को चरण खेल्नुहोस्</button>
             ) : (
-              <button type="button" onClick={onExit} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold">
+              <button type="button" onClick={onExit} className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3 font-bold cursor-pointer">
                 {(room?.gameState as { _groupId?: string } | undefined)?._groupId ? 'रुममा फर्कनुहोस्' : 'बाहिर जानुहोस्'}
               </button>
             )}

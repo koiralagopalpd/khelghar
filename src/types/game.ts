@@ -1,4 +1,4 @@
-export type GameType = 'pasa_ludo' | 'kaudi_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'yatra';
+export type GameType = 'pasa_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'yatra';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -15,7 +15,7 @@ export interface UserProfile {
   losses: number;
   gamesPlayed: number;
   ludoWins: number;
-  kaudiWins: number;
+  kaudiWins?: number;
   baghChalWins: number;
   carromWins: number;
   isPublicProfile: boolean;
@@ -337,23 +337,13 @@ export interface GameMeta {
 export const GAMES_CATALOG: GameMeta[] = [
   {
     id: 'pasa_ludo',
-    titleNe: 'नेपाली पासा लुडो',
-    titleEn: 'Pasa Ludo',
-    subtitle: 'परम्परागत ४-रङको डाइस लुडो · छक्का र पिट्ने नियम',
+    titleNe: 'लुडो',
+    titleEn: 'Ludo',
+    subtitle: 'परम्परागत ४-रङको डाइस लुडो · छक्का र गोटी पिट्ने नियम',
     playersLabel: '२–४ खेलाडी',
     playerCounts: [2, 3, 4],
     image: '/src/assets/images/card_pasa_ludo_1795956146066.jpg',
     accentColor: '#E11D48',
-  },
-  {
-    id: 'kaudi_ludo',
-    titleNe: 'नेपाली कौडी लुडो',
-    titleEn: 'Kaudi Changa-Po',
-    subtitle: '४ कौडी र ५×५ मण्डल · चौका र अठ्ठाको मौलिक खेल',
-    playersLabel: '२–४ खेलाडी',
-    playerCounts: [2, 3, 4],
-    image: '/src/assets/images/card_kaudi_ludo_1795956147527.jpg',
-    accentColor: '#D97706',
   },
   {
     id: 'bagh_chal',
@@ -377,8 +367,8 @@ export const GAMES_CATALOG: GameMeta[] = [
   },
   {
     id: 'tayal_chal',
-    titleNe: 'तायलचाल',
-    titleEn: 'तायलचाल',
+    titleNe: 'टायलचाल',
+    titleEn: 'Tayal-Chal',
     subtitle: 'नेपाली कला र संस्कृतिका टायल मिलाउनुहोस् · १५ सेकेन्डको पालो',
     playersLabel: '२ खेलाडी',
     playerCounts: [2],

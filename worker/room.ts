@@ -26,6 +26,26 @@ function countBaghChalTigerMoves(board: any[]): number {
   return count;
 }
 
+function countBaghChalGoatMoves(board: any[]): number {
+  let count = 0;
+  for (let i = 0; i < 25; i++) {
+    if (board[i] !== "G") continue;
+    const r = Math.floor(i / 5);
+    const c = i % 5;
+    const allowDiag = (r + c) % 2 === 0;
+    const dirs: [number, number][] = [
+      [-1, 0], [1, 0], [0, -1], [0, 1],
+      ...(allowDiag ? [[-1, -1], [-1, 1], [1, -1], [1, 1]] as [number, number][] : []),
+    ];
+    for (const [dr, dc] of dirs) {
+      const nr = r + dr, nc = c + dc;
+      if (nr < 0 || nr >= 5 || nc < 0 || nc >= 5) continue;
+      if (board[nr * 5 + nc] === null) count++;
+    }
+  }
+  return count;
+}
+
 function validateGameStateTransition(
   gameType: string,
   playerCount: number,
@@ -61,7 +81,9 @@ function validateGameStateTransition(
       }
     }
     if (nextRoom.status === "finished" || newBoard.winner !== null) {
-      if (newBoard.winner === "T" && goatsCaptured < 5) return "Tiger win requires 5 captured goats";
+      if (newBoard.winner === "T" && goatsCaptured < 5 && !(goatsToPlace === 0 && countBaghChalGoatMoves(board) === 0)) {
+        return "Tiger win requires 5 captured goats or no legal goat moves";
+      }
       if (newBoard.winner === "G" && countBaghChalTigerMoves(board) > 0) return "Goat win requires trapping all tigers";
       if (newBoard.winner !== "T" && newBoard.winner !== "G") return "Invalid Bagh-Chal winner";
     }
@@ -102,44 +124,6 @@ function validateGameStateTransition(
       const ws = Number(newBoard.winnerSeat);
       if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount || !tokens[ws].every((p: number) => p === 56)) {
         return "Ludo win requires all 4 tokens home";
-      }
-    }
-    return null;
-  }
-
-  if (gameType === "kaudi_ludo") {
-    const tokens = newBoard?.tokens;
-    if (!Array.isArray(tokens) || tokens.length !== playerCount) return "Invalid Kaudi Ludo tokens";
-    if (!["roll", "move", "finished"].includes(newBoard.phase)) return "Invalid Kaudi Ludo phase";
-    if (newBoard.rollValue !== null && ![1, 2, 3, 4, 8].includes(Number(newBoard.rollValue))) return "Invalid cowrie roll";
-    for (let s = 0; s < playerCount; s++) {
-      if (!Array.isArray(tokens[s]) || tokens[s].length !== 4) return "Invalid Kaudi player tokens";
-      for (const pos of tokens[s]) {
-        if (!Number.isInteger(pos) || pos < 0 || pos > 24) return "Kaudi token out of range";
-      }
-    }
-    if (Array.isArray(oldBoard?.tokens) && oldBoard.tokens.length === playerCount) {
-      let activeMoved = 0;
-      for (let s = 0; s < playerCount; s++) {
-        for (let t = 0; t < 4; t++) {
-          const prev = Number(oldBoard.tokens[s][t]);
-          const next = Number(tokens[s][t]);
-          if (s === activeSeat) {
-            if (next !== prev) {
-              activeMoved++;
-              if (next <= prev || next - prev > 8) return "Invalid Kaudi token move distance";
-            }
-          } else if (next !== prev && next !== 0) {
-            return "Cannot move another player's token";
-          }
-        }
-      }
-      if (activeMoved > 1) return "Only one token may move per action";
-    }
-    if (nextRoom.status === "finished" || newBoard.phase === "finished") {
-      const ws = Number(newBoard.winnerSeat);
-      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount || !tokens[ws].every((p: number) => p === 24)) {
-        return "Kaudi win requires all 4 tokens in goal";
       }
     }
     return null;
@@ -731,7 +715,7 @@ export class GameRoomHub {
           updatedAt: Date.now(),
         };
       } else {
-        // Multi-player game continues (>= 2 active players remain, e.g., 3P/4P Pasa or Kaudi Ludo)
+        // Multi-player game continues (>= 2 active players remain, e.g., 3P/4P Ludo)
         let nextTurnSeat = Number(room.currentTurnSeat || 0);
         if (nextTurnSeat === Number(playerObj.seatIndex) || forfeitedSeats.has(nextTurnSeat)) {
           const total = room.players.length;

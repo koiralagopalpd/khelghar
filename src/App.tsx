@@ -88,9 +88,6 @@ const GameLobbyModal = lazy(() =>
 const PasaLudoGame = lazy(() =>
   import('./components/games/PasaLudoGame').then((m) => ({ default: m.PasaLudoGame }))
 );
-const KaudiLudoGame = lazy(() =>
-  import('./components/games/KaudiLudoGame').then((m) => ({ default: m.KaudiLudoGame }))
-);
 const BaghChalGame = lazy(() =>
   import('./components/games/BaghChalGame').then((m) => ({ default: m.BaghChalGame }))
 );
@@ -2228,16 +2225,6 @@ function GameShell() {
           >
             {activeGame === 'pasa_ludo' && (
               <PasaLudoGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'kaudi_ludo' && (
-              <KaudiLudoGame
                 mode={playMode}
                 room={activeRoom}
                 currentUser={profile}

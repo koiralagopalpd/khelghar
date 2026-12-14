@@ -138,7 +138,7 @@ const gameRooms = new Map<string, Record<string, any>>();
 const scoreClaims = new Set<string>();
 const soloScoreCooldowns = new Map<string, number>();
 const soloScoreDaily = new Map<string, number>();
-const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","kaudi_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 const callInbox = new Map<string, any[]>();
 const callInboxSockets = new Map<string, Set<WebSocket>>();
 const callPresence = new Map<string, number>();
@@ -996,7 +996,7 @@ async function startServer() {
         ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार मायालु, रमाइलो दाइ/दिदी वा साथीझैँ सरल र सुरक्षित कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
         : `यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय कुरा गर। प्रयोगकर्ता: ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}${interests ? `, रुचि: ${interests.slice(0, 200)}` : ''}।`,
       savedNotes.length ? `सम्झिएका मुख्य कुरा:\n- ${savedNotes.join('\n- ')}` : '',
-      'खेलहरू: pasa_ludo, kaudi_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
+      'खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
       memoryEnabled
         ? 'स्थायी महत्वपूर्ण कुरा (नाम, रुचि, लक्ष्य) थाहा पाए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।'
         : '',
@@ -1027,7 +1027,7 @@ async function startServer() {
       const rawAnswer = String(response.text || '').trim();
       if (!rawAnswer) return res.status(502).json({ error: 'G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।' });
 
-      const validGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1187,7 +1187,7 @@ async function startServer() {
 
       const transMatch = rawAnswer.match(/\[\[\s*TRANSCRIPT:\s*([\s\S]*?)\s*\]\]/i);
       const transcript = (transMatch ? transMatch[1].trim() : 'आवाज सन्देश').slice(0, 1200);
-      const validGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1997,7 +1997,7 @@ async function startServer() {
   app.post('/api/data/rooms', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     const input = req.body?.room || req.body;
-    const allowedGames = ['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal'];
+    const allowedGames = ['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal'];
     if (
       !input ||
       !/^[A-Z0-9]{6}$/.test(String(input.id || '')) ||
@@ -2063,7 +2063,7 @@ async function startServer() {
     if (!claim || claim.uid !== user.uid) return res.status(403).json({ error: 'Forbidden' });
     const claimId = String(claim.id || '').trim();
     const gameType = String(claim.gameType || '').trim();
-    const allowedGames = new Set(['pasa_ludo', 'kaudi_ludo', 'bagh_chal', 'carrom', 'tayal_chal']);
+    const allowedGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal']);
     if (!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId) || !allowedGames.has(gameType)) {
       return res.status(400).json({ error: 'अमान्य अङ्क दाबी डेटा।' });
     }
@@ -2106,7 +2106,6 @@ async function startServer() {
     else user.losses += 1;
     user.gamesPlayed += 1;
     if (won && gameType === 'pasa_ludo') user.ludoWins += 1;
-    if (won && gameType === 'kaudi_ludo') user.kaudiWins += 1;
     if (won && gameType === 'bagh_chal') user.baghChalWins += 1;
     if (won && gameType === 'carrom') user.carromWins += 1;
     user.updatedAt = now;

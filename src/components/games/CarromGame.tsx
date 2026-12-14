@@ -47,7 +47,7 @@ const INNER_MIN = RIM;
 const INNER_MAX = BOARD_SIZE - RIM;
 const COIN_R = 13.5;
 const STRIKER_R = 17.5;
-const POCKET_R = 22;
+const POCKET_R = 22.5;
 const POCKETS: [number, number][] = [
   [66, 66],
   [574, 66],
@@ -64,7 +64,7 @@ function seatToSide(seat: number, playerCount: number): number {
 }
 
 // Given a canonical side (0=Bottom, 1=Right, 2=Top, 3=Left) and viewer's left-to-right offset [-186..+186]
-function getCanonicalStrikerPos(side: number, offset: number): { x: number; y: number } {
+export function getCanonicalStrikerPos(side: number, offset: number): { x: number; y: number } {
   if (side === 0) return { x: CENTER + offset, y: CENTER + BASELINE_DIST };
   if (side === 1) return { x: CENTER + BASELINE_DIST, y: CENTER - offset };
   if (side === 2) return { x: CENTER - offset, y: CENTER - BASELINE_DIST };
@@ -79,6 +79,53 @@ function unrotatePoint(vx: number, vy: number, viewTurns: number): { x: number; 
   if (t === 1) return { x: CENTER + dy, y: CENTER - dx };
   if (t === 2) return { x: CENTER - dx, y: CENTER - dy };
   return { x: CENTER - dy, y: CENTER + dx };
+}
+
+export function findFreeCenterSpot(coins: CarromCoin[], excludeId?: number): { x: number; y: number } {
+  const minDist = COIN_R * 2 + 1.5;
+  const minCoord = INNER_MIN + COIN_R + 4;
+  const maxCoord = INNER_MAX - COIN_R - 4;
+  const isClear = (x: number, y: number) => {
+    if (x < minCoord || x > maxCoord || y < minCoord || y > maxCoord) return false;
+    return !coins.some(
+      (c) =>
+        !c.pocketed &&
+        c.id !== excludeId &&
+        Math.hypot(c.x - x, c.y - y) < minDist
+    );
+  };
+
+  if (isClear(CENTER, CENTER)) return { x: CENTER, y: CENTER };
+
+  for (let radius = COIN_R * 2 + 2; radius <= 210; radius += 14) {
+    const steps = Math.max(8, Math.round((2 * Math.PI * radius) / 24));
+    for (let k = 0; k < steps; k++) {
+      const ang = (k * Math.PI * 2) / steps;
+      const cx = Math.round((CENTER + Math.cos(ang) * radius) * 100) / 100;
+      const cy = Math.round((CENTER + Math.sin(ang) * radius) * 100) / 100;
+      if (isClear(cx, cy)) return { x: cx, y: cy };
+    }
+  }
+  return { x: CENTER, y: CENTER };
+}
+
+function findNearestUnblockedOffset(side: number, preferredOffset: number, coins: CarromCoin[]): number {
+  const isFree = (off: number) => {
+    const pos = getCanonicalStrikerPos(side, off);
+    return !coins.some(
+      (c) => !c.pocketed && Math.hypot(c.x - pos.x, c.y - pos.y) < COIN_R + STRIKER_R + 1.5
+    );
+  };
+  const clamped = Math.max(-SLIDER_MAX_OFFSET, Math.min(SLIDER_MAX_OFFSET, preferredOffset));
+  if (isFree(clamped)) return clamped;
+
+  for (let delta = 10; delta <= SLIDER_MAX_OFFSET * 2; delta += 10) {
+    const right = clamped + delta;
+    if (right <= SLIDER_MAX_OFFSET && isFree(right)) return right;
+    const left = clamped - delta;
+    if (left >= -SLIDER_MAX_OFFSET && isFree(left)) return left;
+  }
+  return clamped;
 }
 
 export function createInitialCarromState(playerCount = 2): CarromState {
@@ -132,7 +179,7 @@ export function createInitialCarromState(playerCount = 2): CarromState {
   };
 }
 
-function stepCarromPhysics(
+export function stepCarromPhysics(
   bodies: {
     id: number;
     type: 'W' | 'B' | 'Q' | 'S';
@@ -148,7 +195,7 @@ function stepCarromPhysics(
   onPocketed: (type: 'W' | 'B' | 'Q' | 'S', id: number) => void,
   onClack: (speed: number) => void
 ) {
-  const subSteps = 4;
+  const subSteps = 6;
   const subDt = dt / subSteps;
 
   for (let s = 0; s < subSteps; s++) {
@@ -243,7 +290,7 @@ function nextActiveCarromSeat(
   return (currentSeat + 1) % playerCount;
 }
 
-function resolveShotOutcome(
+export function resolveShotOutcome(
   prevState: CarromState,
   settledCoins: CarromCoin[],
   pocketedThisShot: ('W' | 'B' | 'Q' | 'S')[],
@@ -272,17 +319,19 @@ function resolveShotOutcome(
   const returnCoinToCenter = (type: 'W' | 'B' | 'Q') => {
     const target = coins.find((c) => c.type === type && c.pocketed);
     if (target) {
+      const spot = findFreeCenterSpot(coins, target.id);
       target.pocketed = false;
-      target.x = CENTER + (Math.random() - 0.5) * 18;
-      target.y = CENTER + (Math.random() - 0.5) * 18;
+      target.x = spot.x;
+      target.y = spot.y;
     }
   };
 
   if (strikerFoul) {
-    soundFX.playFoul();
+    if (typeof window !== 'undefined') soundFX.playFoul();
     returnCoinToCenter(myType);
     if (seatScores[seat] > 0) seatScores[seat] -= 1;
-    if (queenPendingSeat === seat) {
+    // CRITICAL: If Queen was pocketed on the same foul shot OR already pending for shooter, return Queen cleanly
+    if (queenPocketed || queenPendingSeat === seat) {
       returnCoinToCenter('Q');
       queenPendingSeat = null;
     }
@@ -328,11 +377,16 @@ function resolveShotOutcome(
     bPocketed + (queenTeam === 1 ? 3 : 0),
   ];
 
+  // If both teams finish simultaneously on the final shot, prioritize the active shooter's team
   let winnerSeat: number | null = null;
-  if (wPocketed === 9 && queenPendingSeat === null) {
-    winnerSeat = myTeam === 0 ? seat : 0;
-  } else if (bPocketed === 9 && queenPendingSeat === null) {
-    winnerSeat = myTeam === 1 ? seat : 1;
+  if (queenPendingSeat === null) {
+    if (myTeam === 0) {
+      if (wPocketed === 9) winnerSeat = seat;
+      else if (bPocketed === 9) winnerSeat = 1;
+    } else {
+      if (bPocketed === 9) winnerSeat = seat;
+      else if (wPocketed === 9) winnerSeat = 0;
+    }
   }
 
   const nextSeat = winnerSeat !== null ? seat : keepTurn ? seat : nextActiveCarromSeat(seat, playerCount, forfeitedSeats);
@@ -503,7 +557,15 @@ export const CarromGame: React.FC<Props> = ({
     );
   }, [state.coins, activeStrikerCanonical]);
 
-  // Victory recording (for 4P, winning team counts as win)
+  // Auto-nudge human striker away from overlapping coins when turn begins
+  useEffect(() => {
+    if (!canShoot || !isStrikerBlocked) return;
+    const unblocked = findNearestUnblockedOffset(mySide, strikerOffset, state.coins);
+    if (unblocked !== strikerOffset) {
+      setStrikerOffset(unblocked);
+    }
+  }, [canShoot, isStrikerBlocked, mySide, strikerOffset, state.coins]);
+
   useEffect(() => {
     if (state.winnerSeat !== null) {
       soundFX.playWin();
@@ -547,7 +609,7 @@ export const CarromGame: React.FC<Props> = ({
             winnerName: winnerPlayer?.displayName || '',
           });
         } catch {
-          // Room snapshot will reconcile state if concurrent update occurred
+          // Room snapshot reconciles state
         }
       } else {
         setLocalState(next);
@@ -701,42 +763,40 @@ export const CarromGame: React.FC<Props> = ({
     const aiType: 'W' | 'B' = aiSeat % 2 === 0 ? 'W' : 'B';
 
     const timer = setTimeout(() => {
-      const targets = state.coins.filter((c) => !c.pocketed && (c.type === aiType || c.type === 'Q'));
-      const chosen = targets[Math.floor(Math.random() * targets.length)] || state.coins.find((c) => !c.pocketed);
-      if (!chosen) return;
-
+      const myCoins = state.coins.filter((c) => !c.pocketed && c.type === aiType);
+      const queen = state.coins.find((c) => !c.pocketed && c.type === 'Q');
+      const pool = myCoins.length > 0 ? myCoins : queen ? [queen] : state.coins.filter((c) => !c.pocketed);
+      // Prefer coin closest to any pocket
+      let chosen = pool[0];
       let bestPocket = POCKETS[0];
-      let bestDist = Infinity;
-      for (const p of POCKETS) {
-        const d = Math.hypot(p[0] - chosen.x, p[1] - chosen.y);
-        if (d < bestDist) {
-          bestDist = d;
-          bestPocket = p;
+      let bestScore = Infinity;
+      for (const coin of pool) {
+        for (const p of POCKETS) {
+          const d = Math.hypot(p[0] - coin.x, p[1] - coin.y) + Math.random() * 45;
+          if (d < bestScore) {
+            bestScore = d;
+            chosen = coin;
+            bestPocket = p;
+          }
         }
       }
+      if (!chosen) return;
 
       const pDx = chosen.x - bestPocket[0];
       const pDy = chosen.y - bestPocket[1];
       const pLen = Math.hypot(pDx, pDy) || 1;
-      const aimX = chosen.x + (pDx / pLen) * (COIN_R + STRIKER_R * 0.7);
-      const aimY = chosen.y + (pDy / pLen) * (COIN_R + STRIKER_R * 0.7);
+      const aimX = chosen.x + (pDx / pLen) * (COIN_R + STRIKER_R * 0.72);
+      const aimY = chosen.y + (pDy / pLen) * (COIN_R + STRIKER_R * 0.72);
 
-      let strikerPos = getCanonicalStrikerPos(aiSide, (Math.random() - 0.5) * 260);
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const candidate = getCanonicalStrikerPos(aiSide, (Math.random() - 0.5) * 340);
-        const blocked = state.coins.some(
-          (c) => !c.pocketed && Math.hypot(c.x - candidate.x, c.y - candidate.y) < COIN_R + STRIKER_R + 2
-        );
-        if (!blocked) {
-          strikerPos = candidate;
-          break;
-        }
-      }
+      // Deterministic scan across baseline offsets to guarantee unblocked striker spawn
+      const preferred = Math.round((Math.random() - 0.5) * 220);
+      const validOffset = findNearestUnblockedOffset(aiSide, preferred, state.coins);
+      const strikerPos = getCanonicalStrikerPos(aiSide, validOffset);
 
       const dx = aimX - strikerPos.x;
       const dy = aimY - strikerPos.y;
       const len = Math.hypot(dx, dy) || 1;
-      const power = 980 + Math.random() * 240;
+      const power = 990 + Math.random() * 230;
 
       executeShot(
         {
@@ -750,9 +810,9 @@ export const CarromGame: React.FC<Props> = ({
         state.coins,
         true
       );
-    }, 700);
+    }, 680);
     return () => clearTimeout(timer);
-  }, [mode, isSimulating, state, executeShot, playerCount]);
+  }, [mode, isSimulating, state, executeShot, playerCount, room, currentUser?.uid]);
 
   // Canvas Render Loop with player-perspective rotation
   useEffect(() => {
@@ -769,36 +829,83 @@ export const CarromGame: React.FC<Props> = ({
       ctx.rotate((viewTurns * Math.PI) / 2);
       ctx.translate(-CENTER, -CENTER);
 
-      // Outer Rosewood Frame
-      ctx.fillStyle = '#4A2616';
+      // Rich Rosewood Outer Frame with Bevel
+      const rimGrad = ctx.createLinearGradient(0, 0, BOARD_SIZE, BOARD_SIZE);
+      rimGrad.addColorStop(0, '#5C301C');
+      rimGrad.addColorStop(0.5, '#432112');
+      rimGrad.addColorStop(1, '#2D140A');
+      ctx.fillStyle = rimGrad;
       ctx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
-      ctx.strokeStyle = '#7C4328';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(4, 4, BOARD_SIZE - 8, BOARD_SIZE - 8);
 
-      // Inner Birch Playfield
-      ctx.fillStyle = '#EED7B4';
+      ctx.strokeStyle = '#9C623B';
+      ctx.lineWidth = 3.5;
+      ctx.strokeRect(5, 5, BOARD_SIZE - 10, BOARD_SIZE - 10);
+
+      // Brass Corner Brackets
+      ctx.fillStyle = '#D97706';
+      for (const [cx, cy] of [[12, 12], [BOARD_SIZE - 12, 12], [12, BOARD_SIZE - 12], [BOARD_SIZE - 12, BOARD_SIZE - 12]]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Inner Birch Playfield with subtle center glow
+      const woodGrad = ctx.createRadialGradient(CENTER, CENTER, 30, CENTER, CENTER, 340);
+      woodGrad.addColorStop(0, '#F7E5C8');
+      woodGrad.addColorStop(1, '#E6CAA0');
+      ctx.fillStyle = woodGrad;
       ctx.fillRect(INNER_MIN, INNER_MIN, INNER_MAX - INNER_MIN, INNER_MAX - INNER_MIN);
 
-      // Center Mandala & Circles
+      // Subtle inner shadow border
+      ctx.strokeStyle = 'rgba(43, 24, 12, 0.35)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(INNER_MIN + 2, INNER_MIN + 2, INNER_MAX - INNER_MIN - 4, INNER_MAX - INNER_MIN - 4);
+
+      // Center Mandala & 8-Point Lotus Star
       ctx.strokeStyle = '#9E2A2B';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 75, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(158, 42, 43, 0.35)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 68, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(CENTER, CENTER);
+      for (let i = 0; i < 8; i++) {
+        ctx.rotate(Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, -18);
+        ctx.lineTo(10, -44);
+        ctx.lineTo(0, -68);
+        ctx.lineTo(-10, -44);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(158, 42, 43, 0.18)' : 'rgba(43, 33, 24, 0.1)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(158, 42, 43, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.fillStyle = '#B91C1C';
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FDE047';
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(CENTER, CENTER, 74, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#2B2118';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(CENTER, CENTER, 18, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // 4 Side Baselines (Horizontal Bottom/Top & Vertical Left/Right)
+      // 4 Side Baselines
       const hMin = CENTER - SLIDER_MAX_OFFSET;
       const hMax = CENTER + SLIDER_MAX_OFFSET;
       for (const by of [CENTER + BASELINE_DIST, CENTER - BASELINE_DIST]) {
         ctx.strokeStyle = '#2B2118';
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(hMin, by - 13);
         ctx.lineTo(hMax, by - 13);
@@ -812,13 +919,18 @@ export const CarromGame: React.FC<Props> = ({
           ctx.arc(endX, by, 13, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#2B2118';
+          ctx.lineWidth = 1.8;
           ctx.stroke();
+          ctx.fillStyle = '#FEF3C7';
+          ctx.beginPath();
+          ctx.arc(endX, by, 4, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
 
       for (const bx of [CENTER + BASELINE_DIST, CENTER - BASELINE_DIST]) {
         ctx.strokeStyle = '#2B2118';
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(bx - 13, hMin);
         ctx.lineTo(bx - 13, hMax);
@@ -832,77 +944,127 @@ export const CarromGame: React.FC<Props> = ({
           ctx.arc(bx, endY, 13, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#2B2118';
+          ctx.lineWidth = 1.8;
           ctx.stroke();
+          ctx.fillStyle = '#FEF3C7';
+          ctx.beginPath();
+          ctx.arc(bx, endY, 4, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
 
-      // Corner Foul Arrows
+      // Corner Foul Arrows with Arrowheads
       ctx.strokeStyle = '#3E2B1E';
-      ctx.lineWidth = 1.6;
+      ctx.fillStyle = '#3E2B1E';
+      ctx.lineWidth = 1.8;
       const arrows: [number, number, number, number][] = [
-        [170, 170, 95, 95],
-        [470, 170, 545, 95],
-        [170, 470, 95, 545],
-        [470, 470, 545, 545],
+        [176, 176, 102, 102],
+        [464, 176, 538, 102],
+        [176, 464, 102, 538],
+        [464, 464, 538, 538],
       ];
       for (const [x1, y1, x2, y2] of arrows) {
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - 9 * Math.cos(ang - 0.45), y2 - 9 * Math.sin(ang - 0.45));
+        ctx.lineTo(x2 - 9 * Math.cos(ang + 0.45), y2 - 9 * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fill();
       }
 
-      // 4 Pockets
+      // 4 Pockets with netted rim depth
       for (const [px, py] of POCKETS) {
-        ctx.fillStyle = '#140E0A';
+        const pGrad = ctx.createRadialGradient(px, py, 4, px, py, POCKET_R + 3);
+        pGrad.addColorStop(0, '#050403');
+        pGrad.addColorStop(0.78, '#1A110B');
+        pGrad.addColorStop(1, '#785032');
+        ctx.fillStyle = pGrad;
         ctx.beginPath();
         ctx.arc(px, py, POCKET_R, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#785032';
+        ctx.strokeStyle = '#A87344';
         ctx.lineWidth = 2;
         ctx.stroke();
       }
 
-      // Coins
+      // Coins with 3D specular shading
       const activeBodies = simBodiesRef.current;
       const coinsToDraw = activeBodies ? activeBodies.filter((b) => b.type !== 'S') : state.coins;
 
       for (const c of coinsToDraw) {
         if (c.pocketed) continue;
         ctx.save();
+        // Drop shadow
+        ctx.beginPath();
+        ctx.arc(c.x + 1.5, c.y + 2, COIN_R, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fill();
+
+        const cg = ctx.createRadialGradient(c.x - 4, c.y - 4, 2, c.x, c.y, COIN_R);
+        if (c.type === 'W') {
+          cg.addColorStop(0, '#FFFFFF');
+          cg.addColorStop(0.7, '#F5ECD8');
+          cg.addColorStop(1, '#C9B491');
+          ctx.strokeStyle = '#9A8261';
+        } else if (c.type === 'B') {
+          cg.addColorStop(0, '#44403C');
+          cg.addColorStop(0.6, '#1C1917');
+          cg.addColorStop(1, '#0C0A09');
+          ctx.strokeStyle = '#57534E';
+        } else {
+          cg.addColorStop(0, '#FB7185');
+          cg.addColorStop(0.65, '#BE123C');
+          cg.addColorStop(1, '#881337');
+          ctx.strokeStyle = '#FECDD3';
+        }
+
         ctx.beginPath();
         ctx.arc(c.x, c.y, COIN_R, 0, Math.PI * 2);
-        if (c.type === 'W') {
-          ctx.fillStyle = '#FAF5E8';
-          ctx.strokeStyle = '#A89070';
-        } else if (c.type === 'B') {
-          ctx.fillStyle = '#1E1B18';
-          ctx.strokeStyle = '#575049';
-        } else {
-          ctx.fillStyle = '#BE123C';
-          ctx.strokeStyle = '#FDA4AF';
-        }
+        ctx.fillStyle = cg;
         ctx.fill();
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(c.x, c.y, COIN_R * 0.56, 0, Math.PI * 2);
-        ctx.strokeStyle = c.type === 'W' ? '#D6C3A5' : c.type === 'B' ? '#44403C' : '#FDE047';
+        ctx.arc(c.x, c.y, COIN_R * 0.54, 0, Math.PI * 2);
+        ctx.strokeStyle = c.type === 'W' ? '#CEBA99' : c.type === 'B' ? '#44403C' : '#FDE047';
         ctx.lineWidth = 1.4;
         ctx.stroke();
+
+        if (c.type === 'Q') {
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = '#FDE047';
+          ctx.fill();
+        }
         ctx.restore();
       }
 
       // Striker
       const strikerBody = activeBodies?.find((b) => b.type === 'S');
       if (strikerBody && !strikerBody.pocketed) {
+        const sg = ctx.createRadialGradient(
+          strikerBody.x - 5,
+          strikerBody.y - 5,
+          3,
+          strikerBody.x,
+          strikerBody.y,
+          STRIKER_R
+        );
+        sg.addColorStop(0, '#FFFBEB');
+        sg.addColorStop(0.65, '#FDE68A');
+        sg.addColorStop(1, '#D97706');
         ctx.beginPath();
         ctx.arc(strikerBody.x, strikerBody.y, STRIKER_R, 0, Math.PI * 2);
-        ctx.fillStyle = '#FDE68A';
+        ctx.fillStyle = sg;
         ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = '#92400E';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = '#78350F';
         ctx.stroke();
       } else if (!isSimulating && state.winnerSeat === null) {
         const sx = activeStrikerCanonical.x;
@@ -914,31 +1076,76 @@ export const CarromGame: React.FC<Props> = ({
           const pullDist = Math.min(140, Math.hypot(dx, dy));
           if (pullDist > 10) {
             const ang = Math.atan2(dy, dx);
+            const pct = Math.round((pullDist / 140) * 100);
+            const aimEndX = sx + Math.cos(ang) * (pullDist * 2.4);
+            const aimEndY = sy + Math.sin(ang) * (pullDist * 2.4);
+
             ctx.save();
+            // Forward aim trajectory
             ctx.setLineDash([7, 6]);
             ctx.strokeStyle = '#059669';
-            ctx.lineWidth = 2.5;
+            ctx.lineWidth = 3;
             ctx.beginPath();
             ctx.moveTo(sx, sy);
-            ctx.lineTo(sx + Math.cos(ang) * (pullDist * 2.1), sy + Math.sin(ang) * (pullDist * 2.1));
+            ctx.lineTo(aimEndX, aimEndY);
             ctx.stroke();
 
+            // Target reticle
             ctx.setLineDash([]);
-            ctx.strokeStyle = pullDist > 105 ? '#DC2626' : '#D97706';
-            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(aimEndX, aimEndY, 6, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.85)';
+            ctx.fill();
+
+            // Power ring around striker
+            const powerColor = pullDist > 105 ? '#DC2626' : pullDist > 60 ? '#D97706' : '#10B981';
+            ctx.strokeStyle = powerColor;
+            ctx.lineWidth = 2.5;
             ctx.beginPath();
             ctx.arc(sx, sy, STRIKER_R + pullDist * 0.35, 0, Math.PI * 2);
             ctx.stroke();
+
+            // Power percentage label upright
+            ctx.translate(sx, sy - STRIKER_R - 22);
+            ctx.rotate((-viewTurns * Math.PI) / 2);
+            ctx.fillStyle = 'rgba(18, 12, 8, 0.85)';
+            ctx.fillRect(-20, -10, 40, 18);
+            ctx.fillStyle = '#FDE68A';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`${pct}%`, 0, -1);
             ctx.restore();
           }
         }
 
+        // Striker shadow & pearl finish
+        ctx.beginPath();
+        ctx.arc(sx + 1.5, sy + 2, STRIKER_R, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fill();
+
+        const sg = ctx.createRadialGradient(sx - 5, sy - 5, 3, sx, sy, STRIKER_R);
+        if (canShoot && isStrikerBlocked) {
+          sg.addColorStop(0, '#FCA5A5');
+          sg.addColorStop(1, '#DC2626');
+        } else {
+          sg.addColorStop(0, '#FFFFFF');
+          sg.addColorStop(0.65, '#FEF3C7');
+          sg.addColorStop(1, '#D97706');
+        }
         ctx.beginPath();
         ctx.arc(sx, sy, STRIKER_R, 0, Math.PI * 2);
-        ctx.fillStyle = canShoot && isStrikerBlocked ? '#EF4444' : '#FFFBEB';
+        ctx.fillStyle = sg;
         ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#991B1B' : '#B45309';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#991B1B' : '#92400E';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, STRIKER_R * 0.45, 0, Math.PI * 2);
+        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#FEE2E2' : '#B45309';
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       }
 
@@ -960,8 +1167,10 @@ export const CarromGame: React.FC<Props> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!canShoot || isStrikerBlocked) return;
     const pt = toCanonicalBoardCoord(e);
-    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 44) {
-      e.currentTarget.setPointerCapture(e.pointerId);
+    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 52) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
       setDragAim(pt);
     }
   };
@@ -1009,7 +1218,6 @@ export const CarromGame: React.FC<Props> = ({
     setScoreSaved(false);
   };
 
-  // Map visual positions (0=Bottom, 1=Right, 2=Top, 3=Left) relative to mySide
   const seatAtVisualPos = (visualSide: number): number | null => {
     for (let s = 0; s < playerCount; s++) {
       const canonical = seatToSide(s, playerCount);
@@ -1046,7 +1254,7 @@ export const CarromGame: React.FC<Props> = ({
       <div
         className={`relative w-full px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
           isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
+            ? 'bg-emerald-950/80 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
             : 'bg-[#26160D] border-amber-500/25'
         }`}
       >
@@ -1086,7 +1294,7 @@ export const CarromGame: React.FC<Props> = ({
       <div
         className={`relative w-7 sm:w-8 h-full rounded-lg border flex flex-col items-center justify-between py-2 px-0.5 transition-colors ${
           isTurn
-            ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
+            ? 'bg-emerald-950/80 border-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.28)]'
             : 'bg-[#26160D] border-amber-500/25'
         }`}
       >
@@ -1148,7 +1356,7 @@ export const CarromGame: React.FC<Props> = ({
           {state.queenPendingSeat !== null && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-rose-300 font-sans">रानी कभर!</span>
+              <span className="text-rose-300 font-sans font-bold animate-pulse">रानी कभर!</span>
             </>
           )}
         </div>
@@ -1195,19 +1403,17 @@ export const CarromGame: React.FC<Props> = ({
             : 'min(94vw, calc(100dvh - 13.5rem))';
           return (
             <>
-              {/* Top Bezel */}
               {topSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
                   {renderHorizontalBezelSeat(topSeat, 'top')}
                 </div>
               )}
 
-              {/* Middle Row: Optional Left Bezel + Square Canvas + Optional Right Bezel */}
               <div className="flex items-stretch justify-center gap-1.5 w-full relative">
                 {leftSeat !== null && renderVerticalBezelSeat(leftSeat, 'left')}
 
                 <div
-                  className="aspect-square shrink-0 rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-500/35 bg-[#3B1E10] relative"
+                  className="aspect-square shrink-0 rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-500/40 bg-[#3B1E10] relative"
                   style={{ width: boardSideExpr }}
                 >
                   <canvas
@@ -1217,6 +1423,7 @@ export const CarromGame: React.FC<Props> = ({
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
                     className="w-full h-full touch-none cursor-crosshair block"
                   />
 
@@ -1260,7 +1467,6 @@ export const CarromGame: React.FC<Props> = ({
                 {rightSeat !== null && renderVerticalBezelSeat(rightSeat, 'right')}
               </div>
 
-              {/* Bottom Bezel (Always Player's Own Side) */}
               {bottomSeat !== null && (
                 <div className="w-full" style={{ maxWidth: boardSideExpr }}>
                   {renderHorizontalBezelSeat(bottomSeat, 'bottom')}

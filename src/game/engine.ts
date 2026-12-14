@@ -271,17 +271,6 @@ export function buildLevelConfig(level: number, checkpointDiff?: 'easy' | 'mediu
   const difficulty: 'easy' | 'medium' | 'hard' =
     checkpointDiff ?? (level < 35 ? 'easy' : level < 75 ? 'medium' : 'hard');
 
-  const mode: ObjectiveMode =
-    level >= 2 && level % 3 === 1
-      ? 'jelly'
-      : level % 3 === 2
-      ? 'collect'
-      : level >= 6 && level % 6 === 0
-      ? 'both'
-      : level === 1
-      ? 'score'
-      : 'jelly';
-
   // Let level 1 be a brisk iconic Score & Combo intro, level 2+ rotate Jelly, Collect, Both, Score
   const resolvedMode: ObjectiveMode =
     level === 1 ? 'score' : level % 4 === 2 ? 'jelly' : level % 4 === 3 ? 'collect' : level % 4 === 0 ? 'both' : 'score';

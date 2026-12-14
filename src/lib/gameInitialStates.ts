@@ -25,19 +25,6 @@ export interface InitialPasaLudoState {
   lastEvent: string;
 }
 
-export interface InitialKaudiLudoState {
-  playerCount: number;
-  seatIndices: number[];
-  tokens: number[][];
-  capturesUnlocked: boolean[];
-  turnSeat: number;
-  shells: number[];
-  rollValue: number | null;
-  phase: 'roll' | 'move' | 'finished';
-  winnerSeat: number | null;
-  lastEvent: string;
-}
-
 export interface InitialCarromCoin {
   id: number;
   type: 'W' | 'B' | 'Q';
@@ -126,22 +113,6 @@ export function createInitialPasaLudoState(playerCount = 2): InitialPasaLudoStat
     consecutiveSixes: 0,
     winnerSeat: null,
     lastEvent: 'पासा घुमाएर खेल सुरु गर्नुहोस्!',
-  };
-}
-
-export function createInitialKaudiLudoState(playerCount = 2): InitialKaudiLudoState {
-  const seatIndices = playerCount === 2 ? [0, 2] : [0, 1, 2, 3].slice(0, playerCount);
-  return {
-    playerCount,
-    seatIndices,
-    tokens: Array.from({ length: playerCount }, () => [0, 0, 0, 0]),
-    capturesUnlocked: Array.from({ length: playerCount }, () => true),
-    turnSeat: 0,
-    shells: [1, 0, 1, 0],
-    rollValue: null,
-    phase: 'roll',
-    winnerSeat: null,
-    lastEvent: '४ कौडी फालेर चाँगा-पो सुरु गर्नुहोस्!',
   };
 }
 
@@ -272,9 +243,6 @@ export function createInitialTayalChalState(level = 1, now = Date.now()): Initia
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number, now = Date.now()): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
     return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
-  }
-  if (gameType === 'kaudi_ludo') {
-    return createInitialKaudiLudoState(maxPlayers) as unknown as Record<string, unknown>;
   }
   if (gameType === 'bagh_chal') {
     return createInitialBaghChalState() as unknown as Record<string, unknown>;
