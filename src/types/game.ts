@@ -1,4 +1,4 @@
-export type GameType = 'pasa_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'yatra';
+export type GameType = 'pasa_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'call_break' | 'quiz' | 'yatra';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -18,6 +18,8 @@ export interface UserProfile {
   kaudiWins?: number;
   baghChalWins: number;
   carromWins: number;
+  callBreakWins?: number;
+  quizWins?: number;
   isPublicProfile: boolean;
   birthday?: string;
   isAdmin?: boolean;
@@ -222,6 +224,46 @@ export interface LocationSharePayload {
   mapsUrl: string;
 }
 
+export interface StatusViewerItem {
+  uid: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  viewedAt: number;
+}
+
+export interface StatusItem {
+  id: string;
+  uid: string;
+  authorName?: string;
+  authorUsername?: string;
+  authorAvatarColor?: string;
+  authorAvatarUrl?: string;
+  kind: 'text' | 'image';
+  text: string;
+  bgCss: string;
+  mediaUrl: string;
+  caption?: string;
+  createdAt: number;
+  expiresAt: number;
+  viewedByMe: boolean;
+  viewCount: number;
+  viewers?: StatusViewerItem[];
+}
+
+export interface StatusAuthorGroup {
+  uid: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  isMe: boolean;
+  hasUnseen: boolean;
+  latestCreatedAt: number;
+  items: StatusItem[];
+}
+
 export interface FriendRequest {
   id: string;
   fromUid: string;
@@ -374,6 +416,26 @@ export const GAMES_CATALOG: GameMeta[] = [
     playerCounts: [2],
     image: '/assets/tayalchal-card.svg',
     accentColor: '#D4A64A',
+  },
+  {
+    id: 'call_break',
+    titleNe: 'कॉल ब्रेक',
+    titleEn: 'Call Break',
+    subtitle: 'नेपाली ४-खेलाडी लोकप्रिय तास · हुकुम (Spade) र बोलको रणनीति',
+    playersLabel: '४ खेलाडी',
+    playerCounts: [4],
+    image: '/assets/callbreak-card.svg',
+    accentColor: '#059669',
+  },
+  {
+    id: 'quiz',
+    titleNe: 'हाजिरी जवाफ',
+    titleEn: 'Nepali Quiz',
+    subtitle: 'नेपाल र विश्व सामान्य ज्ञान · १५ सेकेन्डमा छिटो उत्तर प्रतिस्पर्धा',
+    playersLabel: '१–४ खेलाडी',
+    playerCounts: [1, 2, 3, 4],
+    image: '/assets/quiz-card.svg',
+    accentColor: '#38BDF8',
   },
   {
     id: 'yatra',

@@ -97,6 +97,12 @@ const CarromGame = lazy(() =>
 const TayalChalGame = lazy(() =>
   import('./components/games/TayalChalGame').then((m) => ({ default: m.TayalChalGame }))
 );
+const CallBreakGame = lazy(() =>
+  import('./components/games/CallBreakGame').then((m) => ({ default: m.CallBreakGame }))
+);
+const QuizGame = lazy(() =>
+  import('./components/games/QuizGame').then((m) => ({ default: m.QuizGame }))
+);
 const JourneyGame = lazy(() =>
   import('./components/games/JourneyGame').then((m) => ({ default: m.JourneyGame }))
 );
@@ -707,12 +713,17 @@ function GameShell() {
     if (!profile) return;
     let stopped = false;
     const beat = () => {
-      if (!stopped && navigator.onLine) void touchUserPresence(profile);
+      if (!stopped && navigator.onLine && document.visibilityState === 'visible') {
+        void touchUserPresence(profile);
+      }
     };
-    let interval: number;
+    let interval: number | undefined;
     const schedule = () => {
-      window.clearInterval(interval);
-      interval = window.setInterval(beat, document.visibilityState === 'visible' ? 20_000 : 60_000);
+      if (interval) window.clearInterval(interval);
+      interval = undefined;
+      if (document.visibilityState === 'visible') {
+        interval = window.setInterval(beat, 30_000);
+      }
     };
     const onOnline = () => beat();
     const onVisible = () => {
@@ -725,7 +736,7 @@ function GameShell() {
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       stopped = true;
-      window.clearInterval(interval);
+      if (interval) window.clearInterval(interval);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -763,7 +774,9 @@ function GameShell() {
 
   useEffect(() => {
     if (!profile?.uid) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
     const pollInvites = () => {
+      if (document.visibilityState === 'hidden') return;
       void listGroupRooms()
         .then((res) => {
           const now = Date.now();
@@ -771,9 +784,26 @@ function GameShell() {
         })
         .catch(() => {});
     };
+    const schedule = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      if (document.visibilityState === 'visible') {
+        timer = setInterval(pollInvites, 30_000);
+      }
+    };
+    const onVisible = () => {
+      schedule();
+      if (document.visibilityState === 'visible') pollInvites();
+    };
     pollInvites();
-    const timer = setInterval(pollInvites, 20_000);
-    return () => clearInterval(timer);
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('khelghar:notifications-refresh', pollInvites);
+    return () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('khelghar:notifications-refresh', pollInvites);
+    };
   }, [profile?.uid]);
 
   // Cloudflare data listeners (only attached when authenticated & email verified)
@@ -2261,6 +2291,24 @@ function GameShell() {
                 currentUser={profile}
                 onExit={handleExitGame}
                 chatBubbles={chatBubbles}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'call_break' && (
+              <CallBreakGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'quiz' && (
+              <QuizGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
                 onSendInGameChat={handleSendInGameChat}
               />
             )}

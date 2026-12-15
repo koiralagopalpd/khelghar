@@ -1,4 +1,5 @@
 import type { GameType } from '../types/game';
+import { selectQuizQuestionIds, type QuizCategory } from './quizQuestions';
 
 export type BagChalPiece = 'T' | 'G' | null;
 
@@ -240,6 +241,122 @@ export function createInitialTayalChalState(level = 1, now = Date.now()): Initia
   };
 }
 
+export type CardSuit = 'S' | 'H' | 'D' | 'C';
+
+export interface CallBreakCard {
+  suit: CardSuit;
+  rank: number; // 2..14 (14 = Ace)
+}
+
+export interface CallBreakPlayedCard {
+  seat: number;
+  card: CallBreakCard;
+}
+
+export interface InitialCallBreakState {
+  round: number;
+  totalRounds: number;
+  phase: 'bid' | 'play' | 'round_summary' | 'finished';
+  dealerSeat: number;
+  turnSeat: number;
+  hands: CallBreakCard[][];
+  bids: Array<number | null>;
+  tricksWon: number[];
+  trick: CallBreakPlayedCard[];
+  lastTrick: CallBreakPlayedCard[];
+  lastTrickWinner: number | null;
+  scores: number[];
+  roundScores: number[][];
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export interface QuizSeatAnswer {
+  choiceIdx: number;
+  answeredAtMs: number;
+  correct: boolean;
+  points: number;
+}
+
+export interface InitialQuizState {
+  playerCount: number;
+  category: QuizCategory;
+  questionIds: number[];
+  currentQ: number;
+  phase: 'question' | 'reveal' | 'finished';
+  questionStartedAtMs: number;
+  scores: number[];
+  answers: Array<Record<string, QuizSeatAnswer>>;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+const SUITS: CardSuit[] = ['S', 'H', 'D', 'C'];
+const SUIT_ORDER: Record<CardSuit, number> = { S: 0, H: 1, C: 2, D: 3 };
+
+export function dealCallBreakHands(seedInput?: number): CallBreakCard[][] {
+  const deck: CallBreakCard[] = [];
+  for (const suit of SUITS) {
+    for (let rank = 2; rank <= 14; rank++) {
+      deck.push({ suit, rank });
+    }
+  }
+  let seed = (seedInput ?? Date.now()) >>> 0;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return Array.from({ length: 4 }, (_, seat) =>
+    deck
+      .slice(seat * 13, (seat + 1) * 13)
+      .sort((a, b) => SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit] || b.rank - a.rank)
+  );
+}
+
+export function createInitialCallBreakState(totalRounds = 5, now = Date.now()): InitialCallBreakState {
+  return {
+    round: 1,
+    totalRounds,
+    phase: 'bid',
+    dealerSeat: 0,
+    turnSeat: 1,
+    hands: dealCallBreakHands(now),
+    bids: [null, null, null, null],
+    tricksWon: [0, 0, 0, 0],
+    trick: [],
+    lastTrick: [],
+    lastTrickWinner: null,
+    scores: [0, 0, 0, 0],
+    roundScores: [],
+    winnerSeat: null,
+    lastEvent: 'चरण १ · आफ्नो हात हेरेर बोल (Call) छान्नुहोस्!',
+  };
+}
+
+export function createInitialQuizState(
+  playerCount = 2,
+  category: QuizCategory = 'mixed',
+  now = Date.now()
+): InitialQuizState {
+  const count = Math.max(1, Math.min(4, playerCount));
+  return {
+    playerCount: count,
+    category,
+    questionIds: selectQuizQuestionIds(category, 10, now),
+    currentQ: 0,
+    phase: 'question',
+    questionStartedAtMs: now,
+    scores: Array.from({ length: count }, () => 0),
+    answers: Array.from({ length: count }, () => ({})),
+    winnerSeat: null,
+    lastEvent: 'हाजिरी जवाफ सुरु भयो — १५ सेकेन्डमा सही उत्तर छान्नुहोस्!',
+  };
+}
+
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number, now = Date.now()): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
     return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
@@ -249,6 +366,12 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number, no
   }
   if (gameType === 'tayal_chal') {
     return createInitialTayalChalState(1, now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'call_break') {
+    return createInitialCallBreakState(5, now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'quiz') {
+    return createInitialQuizState(maxPlayers, 'mixed', now) as unknown as Record<string, unknown>;
   }
   return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
 }

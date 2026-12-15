@@ -243,6 +243,14 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
     [snapshot.bs.year, snapshot.bs.monthNameNe, snapshot.bs.day, snapshot.bs.weekdayNe]
   );
 
+  const rainChancePct = useMemo(() => {
+    if (!weather) return 0;
+    const h0 = weather.hourly?.[0]?.precipProb;
+    if (typeof h0 === 'number' && Number.isFinite(h0)) return h0;
+    const d0 = weather.daily?.[0]?.precipProbMax;
+    return typeof d0 === 'number' && Number.isFinite(d0) ? d0 : 0;
+  }, [weather]);
+
   const handleUseGps = async () => {
     triggerHaptic('medium');
     setGpsBusy(true);
@@ -454,7 +462,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
 
                   <div className="flex items-center justify-between gap-1 truncate text-[9.5px] leading-tight tabular-nums text-slate-200/80">
                     <span className="truncate">महसुस {toDevanagariDigits(weather.current.feelsLikeC)}°</span>
-                    <span className="shrink-0">💧{toDevanagariDigits(weather.current.humidity)}%</span>
+                    <span className="shrink-0" title="पानी पर्ने सम्भावना">☔ {toDevanagariDigits(rainChancePct)}%</span>
                     <span className="shrink-0">💨{toDevanagariDigits(weather.current.windKmh)}</span>
                   </div>
                 </>
@@ -536,6 +544,18 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                               {weather.current.conditionNe}
                             </span>
                           </div>
+                          {weather.daily[0] && (weather.daily[0].sunrise || weather.daily[0].sunset) && (
+                            <div className="mt-1 flex items-center gap-3 text-[10px] text-slate-300/85 tabular-nums">
+                              <span className="flex items-center gap-1">
+                                <Sunrise className="h-3 w-3 text-amber-300" />
+                                {formatClockIso(weather.daily[0].sunrise) || '—'}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <Sunset className="h-3 w-3 text-orange-300" />
+                                {formatClockIso(weather.daily[0].sunset) || '—'}
+                              </span>
+                            </div>
+                          )}
                         </div>
                         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/[0.06] ring-1 ring-white/10">
                           <WeatherGlyph kind={weather.current.iconKind} className="h-9 w-9" />
@@ -554,6 +574,15 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
+                            <CloudRain className="h-3 w-3 shrink-0 text-sky-300" />
+                            <span className="truncate">पानी चान्स</span>
+                          </div>
+                          <div className="font-semibold tabular-nums text-white">
+                            {toDevanagariDigits(rainChancePct)}%
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
                             <Droplets className="h-3 w-3 shrink-0 text-cyan-300" />
                             <span className="truncate">आद्रता</span>
                           </div>
@@ -568,25 +597,6 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                           </div>
                           <div className="truncate font-semibold tabular-nums text-white">
                             {toDevanagariDigits(weather.current.windKmh)} km/h
-                          </div>
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
-                            {weather.current.isDay ? (
-                              <Sunset className="h-3 w-3 shrink-0 text-orange-300" />
-                            ) : (
-                              <Sunrise className="h-3 w-3 shrink-0 text-amber-300" />
-                            )}
-                            <span className="truncate">{weather.current.isDay ? 'अस्त' : 'उदय'}</span>
-                          </div>
-                          <div className="font-semibold tabular-nums text-white">
-                            {weather.daily[0]
-                              ? formatClockIso(
-                                  weather.current.isDay
-                                    ? weather.daily[0].sunset
-                                    : weather.daily[0].sunrise
-                                ) || '—'
-                              : '—'}
                           </div>
                         </div>
                       </div>

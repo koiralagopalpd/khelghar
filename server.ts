@@ -138,7 +138,7 @@ const gameRooms = new Map<string, Record<string, any>>();
 const scoreClaims = new Set<string>();
 const soloScoreCooldowns = new Map<string, number>();
 const soloScoreDaily = new Map<string, number>();
-const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 const callInbox = new Map<string, any[]>();
 const callInboxSockets = new Map<string, Set<WebSocket>>();
 const callPresence = new Map<string, number>();
@@ -149,6 +149,15 @@ const gAiMessages = new Map<string, any[]>();
 const gAiMemories = new Map<string, string[]>();
 const musicStates = new Map<string, any>();
 const avatarMedia = new Map<string, { contentType: string; buffer: Buffer }>();
+const userStatuses = new Map<string, { id: string; uid: string; kind: 'text' | 'image'; text: string; bgCss: string; contentType: string; buffer?: Buffer; createdAt: number; expiresAt: number; viewers: Map<string, number> }>();
+const ALLOWED_STATUS_BGS_LOCAL = new Set([
+  'linear-gradient(135deg,#064E3B 0%,#0F766E 52%,#115E59 100%)',
+  'linear-gradient(135deg,#7C2D12 0%,#B45309 55%,#D97706 100%)',
+  'linear-gradient(135deg,#1E1B4B 0%,#4338CA 55%,#6D28D9 100%)',
+  'linear-gradient(135deg,#881337 0%,#BE123C 55%,#E11D48 100%)',
+  'linear-gradient(135deg,#0F172A 0%,#1E293B 55%,#334155 100%)',
+  'linear-gradient(135deg,#14532D 0%,#15803D 55%,#CA8A04 100%)',
+]);
 const passwordResets = new Map<string, { id: string; uid: string; email: string; codeHash: string; expiresAt: number; usedAt: number | null }>();
 const userBlocks = new Map<string, Set<string>>();
 const userReports: Array<{ id: string; reporterUid: string; targetUid: string; reason: string; details: string; createdAt: number }> = [];
@@ -330,6 +339,30 @@ async function startServer() {
     user.avatarUrl = `/api/avatar/${encodeURIComponent(user.uid)}?v=${now}`;
     user.updatedAt = now;
     return res.json({ ok: true, avatarUrl: user.avatarUrl });
+  });
+
+  app.post('/api/statuses/image', express.raw({ type: '*/*', limit: '4mb' }), (req: Request, res: Response) => {
+    const user = getUserFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'लगइन आवश्यक छ।' });
+    const now = Date.now();
+    const myActive = Array.from(userStatuses.values()).filter((s) => s.uid === user.uid && s.expiresAt > now);
+    if (myActive.length >= 10) {
+      return res.status(409).json({ error: '२४ घण्टाभित्र अधिकतम १० वटा स्टेटस मात्र राख्न मिल्छ।' });
+    }
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(contentType)) {
+      return res.status(400).json({ error: 'JPG, PNG वा WebP फोटो मात्र स्टेटसमा राख्न मिल्छ।' });
+    }
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+    if (!bodyBuf.length || bodyBuf.length > 4 * 1024 * 1024) {
+      return res.status(413).json({ error: 'फोटो अधिकतम ४ MB मात्र हुनुपर्छ।' });
+    }
+    const rawCaption = safeDecodeUriComponent(String(req.headers['x-status-caption'] || '')) || '';
+    const caption = rawCaption.trim().slice(0, 160);
+    const id = 'st_' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    const expiresAt = now + 24 * 60 * 60 * 1000;
+    userStatuses.set(id, { id, uid: user.uid, kind: 'image', text: caption, bgCss: '', contentType, buffer: bodyBuf, createdAt: now, expiresAt, viewers: new Map() });
+    return res.json({ ok: true, item: { id, uid: user.uid, kind: 'image', text: caption, bgCss: '', mediaUrl: `/api/status-media/${encodeURIComponent(id)}`, createdAt: now, expiresAt, viewCount: 0, viewedByMe: true, viewers: [] } });
   });
 
   app.post('/api/private-chat', express.raw({ type: '*/*', limit: '50mb' }), (req: Request, res: Response) => {
@@ -1136,7 +1169,7 @@ async function startServer() {
         ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार मायालु, रमाइलो दाइ/दिदी वा साथीझैँ सरल र सुरक्षित कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
         : `यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय कुरा गर। प्रयोगकर्ता: ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}${interests ? `, रुचि: ${interests.slice(0, 200)}` : ''}।`,
       savedNotes.length ? `सम्झिएका मुख्य कुरा:\n- ${savedNotes.join('\n- ')}` : '',
-      'खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
+      'खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, call_break, quiz, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
       memoryEnabled
         ? 'स्थायी महत्वपूर्ण कुरा (नाम, रुचि, लक्ष्य) थाहा पाए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।'
         : '',
@@ -1167,7 +1200,7 @@ async function startServer() {
       const rawAnswer = String(response.text || '').trim();
       if (!rawAnswer) return res.status(502).json({ error: 'G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।' });
 
-      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1327,7 +1360,7 @@ async function startServer() {
 
       const transMatch = rawAnswer.match(/\[\[\s*TRANSCRIPT:\s*([\s\S]*?)\s*\]\]/i);
       const transcript = (transMatch ? transMatch[1].trim() : 'आवाज सन्देश').slice(0, 1200);
-      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1405,7 +1438,12 @@ async function startServer() {
 
   app.get('/api/notifications', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
-    res.json({ items: notificationsStore.get(user.uid) || [] });
+    const cutoff = Date.now() - 50_000;
+    const list = (notificationsStore.get(user.uid) || []).filter(
+      (n) => !(n.type === 'incoming_call' && (n.actedAt || n.createdAt < cutoff))
+    );
+    notificationsStore.set(user.uid, list);
+    res.json({ items: list });
   });
 
   app.post('/api/notifications/read-all', (req, res) => {
@@ -1626,11 +1664,10 @@ async function startServer() {
     if (['answer', 'end', 'reject'].includes(type)) {
       for (const targetUid of [user.uid, toUid]) {
         const list = notificationsStore.get(targetUid) || [];
-        const match = list.find((n) => n.dedupeKey === 'call:' + callId);
-        if (match) {
-          if (!match.readAt) match.readAt = now;
-          if (!match.actedAt) match.actedAt = now;
-        }
+        notificationsStore.set(
+          targetUid,
+          list.filter((n) => !(n.type === 'incoming_call' && n.dedupeKey === 'call:' + callId))
+        );
       }
     }
     if (type === 'end' && ['no_answer', 'cancelled', 'offline'].includes(event.reason)) {
@@ -2137,7 +2174,7 @@ async function startServer() {
   app.post('/api/data/rooms', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     const input = req.body?.room || req.body;
-    const allowedGames = ['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal'];
+    const allowedGames = ['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz'];
     if (
       !input ||
       !/^[A-Z0-9]{6}$/.test(String(input.id || '')) ||
@@ -2203,7 +2240,7 @@ async function startServer() {
     if (!claim || claim.uid !== user.uid) return res.status(403).json({ error: 'Forbidden' });
     const claimId = String(claim.id || '').trim();
     const gameType = String(claim.gameType || '').trim();
-    const allowedGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal']);
+    const allowedGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz']);
     if (!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId) || !allowedGames.has(gameType)) {
       return res.status(400).json({ error: 'अमान्य अङ्क दाबी डेटा।' });
     }
@@ -2250,6 +2287,113 @@ async function startServer() {
     if (won && gameType === 'carrom') user.carromWins += 1;
     user.updatedAt = now;
     res.json({ points });
+  });
+
+  const canViewLocalStatus = (viewerUid: string, ownerUid: string) => {
+    if (viewerUid === ownerUid) return true;
+    if (isBlockedBetweenLocal(viewerUid, ownerUid)) return false;
+    return Array.from(friendRequests.values()).some(
+      (fr) => fr.status === 'accepted' && ((fr.fromUid === viewerUid && fr.toUid === ownerUid) || (fr.toUid === viewerUid && fr.fromUid === ownerUid))
+    );
+  };
+
+  app.get('/api/statuses', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const now = Date.now();
+    for (const [sid, st] of userStatuses.entries()) {
+      if (st.expiresAt <= now) userStatuses.delete(sid);
+    }
+    const items = Array.from(userStatuses.values())
+      .filter((st) => st.expiresAt > now && canViewLocalStatus(user.uid, st.uid))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((st) => {
+        const author = users.get(st.uid);
+        const isMine = st.uid === user.uid;
+        return {
+          id: st.id,
+          uid: st.uid,
+          authorName: author?.displayName || author?.username || 'साथी',
+          authorUsername: author?.username || '',
+          authorAvatarColor: author?.avatarColor || '#059669',
+          authorAvatarUrl: author?.avatarUrl || undefined,
+          kind: st.kind,
+          text: st.text,
+          bgCss: st.bgCss,
+          mediaUrl: st.kind === 'image' ? `/api/status-media/${encodeURIComponent(st.id)}` : '',
+          createdAt: st.createdAt,
+          expiresAt: st.expiresAt,
+          viewCount: st.viewers.size,
+          viewedByMe: isMine ? true : st.viewers.has(user.uid),
+          ...(isMine
+            ? {
+                viewers: Array.from(st.viewers.entries())
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([vUid, viewedAt]) => {
+                    const vu = users.get(vUid);
+                    return {
+                      uid: vUid,
+                      displayName: vu?.displayName || vu?.username || 'साथी',
+                      avatarColor: vu?.avatarColor || '#059669',
+                      avatarUrl: vu?.avatarUrl || undefined,
+                      viewedAt,
+                    };
+                  }),
+              }
+            : {}),
+        };
+      });
+    res.json({ items, serverNow: now });
+  });
+
+  app.post('/api/statuses', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const now = Date.now();
+    const myActive = Array.from(userStatuses.values()).filter((s) => s.uid === user.uid && s.expiresAt > now);
+    if (myActive.length >= 10) {
+      return res.status(409).json({ error: '२४ घण्टाभित्र अधिकतम १० वटा स्टेटस मात्र राख्न मिल्छ।' });
+    }
+    const text = String(req.body?.text || '').trim().slice(0, 280);
+    if (!text) return res.status(400).json({ error: 'कृपया स्टेटस सन्देश लेख्नुहोस्।' });
+    const rawBg = String(req.body?.bgCss || '').trim();
+    const bgCss = ALLOWED_STATUS_BGS_LOCAL.has(rawBg) ? rawBg : 'linear-gradient(135deg,#064E3B 0%,#0F766E 52%,#115E59 100%)';
+    const id = 'st_' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    const expiresAt = now + 24 * 60 * 60 * 1000;
+    userStatuses.set(id, { id, uid: user.uid, kind: 'text', text, bgCss, contentType: '', createdAt: now, expiresAt, viewers: new Map() });
+    res.json({ ok: true, item: { id, uid: user.uid, kind: 'text', text, bgCss, mediaUrl: '', createdAt: now, expiresAt, viewCount: 0, viewedByMe: true, viewers: [] } });
+  });
+
+  app.get('/api/status-media/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const statusId = safeDecodeUriComponent(req.params.id) || '';
+    const st = userStatuses.get(statusId);
+    if (!st || st.expiresAt <= Date.now() || !st.buffer) return res.status(404).end();
+    if (!canViewLocalStatus(user.uid, st.uid)) return res.status(403).end();
+    res.setHeader('Content-Type', st.contentType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(st.buffer);
+  });
+
+  app.post('/api/statuses/:id/view', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const statusId = safeDecodeUriComponent(req.params.id) || '';
+    const st = userStatuses.get(statusId);
+    const now = Date.now();
+    if (!st || st.expiresAt <= now) return res.status(404).json({ error: 'स्टेटसको अवधि सकियो वा भेटिएन।' });
+    if (st.uid !== user.uid) {
+      if (!canViewLocalStatus(user.uid, st.uid)) return res.status(403).json({ error: 'अनुमति छैन।' });
+      if (!st.viewers.has(user.uid)) st.viewers.set(user.uid, now);
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/statuses/:id', (req, res) => {
+    const user = (req as any).khelUser as StoredUser;
+    const statusId = safeDecodeUriComponent(req.params.id) || '';
+    const st = userStatuses.get(statusId);
+    if (!st) return res.json({ ok: true });
+    if (st.uid !== user.uid) return res.status(403).json({ error: 'आफ्नो स्टेटस मात्र मेटाउन मिल्छ।' });
+    userStatuses.delete(statusId);
+    res.json({ ok: true });
   });
 
   // Frontend serving (Vite dev middleware or static dist)

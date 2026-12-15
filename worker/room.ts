@@ -183,6 +183,67 @@ function validateGameStateTransition(
     return null;
   }
 
+  if (gameType === "call_break") {
+    const hands = newBoard?.hands;
+    const bids = newBoard?.bids;
+    const tricksWon = newBoard?.tricksWon;
+    const scores = newBoard?.scores;
+    const trick = newBoard?.trick;
+    if (!Array.isArray(hands) || hands.length !== 4) return "Invalid Call Break hands";
+    if (!Array.isArray(bids) || bids.length !== 4) return "Invalid Call Break bids";
+    if (!Array.isArray(tricksWon) || tricksWon.length !== 4) return "Invalid Call Break tricksWon";
+    if (!Array.isArray(scores) || scores.length !== 4 || scores.some((v: any) => !Number.isFinite(Number(v)))) {
+      return "Invalid Call Break scores";
+    }
+    if (!Array.isArray(trick) || trick.length > 4) return "Invalid Call Break trick";
+    if (!["bid", "play", "round_summary", "finished"].includes(String(newBoard?.phase || ""))) {
+      return "Invalid Call Break phase";
+    }
+    const seen = new Set<string>();
+    let totalCards = 0;
+    for (let s = 0; s < 4; s++) {
+      if (!Array.isArray(hands[s]) || hands[s].length > 13) return "Invalid Call Break seat hand";
+      for (const c of hands[s]) {
+        if (!c || !["S", "H", "D", "C"].includes(c.suit) || !Number.isInteger(Number(c.rank)) || Number(c.rank) < 2 || Number(c.rank) > 14) {
+          return "Invalid Call Break card";
+        }
+        const key = `${c.suit}-${c.rank}`;
+        if (seen.has(key)) return "Duplicate Call Break card";
+        seen.add(key);
+        totalCards++;
+      }
+      const bVal = bids[s];
+      if (bVal !== null && (!Number.isInteger(Number(bVal)) || Number(bVal) < 1 || Number(bVal) > 13)) {
+        return "Invalid Call Break bid";
+      }
+    }
+    if (totalCards + trick.length > 52) return "Too many cards in Call Break";
+    if (nextRoom.status === "finished" || newBoard.phase === "finished") {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= 4) return "Invalid Call Break winner seat";
+    }
+    return null;
+  }
+
+  if (gameType === "quiz") {
+    const qIds = newBoard?.questionIds;
+    const answers = newBoard?.answers;
+    const scores = newBoard?.scores;
+    if (!Array.isArray(qIds) || qIds.length === 0 || qIds.length > 20) return "Invalid Quiz questions";
+    if (!["question", "reveal", "finished"].includes(String(newBoard?.phase || ""))) return "Invalid Quiz phase";
+    if (!Array.isArray(scores) || scores.length !== playerCount || scores.some((v: any) => !Number.isFinite(Number(v)) || Number(v) < 0 || Number(v) > 1000)) {
+      return "Invalid Quiz scores";
+    }
+    if (!Array.isArray(answers) || answers.length !== playerCount) return "Invalid Quiz answers";
+    const curQ = Number(newBoard?.currentQ);
+    if (!Number.isInteger(curQ) || curQ < 0 || curQ >= qIds.length) return "Invalid Quiz question index";
+    if (nextRoom.status === "finished" || newBoard.phase === "finished") {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount) return "Invalid Quiz winner seat";
+    }
+    return null;
+  }
+
   return null;
 }
 
@@ -301,7 +362,7 @@ export class GameRoomHub {
       });
       const key="callInbox:"+event.toUid;
       let queue=await this.state.storage.get<any[]>(key)||[];
-      queue=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+      queue=queue.filter(item=>{const age=now-Number(item.createdAt||0);return item.signalType==="offer"?age<45000:age<60000;});
       if(["answer","end","reject"].includes(event.signalType)){
         if(event.signalType==="answer"){
           queue=queue.filter(item=>!(item.callId===event.callId&&item.signalType==="offer"));
@@ -355,7 +416,7 @@ export class GameRoomHub {
       await this.state.storage.put("callPresence:"+uid,now);
       const key="callInbox:"+uid;
       const queue=await this.state.storage.get<any[]>(key)||[];
-      const events=queue.filter(item=>now-Number(item.createdAt||0)<60000);
+      const events=queue.filter(item=>{const age=now-Number(item.createdAt||0);return item.signalType==="offer"?age<45000:age<60000;});
       await this.state.storage.delete(key);
       return Response.json({events});
     }
@@ -477,6 +538,29 @@ export class GameRoomHub {
                 if (now>=oldDeadline) return new Response("तपाईंको १५ सेकेन्डको पालो सकियो।",{status:409});
                 if (room.currentTurnSeat!==existing.currentTurnSeat || newBoard.turnSeat!==existing.gameState?.turnSeat || Number(newBoard.turnEndsAtMs)!==oldDeadline) {
                   return new Response("Invalid Tayal Chal turn state",{status:409});
+                }
+              }
+            } else if (existing.gameType === "quiz") {
+              const actorPlayer = existing.players?.find((p: any) => p.uid === actor);
+              const isHostAiAdvance = existing.players?.some((p: any) => String(p.uid).startsWith("khelghar-ai")) && actor === existing.hostUid;
+              if (!actorPlayer && !isHostAiAdvance) return new Response("तपाईं यो खेलको सदस्य हुनुहुन्न।", { status: 403 });
+              const actorSeat = actorPlayer ? Number(actorPlayer.seatIndex) : 0;
+              const oldQ = Number(oldBoard.currentQ || 0);
+              const newQ = Number(newBoard.currentQ || 0);
+              if (oldBoard.phase === "question" && newBoard.phase === "question" && oldQ === newQ) {
+                // Concurrent answer recording on the live question: actor may only write their own seat answer (or AI seats if host)
+                const qKey = String(oldQ);
+                for (let s = 0; s < existing.players.length; s++) {
+                  const pUid = String(existing.players[s]?.uid || "");
+                  const mayWriteSeat = s === actorSeat || (pUid.startsWith("khelghar-ai") && actor === existing.hostUid);
+                  const prevAns = oldBoard.answers?.[s]?.[qKey] ?? null;
+                  const nextAns = newBoard.answers?.[s]?.[qKey] ?? null;
+                  if (!mayWriteSeat && JSON.stringify(prevAns) !== JSON.stringify(nextAns)) {
+                    return new Response("अर्को खेलाडीको उत्तर परिवर्तन गर्न मिल्दैन।", { status: 403 });
+                  }
+                  if (mayWriteSeat && prevAns && JSON.stringify(prevAns) !== JSON.stringify(nextAns)) {
+                    return new Response("यो प्रश्नको उत्तर पठाइसकिएको छ।", { status: 409 });
+                  }
                 }
               }
             } else if (active.uid!==actor && !(active.uid.startsWith("khelghar-ai") && actor===existing.hostUid)) {
@@ -698,6 +782,10 @@ export class GameRoomHub {
           gs.lastEvent = winEvent;
         } else if (room.gameType === "tayal_chal") {
           gs.finished = true;
+          gs.winnerSeat = winner ? Number(winner.seatIndex) : 0;
+          gs.lastEvent = winEvent;
+        } else if (room.gameType === "quiz") {
+          gs.phase = "finished";
           gs.winnerSeat = winner ? Number(winner.seatIndex) : 0;
           gs.lastEvent = winEvent;
         } else {

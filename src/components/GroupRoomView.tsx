@@ -57,6 +57,14 @@ import {
 } from '../lib/e2ee';
 import { triggerHaptic } from '../lib/haptics';
 import { soundFX } from '../lib/sound';
+import {
+  GROUP_VOICE_BITRATE_BPS,
+  GroupRemoteSpeechMonitor,
+  LocalMicVadController,
+  applyAudioSenderEncoding,
+  createLocalMicVadController,
+  setLocalDescriptionWithOpusTuning,
+} from '../lib/webrtcAudio';
 import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { buildRoomInitialState } from '../lib/gameInitialStates';
 const PrivateRoomMusic = lazy(() => import('./PrivateRoomMusic').then((m) => ({ default: m.PrivateRoomMusic })));
@@ -162,12 +170,23 @@ export const GroupRoomView: React.FC<Props> = ({
   const onOpenGameRoomRef = useRef(onOpenGameRoom);
   onOpenGameRoomRef.current = onOpenGameRoom;
 
-  // Live Toggle Mic (Option 2: zero ringing, audio only while micOn=true or listening to someone with micOn=true)
+  // Live Toggle Mic + VAD (Voice Activity Detection + Auto-Gate)
   const [myMicOn, setMyMicOn] = useState(false);
   const [micBusy, setMicBusy] = useState(false);
+  const [vadGateEnabled, setVadGateEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gchautari.group.vadGate') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [localSpeaking, setLocalSpeaking] = useState(false);
+  const [remoteSpeakingUids, setRemoteSpeakingUids] = useState<Record<string, boolean>>({});
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [groupAudioNeedsTap, setGroupAudioNeedsTap] = useState(false);
   const wasGroupAudioActiveRef = useRef(false);
+  const localVadRef = useRef<LocalMicVadController | null>(null);
+  const remoteSpeechMonitorRef = useRef<GroupRemoteSpeechMonitor | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -373,9 +392,13 @@ export const GroupRoomView: React.FC<Props> = ({
       const track = stream.getAudioTracks()[0] || null;
       if (!track) return;
       if (audioSenders.length > 0) {
-        void audioSenders[0].replaceTrack(track).catch(() => {});
+        void audioSenders[0]
+          .replaceTrack(track)
+          .then(() => applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS))
+          .catch(() => {});
       } else {
         pc.addTrack(track, stream);
+        void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
       }
     } else {
       for (const sender of senders) {
@@ -456,7 +479,10 @@ export const GroupRoomView: React.FC<Props> = ({
               }
               entry.makingOffer = true;
               const offer = await pc.createOffer({ iceRestart: true });
-              await pc.setLocalDescription(offer);
+              await setLocalDescriptionWithOpusTuning(pc, offer, {
+                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
+              });
+              void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
               sendRtcSignal(peerUid, 'offer', pc.localDescription);
             } catch {
             } finally {
@@ -469,7 +495,11 @@ export const GroupRoomView: React.FC<Props> = ({
       pc.onnegotiationneeded = async () => {
         try {
           entry.makingOffer = true;
-          await pc.setLocalDescription();
+          const offer = await pc.createOffer();
+          await setLocalDescriptionWithOpusTuning(pc, offer, {
+            maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
+          });
+          void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
           sendRtcSignal(peerUid, 'offer', pc.localDescription);
         } catch {
         } finally {
@@ -508,9 +538,33 @@ export const GroupRoomView: React.FC<Props> = ({
     }
   }, [hasGroupVoice]);
 
-  // Clean up all mic & peer connections on unmount or groupId change
+  // Monitor remote group audio streams with a single shared AudioContext for live speaking badges
+  useEffect(() => {
+    if (!remoteSpeechMonitorRef.current) {
+      remoteSpeechMonitorRef.current = new GroupRemoteSpeechMonitor((map) => {
+        setRemoteSpeakingUids(map);
+      });
+    }
+    remoteSpeechMonitorRef.current.syncStreams(remoteStreams);
+  }, [remoteStreams]);
+
+  // Keep VAD gate setting synced with local VAD controller
+  useEffect(() => {
+    localVadRef.current?.setGateEnabled(vadGateEnabled);
+    try {
+      localStorage.setItem('gchautari.group.vadGate', vadGateEnabled ? '1' : '0');
+    } catch {}
+  }, [vadGateEnabled]);
+
+  // Clean up all mic, VAD monitors & peer connections on unmount or groupId change
   useEffect(() => {
     return () => {
+      localVadRef.current?.stop();
+      localVadRef.current = null;
+      setLocalSpeaking(false);
+      remoteSpeechMonitorRef.current?.destroy();
+      remoteSpeechMonitorRef.current = null;
+      setRemoteSpeakingUids({});
       if (wasGroupAudioActiveRef.current) {
         wasGroupAudioActiveRef.current = false;
         const bridge = (window as unknown as {
@@ -655,7 +709,11 @@ export const GroupRoomView: React.FC<Props> = ({
                   if (entry.ignoreOffer) return;
                   await pc.setRemoteDescription(new RTCSessionDescription(data.payload));
                   syncLocalTracksToPeer(pc, localStreamRef.current);
-                  await pc.setLocalDescription();
+                  const answer = await pc.createAnswer();
+                  await setLocalDescriptionWithOpusTuning(pc, answer, {
+                    maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
+                  });
+                  void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
                   sendRtcSignal(fromUid, 'answer', pc.localDescription);
                   const queued = pendingIceRef.current.get(fromUid) || [];
                   pendingIceRef.current.delete(fromUid);
@@ -755,7 +813,15 @@ export const GroupRoomView: React.FC<Props> = ({
           if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         }
+        const micTrack = stream.getAudioTracks()[0];
+        if (micTrack) micTrack.contentHint = 'speech';
         localStreamRef.current = stream;
+        localVadRef.current?.stop();
+        localVadRef.current = createLocalMicVadController({
+          stream,
+          gateEnabled: vadGateEnabled,
+          onSpeakingChange: (speaking) => setLocalSpeaking(speaking),
+        });
         await setSocialGroupMic(groupId, true);
         setMyMicOn(true);
         triggerHaptic('medium');
@@ -763,6 +829,9 @@ export const GroupRoomView: React.FC<Props> = ({
           syncLocalTracksToPeer(entry.pc, stream);
         }
       } else {
+        localVadRef.current?.stop();
+        localVadRef.current = null;
+        setLocalSpeaking(false);
         if (localStreamRef.current) {
           localStreamRef.current.getTracks().forEach((t) => t.stop());
           localStreamRef.current = null;
@@ -908,8 +977,8 @@ export const GroupRoomView: React.FC<Props> = ({
       setErr(`${names.join(', ')} अहिले Group Room भित्र अनलाइन हुनुहुन्न।`);
       return;
     }
-    if (!gameMeta.playerCounts.includes(selectedPlayers.length)) {
-      setErr(`${gameMeta.titleNe} को लागि ${gameMeta.playersLabel} छान्नुहोस्।`);
+    if (selectedPlayers.length < 2 || !gameMeta.playerCounts.includes(selectedPlayers.length)) {
+      setErr(`${gameMeta.titleNe} को लागि ${gameMeta.playersLabel} (कम्तीमा २) छान्नुहोस्।`);
       return;
     }
     setStartingGame(true);
@@ -951,7 +1020,7 @@ export const GroupRoomView: React.FC<Props> = ({
     const ag = detail?.activeGameRoom;
     if (!ag || gameActionBusy) return;
     const gameMeta = GROUP_GAMES.find((g) => g.id === ag.gameType);
-    if (!gameMeta || !gameMeta.playerCounts.includes(ag.players.length)) {
+    if (!gameMeta || ag.players.length < 2 || !gameMeta.playerCounts.includes(ag.players.length)) {
       setErr(`${gameMeta?.titleNe || ag.gameType} सुरु गर्न ${gameMeta?.playersLabel || 'मान्य खेलाडी'} तयार हुनुपर्छ।`);
       return;
     }
@@ -1005,6 +1074,7 @@ export const GroupRoomView: React.FC<Props> = ({
   const canHostBeginWaitingGame = Boolean(
     isHost &&
       activeGameRoom?.status === 'waiting' &&
+      activeGameRoom.players.length >= 2 &&
       activeGameMeta?.playerCounts.includes(activeGameRoom.players.length)
   );
 
@@ -1080,13 +1150,33 @@ export const GroupRoomView: React.FC<Props> = ({
             onClick={() => void toggleMyMic()}
             className={`flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition ${
               myMicOn
-                ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
+                ? localSpeaking
+                  ? 'bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-400/40 ring-2 ring-emerald-200/70'
+                  : 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
                 : 'border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
             }`}
           >
-            {myMicOn ? <Mic className="h-4 w-4 animate-pulse" /> : <MicOff className="h-4 w-4" />}
-            <span>{myMicOn ? 'माइक ON' : 'माइक OFF'}</span>
+            {myMicOn ? <Mic className={`h-4 w-4 ${localSpeaking ? 'animate-bounce' : ''}`} /> : <MicOff className="h-4 w-4" />}
+            <span>{myMicOn ? (localSpeaking ? 'बोल्दैछु' : 'माइक ON') : 'माइक OFF'}</span>
           </button>
+          {myMicOn && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setVadGateEnabled((v) => !v);
+              }}
+              title={vadGateEnabled ? 'VAD Auto-Mute सक्रिय छ (नबोल्दा हल्ला रोकिन्छ)' : 'VAD Auto-Mute बन्द छ (सधैँ खुला)'}
+              className={`flex h-10 items-center gap-1 rounded-xl border px-2 text-[10px] font-bold transition ${
+                vadGateEnabled
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/15 bg-white/5 text-slate-300'
+              }`}
+            >
+              <span>VAD</span>
+              <span>{vadGateEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1253,28 +1343,35 @@ export const GroupRoomView: React.FC<Props> = ({
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {members.map((m) => {
                   const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
+                  const isSpeaking =
+                    m.micOn &&
+                    (m.uid === currentUser.uid ? localSpeaking : Boolean(remoteSpeakingUids[m.uid]));
                   return (
                   <div
                     key={m.uid}
-                    className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 ${
-                      m.micOn
-                        ? 'border-emerald-400/50 bg-emerald-500/10'
-                        : inRoomNow
-                          ? 'border-cyan-400/25 bg-[#142235]'
-                          : 'border-white/10 bg-[#101B29] opacity-75'
+                    className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition-all ${
+                      isSpeaking
+                        ? 'border-emerald-400 bg-emerald-500/20 shadow-md shadow-emerald-500/20'
+                        : m.micOn
+                          ? 'border-emerald-400/40 bg-emerald-500/10'
+                          : inRoomNow
+                            ? 'border-cyan-400/25 bg-[#142235]'
+                            : 'border-white/10 bg-[#101B29] opacity-75'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <div className="relative shrink-0">
                         <div
-                          className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
+                          className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white transition-all ${
+                            isSpeaking ? 'ring-2 ring-emerald-300 ring-offset-2 ring-offset-[#0E1928]' : ''
+                          }`}
                           style={{ backgroundColor: m.avatarColor || '#059669' }}
                         >
                           {m.displayName.slice(0, 1).toUpperCase()}
                         </div>
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#142235] ${
-                            inRoomNow ? 'bg-emerald-400' : 'bg-slate-500'
+                            isSpeaking ? 'bg-emerald-300 animate-ping' : inRoomNow ? 'bg-emerald-400' : 'bg-slate-500'
                           }`}
                         />
                       </div>
@@ -1286,8 +1383,10 @@ export const GroupRoomView: React.FC<Props> = ({
                           {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                          {m.micOn ? (
-                            <span className="font-semibold text-emerald-300">बोल्दै हुनुहुन्छ</span>
+                          {isSpeaking ? (
+                            <span className="font-semibold text-emerald-200">बोल्दै हुनुहुन्छ</span>
+                          ) : m.micOn ? (
+                            <span className="text-emerald-300/75">माइक अन · मौन</span>
                           ) : inRoomNow ? (
                             <span className="text-cyan-200/85">रुम भित्र</span>
                           ) : (
@@ -1883,6 +1982,7 @@ export const GroupRoomView: React.FC<Props> = ({
                 type="button"
                 disabled={
                   startingGame ||
+                  selectedPlayers.length < 2 ||
                   !selectedGameMeta.playerCounts.includes(selectedPlayers.length) ||
                   selectedPlayers.some((uid) => uid !== currentUser.uid && !onlineUids.includes(uid))
                 }

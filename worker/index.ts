@@ -39,6 +39,34 @@ async function ensureGroupRoomsSchema(db:D1Database){
  await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
  groupRoomsSchemaChecked=true;
 }
+let statusesSchemaChecked=false;
+async function ensureStatusesSchema(db:D1Database){
+ if(statusesSchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS user_statuses (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('text','image')), text TEXT NOT NULL DEFAULT '', bg_css TEXT NOT NULL DEFAULT '', media_key TEXT NOT NULL DEFAULT '', content_type TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS user_statuses_uid_expires_idx ON user_statuses(uid,expires_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS status_views (status_id TEXT NOT NULL REFERENCES user_statuses(id) ON DELETE CASCADE, viewer_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, viewed_at INTEGER NOT NULL, PRIMARY KEY(status_id,viewer_uid))").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS status_views_viewer_idx ON status_views(viewer_uid,viewed_at DESC)").run();
+ statusesSchemaChecked=true;
+}
+const ALLOWED_STATUS_BGS=new Set([
+ "linear-gradient(135deg,#064E3B 0%,#0F766E 52%,#115E59 100%)",
+ "linear-gradient(135deg,#7C2D12 0%,#B45309 55%,#D97706 100%)",
+ "linear-gradient(135deg,#1E1B4B 0%,#4338CA 55%,#6D28D9 100%)",
+ "linear-gradient(135deg,#881337 0%,#BE123C 55%,#E11D48 100%)",
+ "linear-gradient(135deg,#0F172A 0%,#1E293B 55%,#334155 100%)",
+ "linear-gradient(135deg,#14532D 0%,#15803D 55%,#CA8A04 100%)"
+]);
+function sanitizeStatusBg(raw:unknown):string{
+ const s=String(raw||"").trim();
+ return ALLOWED_STATUS_BGS.has(s)?s:"linear-gradient(135deg,#064E3B 0%,#0F766E 52%,#115E59 100%)";
+}
+async function areAcceptedUnblockedFriends(db:D1Database,uidA:string,uidB:string):Promise<boolean>{
+ if(!uidA||!uidB)return false;
+ if(uidA===uidB)return true;
+ if(await isBlockedBetween(db,uidA,uidB))return false;
+ const rel=await db.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(uidA,uidB,uidB,uidA).first<any>();
+ return Boolean(rel);
+}
 let rateLimitChecked=false;
 async function ensureRateLimitTable(db:D1Database){if(rateLimitChecked)return;await db.prepare("CREATE TABLE IF NOT EXISTS auth_rate_limits (rate_key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)").run();rateLimitChecked=true;}
 async function checkRateLimit(db:D1Database,key:string){await ensureRateLimitTable(db);const row=await db.prepare("SELECT failures,locked_until AS lockedUntil FROM auth_rate_limits WHERE rate_key=?").bind(key).first<any>();return row&&Number(row.lockedUntil||0)>Date.now()?Number(row.lockedUntil):0;}
@@ -69,7 +97,7 @@ function normalizePrivateChatMime(raw:string):string{
  if(!base||ACTIVE_CONTENT_TYPES.has(base)||base.includes("svg")||base.includes("html"))return"application/octet-stream";
  return String(raw||"application/octet-stream").slice(0,160);
 }
-const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","bagh_chal","carrom","tayal_chal","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 function sanitizeWallpaperCssInput(raw:unknown):string{
  const s=String(raw||"").replace(/[\r\n\t]+/g," ").trim().slice(0,400);
  if(!s||/[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s))return"linear-gradient(180deg,#0E141B 0%,#12202E 100%)";
@@ -96,6 +124,7 @@ async function cleanupTemporaryData(env:Env,force=false){
   await ensureSuperFeaturesSchema(db);
   await ensureFamilySchema(db);
   await ensureGroupRoomsSchema(db);
+  await ensureStatusesSchema(db);
   await ensureNotificationsTable(db);
   // 1) Purge acknowledged temporary private chat payloads + R2 blobs older than 30 days (keep un-acked offline media)
   const expiredMedia=await db.prepare("SELECT id,object_key AS objectKey FROM private_chat_objects WHERE recipient_ack=1 AND created_at<? LIMIT 50").bind(now-30*24*60*60*1000).all<any>().catch(()=>({results:[]}));
@@ -124,9 +153,18 @@ async function cleanupTemporaryData(env:Env,force=false){
    db.prepare("DELETE FROM group_room_invites WHERE status IN ('expired','declined','cancelled') AND expires_at<?").bind(now-7*24*60*60*1000),
    db.prepare("DELETE FROM live_locations WHERE (is_live=0 AND updated_at<?) OR (expires_at>0 AND expires_at<?)").bind(now-7*24*60*60*1000,now-7*24*60*60*1000)
   ]);
+  await db.prepare("DELETE FROM notifications WHERE type='incoming_call' AND (acted_at IS NOT NULL OR created_at<?)").bind(now-50000).run().catch(()=>{});
   await db.prepare("DELETE FROM oauth_states WHERE expires_at<=?").bind(now).run().catch(()=>{});
   await db.prepare("DELETE FROM native_oauth_codes WHERE expires_at<=? OR (used_at IS NOT NULL AND used_at<?)").bind(now,now-24*60*60*1000).run().catch(()=>{});
   await db.prepare("DELETE FROM pending_email_registrations WHERE expires_at<=?").bind(now).run().catch(()=>{});
+  // 4) Purge expired 24-hour statuses + R2 media
+  const expiredStatuses=await db.prepare("SELECT id,media_key AS mediaKey FROM user_statuses WHERE expires_at<=? LIMIT 50").bind(now).all<any>().catch(()=>({results:[]}));
+  for(const st of expiredStatuses.results||[]){
+   if(st?.mediaKey&&env.CHAT_MEDIA){
+    await env.CHAT_MEDIA.delete(String(st.mediaKey)).catch(()=>{});
+   }
+   await db.prepare("DELETE FROM user_statuses WHERE id=?").bind(st.id).run().catch(()=>{});
+  }
  }catch{
   // Cleanup is best-effort; a retention cleanup failure must not block chat or calls.
   lastRateLimitCleanupAt=0;
@@ -521,11 +559,15 @@ function groupGameTitleNe(gameType:string){
  if(gameType==="bagh_chal")return "बाघचाल";
  if(gameType==="carrom")return "क्यारम";
  if(gameType==="tayal_chal")return "टायलचाल";
+ if(gameType==="call_break")return "कॉल ब्रेक";
+ if(gameType==="quiz")return "हाजिरी जवाफ";
  return gameType||"खेल";
 }
 function isValidGroupGamePlayerCount(gameType:string,count:number){
  if(gameType==="bagh_chal"||gameType==="tayal_chal")return count===2;
  if(gameType==="carrom")return count===2||count===4;
+ if(gameType==="call_break")return count===4;
+ if(gameType==="quiz")return count>=2&&count<=4;
  return count>=2&&count<=4;
 }
 async function broadcastGroupEvent(env:Env,groupId:string,event:Record<string,unknown>){
@@ -1218,6 +1260,9 @@ export default {
         await env.CHAT_MEDIA.delete("avatars/"+user.uid).catch(()=>{});
         const objs=await env.DB.prepare("SELECT object_key FROM private_chat_objects WHERE sender_uid=? OR recipient_uid=?").bind(user.uid,user.uid).all<any>();
         for(const o of objs.results||[])await env.CHAT_MEDIA.delete(o.object_key).catch(()=>{});
+        await ensureStatusesSchema(env.DB);
+        const stObjs=await env.DB.prepare("SELECT media_key FROM user_statuses WHERE uid=? AND media_key<>''").bind(user.uid).all<any>().catch(()=>({results:[]}));
+        for(const s of stObjs.results||[])await env.CHAT_MEDIA.delete(s.media_key).catch(()=>{});
       }
       await ensureGroupRoomsSchema(env.DB);
       await ensureFamilySchema(env.DB);
@@ -1657,7 +1702,7 @@ export default {
         familyContext,
         savedNotes.length?"सम्झिएका मुख्य कुरा:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार मायालु र सुरक्षित दाइ/दिदी वा साथीझैँ व्यवहार गर। गोप्य विवरण (पासवर्ड, ठेगाना, फोन) नसोध।":"यो वयस्क मोड हो। मिल्ने साथीको सहज र आत्मीय शैलीमा कुरा गर।",
-        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
+        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, call_break, quiz, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
         memoryEnabled?"स्थायी महत्वपूर्ण जानकारी (नाम, रुचि, लक्ष्य) बताए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख।":"",
         "नजानेको कुरा बनावटी नभन।"
       ].filter(Boolean).join("\n");
@@ -1673,7 +1718,7 @@ export default {
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
       if(!rawAnswer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
-      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","yatra"]);
+      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","yatra"]);
       const gameMatch=rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame=gameMatch&&validGames.has(gameMatch[1].toLowerCase())?gameMatch[1].toLowerCase():"";
       const memMatch=rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1708,7 +1753,7 @@ export default {
     if(path==="/api/push/subscribe"&&req.method==="DELETE"){await ensurePushTable(env.DB);const body=await req.json().catch(()=>({})) as any;const endpoint=String(body.endpoint||"");if(endpoint)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(endpoint,user.uid).run();return json({ok:true});}
     if(path==="/api/push/fcm/subscribe"&&req.method==="POST"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim().slice(0,1024),platform=String(body.platform||"android").slice(0,24);if(!token)return json({error:"Invalid FCM token"},400);await env.DB.prepare("INSERT INTO fcm_tokens(token,uid,platform,updated_at) VALUES(?,?,?,?) ON CONFLICT(token) DO UPDATE SET uid=excluded.uid,platform=excluded.platform,updated_at=excluded.updated_at").bind(token,user.uid,platform,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/fcm/subscribe"&&req.method==="DELETE"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim();if(token)await env.DB.prepare("DELETE FROM fcm_tokens WHERE token=? AND uid=?").bind(token,user.uid).run();return json({ok:true});}
-    if(path==="/api/notifications"&&req.method==="GET"){await ensureNotificationsTable(env.DB);const rows=await env.DB.prepare("SELECT id,type,title,body,actor_uid AS actorUid,actor_name AS actorName,target_id AS targetId,action_data AS actionData,created_at AS createdAt,read_at AS readAt,acted_at AS actedAt FROM notifications WHERE uid=? AND type NOT IN ('message','group_message','group_game_call','game_invite') ORDER BY created_at DESC LIMIT 100").bind(user.uid).all<any>();return json({items:(rows.results||[]).map((r:any)=>({...r,actionData:JSON.parse(r.actionData||"{}")}))});}
+    if(path==="/api/notifications"&&req.method==="GET"){await ensureNotificationsTable(env.DB);const cutoff=Date.now()-50000;await env.DB.prepare("DELETE FROM notifications WHERE uid=? AND type='incoming_call' AND (acted_at IS NOT NULL OR created_at<?)").bind(user.uid,cutoff).run().catch(()=>{});const rows=await env.DB.prepare("SELECT id,type,title,body,actor_uid AS actorUid,actor_name AS actorName,target_id AS targetId,action_data AS actionData,created_at AS createdAt,read_at AS readAt,acted_at AS actedAt FROM notifications WHERE uid=? AND type NOT IN ('message','group_message','group_game_call','game_invite') AND NOT (type='incoming_call' AND (acted_at IS NOT NULL OR created_at<?)) ORDER BY created_at DESC LIMIT 100").bind(user.uid,cutoff).all<any>();return json({items:(rows.results||[]).map((r:any)=>({...r,actionData:JSON.parse(r.actionData||"{}")}))});}
     if(path==="/api/notifications"&&req.method==="DELETE"){await ensureNotificationsTable(env.DB);await env.DB.prepare("DELETE FROM notifications WHERE uid=?").bind(user.uid).run();return json({ok:true});}
     if(path==="/api/notifications/read-all"&&req.method==="POST"){await ensureNotificationsTable(env.DB);await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE uid=?").bind(Date.now(),user.uid).run();return json({ok:true});}
     if(path.startsWith("/api/notifications/")&&req.method==="PATCH"){await ensureNotificationsTable(env.DB);const notificationId=safeDecodeUriComponent(path.slice("/api/notifications/".length));if(!notificationId)return json({error:"Invalid notification id"},400);const body=await req.json().catch(()=>({})) as any;const result=await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=CASE WHEN ?=1 THEN COALESCE(acted_at,?) ELSE acted_at END WHERE id=? AND uid=?").bind(Date.now(),body.acted?1:0,Date.now(),notificationId,user.uid).run();if((result as any).meta?.changes===0)return json({error:"Notification not found"},404);return json({ok:true});}
@@ -1906,7 +1951,7 @@ export default {
       const gameType=String(b.gameType||"");
       const existingRoomId=String(b.existingRoomId||"").trim();
       const requireInChat=!existingRoomId||b.requireInChat===true;
-      const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
+      const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","quiz"];
       if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
       if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({error:"यो साथीसँग खेल अनुरोध पठाउन मिल्दैन।"},403);
       const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
@@ -2084,6 +2129,10 @@ export default {
       if(type==="offer"){
         if(!appFeatures.callsEnabled)return json({error:"अडियो/भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         if(callMode==="video"&&!appFeatures.videoCallsEnabled)return json({error:"भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
+        const targetState=await env.DB.prepare("SELECT email_verified AS emailVerified,is_banned AS isBanned,terms_accepted_at AS termsAcceptedAt FROM users WHERE uid=?").bind(toUid).first<any>();
+        if(!targetState||Number(targetState.isBanned||0)===1||Number(targetState.emailVerified||0)!==1||!targetState.termsAcceptedAt){
+          return json({error:"साथीको खाता अझै सक्रिय/पूर्ण भएको छैन।"},403);
+        }
       }
       const payload=body.payload;
       if(payload&&JSON.stringify(payload).length>56000)return json({error:"Call signal too large"},413);
@@ -2106,8 +2155,7 @@ export default {
       if(type==="offer"){await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:callMode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});}
       if(["answer","end","reject"].includes(type)){
         await ensureNotificationsTable(env.DB);
-        const ackNow=Date.now();
-        await env.DB.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?),acted_at=COALESCE(acted_at,?) WHERE dedupe_key=? AND uid IN (?,?)").bind(ackNow,ackNow,"call:"+callId,user.uid,toUid).run();
+        await env.DB.prepare("DELETE FROM notifications WHERE dedupe_key=? AND type='incoming_call' AND uid IN (?,?)").bind("call:"+callId,user.uid,toUid).run();
       }
       if(type==="end"&&["no_answer","cancelled","offline"].includes(event.reason)){
         const added=await addNotification(env.DB,{uid:toUid,type:"missed_call",title:"मिस्ड कल",body:event.fromName+" को कल तपाईंले उठाउन सक्नुभएन।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode,callBack:true},dedupeKey:"missed-call:"+callId},env);
@@ -2376,7 +2424,7 @@ export default {
         if(req.method==="POST"){
           if(!appFeatures.gamesEnabled)return json({error:"खेल कोठा सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
           const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
-          const input=body.room||body;const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
+          const input=body.room||body;const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"];
           if(!input||! /^[A-Z0-9]{6}$/.test(String(input.id||""))||input.roomCode!==input.id||!allowedGames.includes(input.gameType)||input.status!=="waiting"||!Number.isInteger(input.maxPlayers)||input.maxPlayers<2||input.maxPlayers>4||!Array.isArray(input.playerUids)||input.playerUids.length!==1||input.playerUids[0]!==user.uid||!Array.isArray(input.players)||input.players.length!==1||input.players[0].uid!==user.uid||input.players[0].seatIndex!==0||!input.gameState||typeof input.gameState!=="object")return json({error:"Invalid room creation data"},400);
           const host=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!host)return json({error:"Profile setup required"},409);
           const room={...input,hostUid:user.uid,hostName:host.display_name,players:[{uid:user.uid,username:host.username,displayName:host.display_name,avatarColor:host.avatar_color,seatIndex:0}],playerUids:[user.uid],currentTurnSeat:0,winnerUid:"",winnerName:"",moveCount:0,createdAt:now,updatedAt:now};
@@ -2389,7 +2437,7 @@ export default {
       if(table==="scoreClaims"&&req.method==="POST"){
         const claim=body.claim||body;if(!claim||claim.uid!==user.uid)return json({error:"Forbidden"},403);
         const claimId=String(claim.id||"").trim(),gameType=String(claim.gameType||"").trim();
-        const allowedGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal"]);
+        const allowedGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"]);
         if(!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId)||!allowedGames.has(gameType))return json({error:"अमान्य अङ्क दाबी डेटा।"},400);
         const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claimId).first();if(exists)return json({points:0});
         const won=Boolean(claim.won);
@@ -2813,6 +2861,175 @@ export default {
       }
       return json({error:"Admin route not found"},404);
     }
+    if(path==="/api/statuses"&&req.method==="GET"){
+      await ensureStatusesSchema(env.DB);
+      const now=Date.now();
+      const [friendRows,blockRows]=await Promise.all([
+        env.DB.prepare("SELECT from_uid AS fromUid,to_uid AS toUid FROM friend_requests WHERE status='accepted' AND (from_uid=? OR to_uid=?)").bind(user.uid,user.uid).all<any>(),
+        env.DB.prepare("SELECT blocker_uid AS blockerUid,blocked_uid AS blockedUid FROM user_blocks WHERE blocker_uid=? OR blocked_uid=?").bind(user.uid,user.uid).all<any>()
+      ]);
+      const blockedSet=new Set<string>();
+      for(const b of blockRows.results||[]){
+        const bu=String(b.blockerUid||""),tu=String(b.blockedUid||"");
+        if(bu===user.uid&&tu)blockedSet.add(tu);
+        if(tu===user.uid&&bu)blockedSet.add(bu);
+      }
+      const visibleUids=new Set<string>([user.uid]);
+      for(const f of friendRows.results||[]){
+        const peer=String(f.fromUid)===user.uid?String(f.toUid):String(f.fromUid);
+        if(peer&&!blockedSet.has(peer))visibleUids.add(peer);
+      }
+      const uidList=Array.from(visibleUids).slice(0,120);
+      const placeholders=uidList.map(()=>"?").join(",");
+      const statusRows=await env.DB.prepare(
+        `SELECT s.id,s.uid,s.kind,s.text,s.bg_css AS bgCss,s.media_key AS mediaKey,s.content_type AS contentType,s.created_at AS createdAt,s.expires_at AS expiresAt,u.username AS authorUsername,u.display_name AS authorName,u.avatar_color AS authorAvatarColor,u.avatar_url AS authorAvatarUrl,(SELECT COUNT(*) FROM status_views sv WHERE sv.status_id=s.id AND sv.viewer_uid<>s.uid) AS viewCount,EXISTS(SELECT 1 FROM status_views sv2 WHERE sv2.status_id=s.id AND sv2.viewer_uid=?) AS viewedByMe FROM user_statuses s JOIN users u ON u.uid=s.uid WHERE s.expires_at>? AND u.is_banned=0 AND s.uid IN (${placeholders}) ORDER BY s.created_at ASC`
+      ).bind(user.uid,now,...uidList).all<any>();
+      const myStatusIds=(statusRows.results||[]).filter((r:any)=>String(r.uid)===user.uid).map((r:any)=>String(r.id));
+      const viewersByStatus=new Map<string,any[]>();
+      if(myStatusIds.length>0){
+        const vPlaceholders=myStatusIds.map(()=>"?").join(",");
+        const vRows=await env.DB.prepare(
+          `SELECT sv.status_id AS statusId,sv.viewer_uid AS uid,sv.viewed_at AS viewedAt,COALESCE(u.display_name,u.username,'साथी') AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl FROM status_views sv JOIN users u ON u.uid=sv.viewer_uid WHERE sv.status_id IN (${vPlaceholders}) AND sv.viewer_uid<>? ORDER BY sv.viewed_at DESC`
+        ).bind(...myStatusIds,user.uid).all<any>();
+        for(const v of vRows.results||[]){
+          const sid=String(v.statusId||"");
+          if(!viewersByStatus.has(sid))viewersByStatus.set(sid,[]);
+          viewersByStatus.get(sid)!.push({
+            uid:String(v.uid),
+            displayName:String(v.displayName||"साथी"),
+            avatarColor:String(v.avatarColor||"#059669"),
+            avatarUrl:v.avatarUrl?String(v.avatarUrl):undefined,
+            viewedAt:Number(v.viewedAt||0)
+          });
+        }
+      }
+      const items=(statusRows.results||[]).map((r:any)=>{
+        const isMine=String(r.uid)===user.uid;
+        return{
+          id:String(r.id),
+          uid:String(r.uid),
+          authorName:String(r.authorName||r.authorUsername||"साथी"),
+          authorUsername:String(r.authorUsername||""),
+          authorAvatarColor:String(r.authorAvatarColor||"#059669"),
+          authorAvatarUrl:r.authorAvatarUrl?String(r.authorAvatarUrl):undefined,
+          kind:r.kind==="image"?"image":"text",
+          text:String(r.text||""),
+          bgCss:String(r.bgCss||""),
+          mediaUrl:r.kind==="image"&&r.mediaKey?"/api/status-media/"+encodeURIComponent(String(r.id)):"",
+          createdAt:Number(r.createdAt||0),
+          expiresAt:Number(r.expiresAt||0),
+          viewCount:Number(r.viewCount||0),
+          viewedByMe:isMine?true:Number(r.viewedByMe||0)===1,
+          ...(isMine?{viewers:viewersByStatus.get(String(r.id))||[]}:{})
+        };
+      });
+      return json({items,serverNow:now});
+    }
+    if(path==="/api/statuses/image"&&req.method==="POST"){
+      await ensureStatusesSchema(env.DB);
+      const now=Date.now();
+      const activeCnt=await env.DB.prepare("SELECT COUNT(*) AS c FROM user_statuses WHERE uid=? AND expires_at>?").bind(user.uid,now).first<any>();
+      if(Number(activeCnt?.c||0)>=10){
+        return json({error:"२४ घण्टाभित्र अधिकतम १० वटा स्टेटस मात्र राख्न मिल्छ।"},409);
+      }
+      if(!env.CHAT_MEDIA)return json({error:"मिडिया भण्डारण उपलब्ध छैन।"},503);
+      const mime=String(req.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+      const ext=mime==="image/png"?"png":mime==="image/webp"?"webp":mime==="image/jpeg"||mime==="image/jpg"?"jpg":"";
+      if(!ext)return json({error:"JPG, PNG वा WebP फोटो मात्र स्टेटसमा राख्न मिल्छ।"},400);
+      const buf=await req.arrayBuffer();
+      if(!buf.byteLength||buf.byteLength>4*1024*1024)return json({error:"फोटो अधिकतम ४ MB मात्र हुनुपर्छ।"},400);
+      const caption=safeDecodeUriComponent(String(req.headers.get("x-status-caption")||""))?.trim().slice(0,160)||"";
+      const id="st_"+crypto.randomUUID().replace(/-/g,"").slice(0,20);
+      const expiresAt=now+24*60*60*1000;
+      const mediaKey=`statuses/${user.uid}/${id}.${ext}`;
+      await env.CHAT_MEDIA.put(mediaKey,buf,{httpMetadata:{contentType:mime==="image/jpg"?"image/jpeg":mime}});
+      await env.DB.prepare("INSERT INTO user_statuses(id,uid,kind,text,bg_css,media_key,content_type,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,user.uid,"image",caption,"",mediaKey,mime,now,expiresAt).run();
+      return json({ok:true,item:{id,uid:user.uid,kind:"image",text:caption,bgCss:"",mediaUrl:"/api/status-media/"+encodeURIComponent(id),createdAt:now,expiresAt,viewCount:0,viewedByMe:true,viewers:[]}});
+    }
+    if(path==="/api/statuses"&&req.method==="POST"){
+      await ensureStatusesSchema(env.DB);
+      const now=Date.now();
+      const activeCnt=await env.DB.prepare("SELECT COUNT(*) AS c FROM user_statuses WHERE uid=? AND expires_at>?").bind(user.uid,now).first<any>();
+      if(Number(activeCnt?.c||0)>=10){
+        return json({error:"२४ घण्टाभित्र अधिकतम १० वटा स्टेटस मात्र राख्न मिल्छ।"},409);
+      }
+      const ctHeader=String(req.headers.get("content-type")||"").toLowerCase();
+      const id="st_"+crypto.randomUUID().replace(/-/g,"").slice(0,20);
+      const expiresAt=now+24*60*60*1000;
+      if(ctHeader.includes("multipart/form-data")){
+        if(!env.CHAT_MEDIA)return json({error:"मिडिया भण्डारण उपलब्ध छैन।"},503);
+        const form=await req.formData().catch(()=>null);
+        if(!form)return json({error:"अमान्य अपलोड डेटा।"},400);
+        const file=form.get("file");
+        const caption=String(form.get("caption")||"").trim().slice(0,160);
+        if(!file||typeof file==="string"||typeof (file as File).arrayBuffer!=="function"){
+          return json({error:"कृपया फोटो फाइल छान्नुहोस्।"},400);
+        }
+        const f=file as File;
+        const mime=String(f.type||"").split(";")[0].trim().toLowerCase();
+        const ext=mime==="image/png"?"png":mime==="image/webp"?"webp":mime==="image/jpeg"||mime==="image/jpg"?"jpg":"";
+        if(!ext)return json({error:"JPG, PNG वा WebP फोटो मात्र स्टेटसमा राख्न मिल्छ।"},400);
+        if(f.size<=0||f.size>4*1024*1024)return json({error:"फोटो अधिकतम ४ MB मात्र हुनुपर्छ।"},400);
+        const buf=await f.arrayBuffer();
+        const mediaKey=`statuses/${user.uid}/${id}.${ext}`;
+        await env.CHAT_MEDIA.put(mediaKey,buf,{httpMetadata:{contentType:mime==="image/jpg"?"image/jpeg":mime}});
+        await env.DB.prepare("INSERT INTO user_statuses(id,uid,kind,text,bg_css,media_key,content_type,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,user.uid,"image",caption,"",mediaKey,mime,now,expiresAt).run();
+        return json({ok:true,item:{id,uid:user.uid,kind:"image",text:caption,bgCss:"",mediaUrl:"/api/status-media/"+encodeURIComponent(id),createdAt:now,expiresAt,viewCount:0,viewedByMe:true,viewers:[]}});
+      }
+      const b=await req.json().catch(()=>({})) as any;
+      const text=String(b.text||"").trim().slice(0,280);
+      if(!text)return json({error:"कृपया स्टेटस सन्देश लेख्नुहोस्।"},400);
+      const bgCss=sanitizeStatusBg(b.bgCss);
+      await env.DB.prepare("INSERT INTO user_statuses(id,uid,kind,text,bg_css,media_key,content_type,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,user.uid,"text",text,bgCss,"","",now,expiresAt).run();
+      return json({ok:true,item:{id,uid:user.uid,kind:"text",text,bgCss,mediaUrl:"",createdAt:now,expiresAt,viewCount:0,viewedByMe:true,viewers:[]}});
+    }
+    if(path.startsWith("/api/status-media/")&&req.method==="GET"){
+      if(!env.CHAT_MEDIA)return new Response("Unavailable",{status:404});
+      await ensureStatusesSchema(env.DB);
+      const statusId=safeDecodeUriComponent(path.slice("/api/status-media/".length))?.split("?")[0]??"";
+      if(!statusId||!/^st_[A-Za-z0-9_-]{8,32}$/.test(statusId))return new Response("Not found",{status:404});
+      const row=await env.DB.prepare("SELECT uid,media_key AS mediaKey,expires_at AS expiresAt FROM user_statuses WHERE id=?").bind(statusId).first<any>();
+      if(!row||!row.mediaKey||Number(row.expiresAt||0)<=Date.now())return new Response("Not found",{status:404});
+      if(String(row.uid)!==user.uid&&!(await areAcceptedUnblockedFriends(env.DB,user.uid,String(row.uid)))){
+        return new Response("Forbidden",{status:403});
+      }
+      const obj=await env.CHAT_MEDIA.get(String(row.mediaKey));
+      if(!obj)return new Response("Not found",{status:404});
+      const headers=new Headers();
+      obj.writeHttpMetadata(headers);
+      headers.set("cache-control","private, max-age=300");
+      headers.set("x-content-type-options","nosniff");
+      return new Response(obj.body,{headers});
+    }
+    if(path.startsWith("/api/statuses/")){
+      await ensureStatusesSchema(env.DB);
+      const stParts=path.slice("/api/statuses/".length).split("/").filter(Boolean);
+      const statusId=safeDecodeUriComponent(stParts[0]||"")||"";
+      const stAction=stParts[1]||"";
+      if(!statusId)return json({error:"अमान्य स्टेटस पहिचान।"},400);
+      if(stAction==="view"&&req.method==="POST"){
+        const now=Date.now();
+        const row=await env.DB.prepare("SELECT id,uid,expires_at AS expiresAt FROM user_statuses WHERE id=?").bind(statusId).first<any>();
+        if(!row||Number(row.expiresAt||0)<=now)return json({error:"स्टेटसको अवधि सकियो वा भेटिएन।"},404);
+        if(String(row.uid)!==user.uid){
+          if(!(await areAcceptedUnblockedFriends(env.DB,user.uid,String(row.uid)))){
+            return json({error:"अनुमति छैन।"},403);
+          }
+          await env.DB.prepare("INSERT OR IGNORE INTO status_views(status_id,viewer_uid,viewed_at) VALUES(?,?,?)").bind(statusId,user.uid,now).run();
+        }
+        return json({ok:true});
+      }
+      if(!stAction&&req.method==="DELETE"){
+        const row=await env.DB.prepare("SELECT uid,media_key AS mediaKey FROM user_statuses WHERE id=?").bind(statusId).first<any>();
+        if(!row)return json({ok:true});
+        if(String(row.uid)!==user.uid)return json({error:"आफ्नो स्टेटस मात्र मेटाउन मिल्छ।"},403);
+        if(row.mediaKey&&env.CHAT_MEDIA){
+          await env.CHAT_MEDIA.delete(String(row.mediaKey)).catch(()=>{});
+        }
+        await env.DB.prepare("DELETE FROM user_statuses WHERE id=?").bind(statusId).run();
+        return json({ok:true});
+      }
+    }
     if(path==="/api/group-rooms"||path.startsWith("/api/group-rooms/")){
       await ensureGroupRoomsSchema(env.DB);
       const now=Date.now();
@@ -3115,7 +3332,7 @@ export default {
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const gameType=String(b.gameType||"");
-        const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal"];
+        const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"];
         if(!allowedGames.includes(gameType))return json({error:"मान्य खेल छान्नुहोस्।"},400);
         const requestedUids:string[]=Array.isArray(b.playerUids)?[...new Set<string>(b.playerUids.map((x:any)=>String(x||"").trim()).filter(Boolean))]:[];
         const snapBefore=await loadGroupSnapshot(groupId);
@@ -3251,6 +3468,11 @@ export default {
           gs.turnEndsAtMs=now+15000;
           gs.lastAction="start";
           gs.lastActionAtMs=now;
+        }
+        if(activeRoom.gameType==="quiz"){
+          gs.questionStartedAtMs=now;
+          gs.revealEndsAtMs=0;
+          gs.lastAction="start";
         }
         const nextRoom={
           ...activeRoom,

@@ -3,6 +3,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { ChautariLogo } from './ChautariLogo';
+import { ChautariStatusStrip } from './ChautariStatusStrip';
 import { ChautariTodayWidget } from './ChautariTodayWidget';
 import {
   ArrowLeft,
@@ -91,12 +92,7 @@ import {
   toMillis,
 } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
-import {
-  createInitialBaghChalState,
-  createInitialCarromState,
-  createInitialPasaLudoState,
-  createInitialTayalChalState,
-} from '../lib/gameInitialStates';
+import { buildRoomInitialState } from '../lib/gameInitialStates';
 import type { AppNotification } from '../lib/cloudflareService';
 const PrivateRoomMusic = lazy(() => import('./PrivateRoomMusic').then((m) => ({ default: m.PrivateRoomMusic })));
 const PrivateCall = lazy(() => import('./PrivateCall').then((m) => ({ default: m.PrivateCall })));
@@ -434,10 +430,7 @@ function parseLocationPayload(raw: string): LocationSharePayload | null {
 }
 
 function buildInitialGameState(gameType: GameType): Record<string, unknown> {
-  if (gameType === 'pasa_ludo') return createInitialPasaLudoState(2) as unknown as Record<string, unknown>;
-  if (gameType === 'bagh_chal') return createInitialBaghChalState() as unknown as Record<string, unknown>;
-  if (gameType === 'tayal_chal') return createInitialTayalChalState(1, getServerNowMs()) as unknown as Record<string, unknown>;
-  return createInitialCarromState(2) as unknown as Record<string, unknown>;
+  return buildRoomInitialState(gameType, 2);
 }
 
 interface Props {
@@ -926,8 +919,24 @@ export const SocialDrawer: React.FC<Props> = ({
     };
     loadFriends();
     if (!isOpen || tab === 'chat') return;
-    const poll = setInterval(loadFriends, 12_000);
-    return () => clearInterval(poll);
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const startPoll = () => {
+      if (poll) clearInterval(poll);
+      poll = null;
+      if (document.visibilityState === 'visible') {
+        poll = setInterval(loadFriends, 30_000);
+      }
+    };
+    const onVis = () => {
+      startPoll();
+      if (document.visibilityState === 'visible') loadFriends();
+    };
+    startPoll();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      if (poll) clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [friendRequests, currentUser, isOpen, tab]);
 
   useEffect(() => {
@@ -2419,7 +2428,21 @@ export const SocialDrawer: React.FC<Props> = ({
             >
               {!currentUser ? null : tab === 'friends' ? (
                 <>
-
+                  {!childMode && (
+                    <ChautariStatusStrip
+                      currentUser={currentUser}
+                      isDrawerOpen={isOpen && tab === 'friends'}
+                      onReplyToStatus={(friendUid, quoteText) => {
+                        const target = friends.find((f) => f.uid === friendUid);
+                        if (!target) return;
+                        setActiveFriend(target);
+                        setShowInvitePicker(false);
+                        setShowKhelgharGamePicker(false);
+                        setChatText(quoteText);
+                        setTab('chat');
+                      }}
+                    />
+                  )}
                   {searchError && <p className="px-1 text-xs text-rose-300">{searchError}</p>}
                   {inviteError && <p className="px-1 text-xs text-rose-300">{inviteError}</p>}
                   {statusMsg && <p className="px-1 text-xs text-emerald-300">{statusMsg}</p>}
@@ -2734,7 +2757,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     </button>
                                   </div>
                                   <div className="grid grid-cols-2 gap-2.5">
-                                    {GAMES_CATALOG.filter((g) => g.id !== 'yatra').map((g) => (
+                                    {GAMES_CATALOG.filter((g) => g.playerCounts.includes(2)).map((g) => (
                                       <button
                                         key={g.id}
                                         type="button"

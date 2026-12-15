@@ -42,6 +42,12 @@ import { sendChatMessage, sendLiveGameChallenge } from "../lib/cloudflareService
 import { apiUrl, buildAuthenticatedWsUrl, getCloudflareAccessToken, notifyWsSessionRevoked } from "../lib/cloudflareAuth";
 import { triggerHaptic } from "../lib/haptics";
 import { buildRoomInitialState } from "../lib/gameInitialStates";
+import {
+  MUSIC_CALL_BITRATE_BPS,
+  VOICE_CALL_BITRATE_BPS,
+  applyAudioSenderEncoding,
+  setLocalDescriptionWithOpusTuning,
+} from "../lib/webrtcAudio";
 
 declare global {
   interface Window {
@@ -212,8 +218,11 @@ function dispatchCallInboxPacket(userUid: string, packet: any) {
   }
 }
 
-async function pollCallInbox(userUid: string) {
+async function pollCallInbox(userUid: string, force = false) {
   if (callInboxBusy) return;
+  if (!force && typeof document !== "undefined" && document.visibilityState === "hidden" && !activeCallFriendUid) {
+    return;
+  }
   callInboxBusy = true;
   try {
     const token = getCloudflareAccessToken();
@@ -250,9 +259,12 @@ function stopCallInboxTransport() {
 }
 
 function startCallInboxTransport(userUid: string) {
+  const isHiddenIdle = typeof document !== "undefined" && document.visibilityState === "hidden" && !activeCallFriendUid;
   if (typeof WebSocket === "undefined") {
-    if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
-    void pollCallInbox(userUid);
+    if (!isHiddenIdle) {
+      if (!callInboxFallbackTimer) callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
+      void pollCallInbox(userUid);
+    }
     return;
   }
   if (callInboxSocketUid === userUid && callInboxSocket && callInboxSocket.readyState <= WebSocket.OPEN) return;
@@ -271,7 +283,10 @@ function startCallInboxTransport(userUid: string) {
       if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
       callInboxFallbackTimer = null;
       const heartbeat = () => {
-        if (socket.readyState === WebSocket.OPEN) {
+        if (
+          socket.readyState === WebSocket.OPEN &&
+          (typeof document === "undefined" || document.visibilityState === "visible" || activeCallFriendUid !== null)
+        ) {
           socket.send(JSON.stringify({ type: "call:heartbeat" }));
         }
       };
@@ -308,6 +323,8 @@ function startCallInboxTransport(userUid: string) {
         return;
       }
       if (callInboxSubscribers.size === 0) return;
+      const hiddenIdle = typeof document !== "undefined" && document.visibilityState === "hidden" && !activeCallFriendUid;
+      if (hiddenIdle) return;
       if (!callInboxFallbackTimer) {
         callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
       }
@@ -321,6 +338,8 @@ function startCallInboxTransport(userUid: string) {
     };
   }).catch(() => {
     if (seq !== callInboxConnectSeq || callInboxSubscribers.size === 0) return;
+    const hiddenIdle = typeof document !== "undefined" && document.visibilityState === "hidden" && !activeCallFriendUid;
+    if (hiddenIdle) return;
     if (!callInboxFallbackTimer) {
       callInboxFallbackTimer = setInterval(() => void pollCallInbox(userUid), 4000);
     }
@@ -355,7 +374,8 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
   if (!callInboxVisibilityListener && typeof document !== "undefined") {
     callInboxVisibilityListener = () => {
       if (document.visibilityState === "visible" && callInboxSubscribers.size > 0) {
-        void pollCallInbox(userUid);
+        startCallInboxTransport(userUid);
+        void pollCallInbox(userUid, true);
       }
     };
     document.addEventListener("visibilitychange", callInboxVisibilityListener);
@@ -363,7 +383,7 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
   if (!callInboxPushListener && typeof window !== "undefined") {
     callInboxPushListener = () => {
       if (callInboxSubscribers.size > 0) {
-        void pollCallInbox(userUid);
+        void pollCallInbox(userUid, true);
       }
     };
     window.addEventListener("khelghar:incoming-call-push", callInboxPushListener);
@@ -543,6 +563,8 @@ export const PrivateCall: React.FC<{
   const [overlayOk, setOverlayOk] = useState(false);
   const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   const [musicState, setMusicState] = useState<{ ready: boolean; playing: boolean }>({ ready: false, playing: false });
+  const musicPlayingRef = useRef(false);
+  musicPlayingRef.current = musicState.playing;
   const [showGamePicker, setShowGamePicker] = useState(false);
   const [startingGame, setStartingGame] = useState(false);
 
@@ -730,7 +752,14 @@ export const PrivateCall: React.FC<{
   useEffect(() => {
     const onMusicState = (evt: Event) => {
       const detail = (evt as CustomEvent<{ ready?: boolean; playing?: boolean }>).detail;
-      setMusicState({ ready: Boolean(detail?.ready), playing: Boolean(detail?.playing) });
+      const playing = Boolean(detail?.playing);
+      setMusicState({ ready: Boolean(detail?.ready), playing });
+      if (peerRef.current) {
+        void applyAudioSenderEncoding(
+          peerRef.current,
+          playing ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS
+        );
+      }
     };
     window.addEventListener("khelghar:music-state", onMusicState);
     if (phase === "connected") {
@@ -1305,8 +1334,13 @@ export const PrivateCall: React.FC<{
               await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
             } catch {}
           }
+          const targetAudioBitrate = musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS;
           const offer = await pc.createOffer({ iceRestart: true });
-          await pc.setLocalDescription(offer);
+          await setLocalDescriptionWithOpusTuning(pc, offer, {
+            maxAverageBitrateBps: targetAudioBitrate,
+            stereo: musicPlayingRef.current,
+          });
+          void applyAudioSenderEncoding(pc, targetAudioBitrate);
           await signal({
             type: "restart",
             callId: active.id,
@@ -1367,6 +1401,8 @@ export const PrivateCall: React.FC<{
     if (localRef.current) {
       localRef.current.getTracks().forEach((track) => pc.addTrack(track, localRef.current!));
     }
+    const initialAudioBitrate = musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS;
+    void applyAudioSenderEncoding(pc, initialAudioBitrate);
     for (const sender of pc.getSenders()) {
       if (sender.track?.kind !== "video") continue;
       try {
@@ -1398,6 +1434,11 @@ export const PrivateCall: React.FC<{
     const incoming = { ...packet, type: packet.signalType } as Signal;
     if (incoming.type === "offer") {
       if (endedCallIds.has(incoming.callId)) return;
+      const offerAgeMs = packet.createdAt ? Date.now() - Number(packet.createdAt) : 0;
+      if (offerAgeMs > 45000) {
+        markCallEnded(incoming.callId);
+        return;
+      }
       if (activeCallFriendUid || callRef.current || dialingRef.current || acceptingRef.current) {
         if (callRef.current?.id === incoming.callId) return;
         void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
@@ -1420,13 +1461,14 @@ export const PrivateCall: React.FC<{
       setCallerName(incoming.fromName || friend.displayName);
       setPhase("incoming");
       clearTimer();
+      const remainingRingMs = Math.max(5000, 45000 - Math.max(0, offerAgeMs));
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === incoming.callId && callRef.current.role === "callee") {
           void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "no_answer" }).catch(() => {});
           cleanup();
           setNotice("मिस्ड कल");
         }
-      }, 45000);
+      }, remainingRingMs);
       const pendingAction = window.__gchautariPendingCallAction;
       if (
         pendingAction &&
@@ -1465,8 +1507,13 @@ export const PrivateCall: React.FC<{
           }
           await pc.setRemoteDescription(incoming.payload as RTCSessionDescriptionInit);
           await flushIce();
+          const targetAudioBitrate = musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS;
           const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
+          await setLocalDescriptionWithOpusTuning(pc, answer, {
+            maxAverageBitrateBps: targetAudioBitrate,
+            stereo: musicPlayingRef.current,
+          });
+          void applyAudioSenderEncoding(pc, targetAudioBitrate);
           await signal({
             type: "answer",
             callId: active.id,
@@ -1614,7 +1661,9 @@ export const PrivateCall: React.FC<{
         screenShareRenegotiatingRef.current = true;
         try {
           const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
+          await setLocalDescriptionWithOpusTuning(pc, offer, {
+            maxAverageBitrateBps: musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS,
+          });
           await signal({
             type: "restart",
             callId: active.id,
@@ -1634,7 +1683,9 @@ export const PrivateCall: React.FC<{
       try {
         pc.addTrack(track, stream);
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        await setLocalDescriptionWithOpusTuning(pc, offer, {
+          maxAverageBitrateBps: musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS,
+        });
         await signal({
           type: "restart",
           callId: active.id,
@@ -1991,7 +2042,8 @@ export const PrivateCall: React.FC<{
       setLocalStream(stream);
       const pc = makePeer(callId, callMode, friend.uid, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
-      await pc.setLocalDescription(offer);
+      await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+      void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
       const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
@@ -2056,7 +2108,8 @@ export const PrivateCall: React.FC<{
       await pc.setRemoteDescription(offer);
       await flushIce();
       const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
+      await setLocalDescriptionWithOpusTuning(pc, answer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+      void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== active.id) return;
       await signal({
         type: "answer",
@@ -2182,7 +2235,7 @@ export const PrivateCall: React.FC<{
         await sender.replaceTrack(screenTrack);
         if (needsDirectionUpgrade) {
           const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
+          await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
           await signal({
             type: "restart",
             callId: active.id,
@@ -2194,7 +2247,7 @@ export const PrivateCall: React.FC<{
       } else {
         pc.addTrack(screenTrack, displayStream);
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
         await signal({
           type: "restart",
           callId: active.id,
