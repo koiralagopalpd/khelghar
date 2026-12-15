@@ -4141,6 +4141,7 @@ import android.app.PictureInPictureParams;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -4186,6 +4187,8 @@ public class MainActivity extends BridgeActivity {
     private static final int BLUETOOTH_PERMISSION_CODE = 4203;
     private static final String HELPER_PACKAGE = "com.gchautari.helper";
     private static final Uri HELPER_BRIDGE_URI = Uri.parse("content://com.gchautari.helper.bridge");
+    private static final String PERM_PREFS_NAME = "gchautari_perm_prefs";
+    private static final String KEY_FULLSCREEN_HANDLED = "fullscreen_intent_handled";
     private static volatile MainActivity activeInstance = null;
     private static volatile boolean foregroundVisible = false;
     private boolean webViewBridgeAttached = false;
@@ -4548,7 +4551,43 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable ignored) {
         }
 
+        syncPersistedPermissionFlags();
         dispatchRouteIntent(getIntent());
+    }
+
+    private boolean checkRawFullScreenIntentAllowed() {
+        try {
+            if (Build.VERSION.SDK_INT < 34) return true;
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            return manager != null && manager.canUseFullScreenIntent();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private boolean isFullScreenHandledStored() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PERM_PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.getBoolean(KEY_FULLSCREEN_HANDLED, false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void setFullScreenHandledStored() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PERM_PREFS_NAME, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_FULLSCREEN_HANDLED, false)) {
+                prefs.edit().putBoolean(KEY_FULLSCREEN_HANDLED, true).apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void syncPersistedPermissionFlags() {
+        if (checkRawFullScreenIntentAllowed()) {
+            setFullScreenHandledStored();
+        }
     }
 
     private void dispatchBooleanState(String eventName, String key, boolean value, String errorMsg) {
@@ -4726,6 +4765,7 @@ public class MainActivity extends BridgeActivity {
         suppressNextPiP = false;
         updatePictureInPictureParams();
         applyRootWindowInsets();
+        syncPersistedPermissionFlags();
     }
 
     @Override
@@ -5007,17 +5047,30 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean canUseFullScreenIntent() {
-            try {
-                if (Build.VERSION.SDK_INT < 34) return true;
-                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                return manager != null && manager.canUseFullScreenIntent();
-            } catch (Throwable ignored) {
+            boolean allowed = checkRawFullScreenIntentAllowed();
+            if (allowed) {
+                setFullScreenHandledStored();
+            }
+            return allowed;
+        }
+
+        @JavascriptInterface
+        public boolean isFullScreenIntentHandled() {
+            if (checkRawFullScreenIntentAllowed()) {
+                setFullScreenHandledStored();
                 return true;
             }
+            return isFullScreenHandledStored();
+        }
+
+        @JavascriptInterface
+        public void markFullScreenIntentHandled() {
+            setFullScreenHandledStored();
         }
 
         @JavascriptInterface
         public void openFullScreenIntentSettings() {
+            setFullScreenHandledStored();
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT < 34) return;
                 try {

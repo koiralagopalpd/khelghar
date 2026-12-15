@@ -442,6 +442,146 @@ async function startServer() {
     res.json({ ok: true, service: 'khelghar-node', storage: 'in-memory', time: Date.now() });
   });
 
+  const weatherMemCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+  app.get('/api/weather/search', async (req, res) => {
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    if (q.length < 2) return res.json({ results: [] });
+    try {
+      const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`;
+      const geoRes = await fetch(geoUrl, { headers: { accept: 'application/json' } });
+      if (!geoRes.ok) return res.json({ results: [] });
+      const geoData = (await geoRes.json()) as { results?: Array<Record<string, unknown>> };
+      const results = (Array.isArray(geoData?.results) ? geoData.results : [])
+        .map((item) => ({
+          name: String(item?.name || '').slice(0, 80),
+          admin1: String(item?.admin1 || '').slice(0, 80),
+          country: String(item?.country || '').slice(0, 80),
+          lat: Number(item?.latitude || 0),
+          lon: Number(item?.longitude || 0),
+        }))
+        .filter((r) => r.name && Number.isFinite(r.lat) && Number.isFinite(r.lon));
+      return res.json({ results });
+    } catch {
+      return res.json({ results: [] });
+    }
+  });
+
+  app.get('/api/weather', async (req, res) => {
+    const rawLat = req.query.lat;
+    const rawLon = req.query.lon;
+    const explicitLat = rawLat !== undefined ? Number(rawLat) : NaN;
+    const explicitLon = rawLon !== undefined ? Number(rawLon) : NaN;
+    const hasExplicit =
+      Number.isFinite(explicitLat) &&
+      Number.isFinite(explicitLon) &&
+      explicitLat >= -90 &&
+      explicitLat <= 90 &&
+      explicitLon >= -180 &&
+      explicitLon <= 180;
+    const lat = hasExplicit ? explicitLat : 27.7172;
+    const lon = hasExplicit ? explicitLon : 85.324;
+    const reqSource = String(req.query.source || '');
+    const source: 'nearest' | 'gps' | 'search' =
+      reqSource === 'gps' ? 'gps' : reqSource === 'search' ? 'search' : 'nearest';
+    let locationName = String(req.query.city || '').trim().slice(0, 80);
+    let regionName = String(req.query.region || '').trim().slice(0, 80);
+    if (!locationName && !hasExplicit) {
+      locationName = 'काठमाडौं';
+      regionName = 'नेपाल';
+    }
+    const cacheKey = `${lat.toFixed(2)}:${lon.toFixed(2)}:${locationName}`;
+    const hit = weatherMemCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return res.json(hit.payload);
+    }
+    if (!locationName && hasExplicit) {
+      try {
+        const revRes = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&zoom=12&accept-language=ne,en`,
+          { headers: { 'User-Agent': 'GChautariApp/1.0 (+https://khelghar-b8z.pages.dev)' } }
+        );
+        if (revRes.ok) {
+          const rev = (await revRes.json()) as { address?: Record<string, string>; name?: string };
+          const addr = rev?.address || {};
+          locationName = String(
+            addr.municipality || addr.city || addr.town || addr.village || addr.suburb || addr.county || rev?.name || 'तपाईंको क्षेत्र'
+          ).slice(0, 80);
+          regionName = String(addr.state || addr.country || '').slice(0, 80);
+        }
+      } catch {}
+      if (!locationName) locationName = 'तपाईंको क्षेत्र';
+    }
+    const mapWmo = (code: number, isDay: boolean) => {
+      if (code === 0) return { conditionNe: isDay ? 'सफा आकाश' : 'सफा रात', iconKind: isDay ? 'clear-day' : 'clear-night' };
+      if (code === 1 || code === 2) return { conditionNe: 'हल्का बदली', iconKind: 'partly-cloudy' };
+      if (code === 3) return { conditionNe: 'बादल लागेको', iconKind: 'cloudy' };
+      if (code === 45 || code === 48) return { conditionNe: 'कुहिरो', iconKind: 'fog' };
+      if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return { conditionNe: code >= 63 ? 'भारी वर्षा' : 'हल्का वर्षा', iconKind: 'rain' };
+      if ((code >= 71 && code <= 77) || code === 85 || code === 86) return { conditionNe: 'हिमपात', iconKind: 'snow' };
+      if (code >= 95) return { conditionNe: 'मेघ गर्जनसहित वर्षा', iconKind: 'storm' };
+      return { conditionNe: 'सामान्य मौसम', iconKind: 'partly-cloudy' };
+    };
+    try {
+      const mRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=12&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&forecast_days=5&timezone=auto`,
+        { headers: { accept: 'application/json' } }
+      );
+      if (!mRes.ok) return res.status(502).json({ error: 'मौसम सर्भरबाट जानकारी आएन।' });
+      const m = (await mRes.json()) as any;
+      const cur = m?.current || {};
+      const isDay = Number(cur.is_day ?? 1) === 1;
+      const curCode = Number(cur.weather_code ?? 0);
+      const curMeta = mapWmo(curCode, isDay);
+      const hourlyTimes: string[] = Array.isArray(m?.hourly?.time) ? m.hourly.time : [];
+      const hourlyTemps: number[] = Array.isArray(m?.hourly?.temperature_2m) ? m.hourly.temperature_2m : [];
+      const hourlyCodes: number[] = Array.isArray(m?.hourly?.weather_code) ? m.hourly.weather_code : [];
+      const hourlyProbs: number[] = Array.isArray(m?.hourly?.precipitation_probability) ? m.hourly.precipitation_probability : [];
+      const hourly = hourlyTimes.slice(0, 12).map((t, idx) => {
+        const hc = Number(hourlyCodes[idx] ?? 0);
+        const hm = mapWmo(hc, true);
+        return { timeIso: String(t), tempC: Math.round(Number(hourlyTemps[idx] ?? 0)), precipProb: Math.round(Number(hourlyProbs[idx] ?? 0)), weatherCode: hc, conditionNe: hm.conditionNe, iconKind: hm.iconKind };
+      });
+      const dailyTimes: string[] = Array.isArray(m?.daily?.time) ? m.daily.time : [];
+      const dailyMax: number[] = Array.isArray(m?.daily?.temperature_2m_max) ? m.daily.temperature_2m_max : [];
+      const dailyMin: number[] = Array.isArray(m?.daily?.temperature_2m_min) ? m.daily.temperature_2m_min : [];
+      const dailyCodes: number[] = Array.isArray(m?.daily?.weather_code) ? m.daily.weather_code : [];
+      const dailyProbs: number[] = Array.isArray(m?.daily?.precipitation_probability_max) ? m.daily.precipitation_probability_max : [];
+      const sunrises: string[] = Array.isArray(m?.daily?.sunrise) ? m.daily.sunrise : [];
+      const sunsets: string[] = Array.isArray(m?.daily?.sunset) ? m.daily.sunset : [];
+      const daily = dailyTimes.slice(0, 5).map((d, idx) => {
+        const dc = Number(dailyCodes[idx] ?? 0);
+        const dm = mapWmo(dc, true);
+        return { dateIso: String(d), tempMaxC: Math.round(Number(dailyMax[idx] ?? 0)), tempMinC: Math.round(Number(dailyMin[idx] ?? 0)), precipProbMax: Math.round(Number(dailyProbs[idx] ?? 0)), weatherCode: dc, conditionNe: dm.conditionNe, iconKind: dm.iconKind, sunrise: String(sunrises[idx] || ''), sunset: String(sunsets[idx] || '') };
+      });
+      const payload = {
+        locationName: locationName || 'काठमाडौं',
+        regionName,
+        source,
+        lat,
+        lon,
+        timezone: String(m?.timezone || 'Asia/Kathmandu'),
+        updatedAt: Date.now(),
+        current: {
+          tempC: Math.round(Number(cur.temperature_2m ?? 0)),
+          feelsLikeC: Math.round(Number(cur.apparent_temperature ?? cur.temperature_2m ?? 0)),
+          humidity: Math.round(Number(cur.relative_humidity_2m ?? 0)),
+          windKmh: Math.round(Number(cur.wind_speed_10m ?? 0)),
+          weatherCode: curCode,
+          isDay,
+          conditionNe: curMeta.conditionNe,
+          iconKind: curMeta.iconKind,
+        },
+        hourly,
+        daily,
+      };
+      weatherMemCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      return res.json(payload);
+    } catch {
+      return res.status(502).json({ error: 'मौसम जानकारी ल्याउन सकिएन।' });
+    }
+  });
+
   app.get('/api/avatar/:uid', (req, res) => {
     const uid = safeDecodeUriComponent(req.params.uid);
     if (!uid) return res.status(400).send('Invalid uid');

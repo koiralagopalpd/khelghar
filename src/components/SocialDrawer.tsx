@@ -3,6 +3,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { ChautariLogo } from './ChautariLogo';
+import { ChautariTodayWidget } from './ChautariTodayWidget';
 import {
   ArrowLeft,
   Bookmark,
@@ -506,9 +507,17 @@ export const SocialDrawer: React.FC<Props> = ({
     if (!currentUser) setTab('friends');
   }, [currentUser]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
+  const headerSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchResult, setSearchResult] = useState<UserProfile | null>(null);
   const [searchError, setSearchError] = useState('');
   const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    if (headerSearchOpen) {
+      const t = window.setTimeout(() => headerSearchInputRef.current?.focus(), 40);
+      return () => clearTimeout(t);
+    }
+  }, [headerSearchOpen]);
   const [statusMsg, setStatusMsg] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [inviting, setInviting] = useState(false);
@@ -1957,176 +1966,272 @@ export const SocialDrawer: React.FC<Props> = ({
           <div className="gchautari-social-panel chautari-canopy-bg flex h-full min-h-0 w-full min-w-0 max-w-none flex-col overflow-hidden bg-[#0A1420]">
             {/* Messenger / WhatsApp Header */}
             <header className="chautari-topbar sticky top-0 z-30 flex w-full min-w-0 shrink-0 items-center justify-between gap-2 px-3 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                {tab === 'chat' && !childMode && (
+              {currentUser && tab !== 'chat' && headerSearchOpen ? (
+                <form onSubmit={handleSearch} className="flex w-full min-w-0 items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      setTab('friends');
+                      setHeaderSearchOpen(false);
+                      setSearchQuery('');
+                      setSearchResult(null);
+                      setSearchError('');
                     }}
-                    aria-label="साथी सूचीमा फर्कनुहोस्"
+                    aria-label="खोज बन्द गर्नुहोस्"
                     className="chautari-btn-icon -ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-100"
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
-                )}
-                {tab !== 'chat' ? (
-                  <ChautariLogo size="md" />
-                ) : activeFriend ? (
-                  <div className="relative shrink-0">
-                    <AvatarBadge
-                      user={activeFriend}
-                      sizeClass="h-10 w-10"
-                      isAi={activeFriend.uid === KHELGHAR_CONTACT.uid}
-                    />
-                    <span
-                      className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#141E2B] ${
-                        activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick)
-                          ? 'bg-emerald-400'
-                          : 'bg-zinc-500'
+                  <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      ref={headerSearchInputRef}
+                      type="text"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        if (!e.target.value.trim()) {
+                          setSearchResult(null);
+                          setSearchError('');
+                        }
+                      }}
+                      placeholder="साथी वा @username खोज्नुहोस्…"
+                      className={`h-10 w-full rounded-full border border-white/10 bg-[#1A2431] pl-9 text-sm text-white placeholder:text-slate-400 focus:border-emerald-400/50 focus:outline-none ${
+                        searchQuery ? 'pr-20' : 'pr-11'
                       }`}
                     />
-                  </div>
-                ) : null}
-
-                <div className="min-w-0">
-                  <h2 className="truncate text-[16px] font-bold leading-tight text-white">
-                    {tab === 'chat' && activeFriend ? activeFriend.displayName : 'G CHAUTARI'}
-                  </h2>
-                  {tab !== 'chat' ? (
-                    <p className="text-[11px] font-medium text-emerald-300/75">Messages · Calls · G</p>
-                  ) : activeFriend ? (
-                    <p
-                      className={`flex items-center gap-1 truncate text-[11px] font-medium ${
-                        activeFriend.uid === KHELGHAR_CONTACT.uid
-                          ? 'text-violet-300'
-                          : peerTyping || isUserOnline(activeFriend, nowTick)
-                            ? 'text-emerald-300'
-                            : 'text-slate-400'
-                      }`}
-                    >
-                      {activeFriend.uid === KHELGHAR_CONTACT.uid ? (
-                        childMode || gMode === 'child'
-                          ? 'बच्चा मोड · सधैँ उपलब्ध'
-                          : 'AI साथी · सधैँ उपलब्ध'
-                      ) : (
-                        <>
-                          <span className="truncate">
-                            {peerTyping ? 'लेख्दै हुनुहुन्छ…' : formatLastSeen(activeFriend, nowTick)}
-                          </span>
-                          {e2eeInfo.enabled && (
-                            <span
-                              title={
-                                e2eeInfo.peerFingerprint
-                                  ? `End-to-End Encrypted · सुरक्षा कोड: ${formatSafetyCode(e2eeInfo.peerFingerprint)}`
-                                  : 'End-to-End Encrypted'
-                              }
-                              className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-emerald-300/85"
-                            >
-                              <Lock className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                          {!e2eeInfo.enabled && e2eeInfo.recoveryNeeded && (
-                            <button
-                              type="button"
-                              onClick={onOpenProfile}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
-                              title="Settings > गोपनीयता मा गएर E2EE साँचो Restore गर्नुहोस्"
-                            >
-                              Key Restore
-                            </button>
-                          )}
-                        </>
+                    <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setSearchResult(null);
+                            setSearchError('');
+                            headerSearchInputRef.current?.focus();
+                          }}
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white"
+                          aria-label="खोज खाली गर्नुहोस्"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       )}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                {currentUser && tab !== 'chat' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setQrInitialTab('my_qr');
-                        setShowQrModal(true);
-                      }}
-                      className="chautari-btn-icon flex h-10 w-10 items-center justify-center rounded-full text-emerald-300"
-                      aria-label="QR कोडबाट साथी थप्नुहोस्"
-                      title="QR कोड"
-                    >
-                      <QrCode className="h-4.5 w-4.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setProductivityTab('saved');
-                        setShowProductivityModal(true);
-                      }}
-                      className="chautari-btn-icon flex h-10 w-10 items-center justify-center rounded-full text-cyan-300"
-                      aria-label="Saved Messages र Reminders"
-                      title="Saved, Auto-Send & Events"
-                    >
-                      <Bookmark className="h-4.5 w-4.5" />
-                    </button>
-                  </>
-                )}
-                {currentUser && (
-                  <div className={tab === 'chat' ? 'hidden' : 'contents'}>
-                    <Suspense fallback={null}>
-                      <NotificationsCenter
-                        currentUser={currentUser}
-                        onOpenNotification={async (item: AppNotification) => {
-                          if (item.type === 'group_invite') {
-                            onOpenGroupRooms?.();
-                            return;
-                          }
-                          if (item.type === 'friend_request') {
-                            setTab('friends');
-                            setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
-                            return;
-                          }
-                          if (item.type === 'event_reminder') {
-                            setProductivityTab('events');
-                            setShowProductivityModal(true);
-                            return;
-                          }
-                          if (item.type === 'admin_broadcast') {
-                            setStatusMsg(item.body || item.title);
-                            return;
-                          }
-                          const uid = item.actorUid;
-                          if (uid) {
-                            const friend = await getUserProfile(uid).catch(() => null);
-                            if (friend) {
-                              setActiveFriend(friend);
-                              setTab('chat');
-                            }
-                          }
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setQrInitialTab('my_qr');
+                          setShowQrModal(true);
                         }}
-                      />
-                    </Suspense>
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-emerald-300 hover:bg-emerald-500/15"
+                        aria-label="QR कोडबाट साथी थप्नुहोस्"
+                        title="QR कोड"
+                      >
+                        <QrCode className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                )}
-                {tab !== 'chat' && (
-                  <button
-                    type="button"
-                    onClick={onOpenProfile}
-                    className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06] text-slate-100 active:bg-white/15"
-                    aria-label="Profile and settings"
-                    title="Profile & Settings"
-                  >
-                    {currentUser ? (
-                      <AvatarBadge user={currentUser} sizeClass="h-11 w-11" ringClass="" />
-                    ) : (
-                      <User className="h-5 w-5" />
+                  {searchQuery.trim() && (
+                    <button
+                      type="submit"
+                      disabled={searching}
+                      className="h-10 shrink-0 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {searching ? '…' : 'खोज'}
+                    </button>
+                  )}
+                </form>
+              ) : (
+                <>
+                  <div className="flex min-w-0 items-center gap-2">
+                    {tab === 'chat' && !childMode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setTab('friends');
+                        }}
+                        aria-label="साथी सूचीमा फर्कनुहोस्"
+                        className="chautari-btn-icon -ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-100"
+                      >
+                        <ArrowLeft className="h-5 w-5" />
+                      </button>
                     )}
-                  </button>
-                )}
+                    {tab !== 'chat' ? (
+                      <ChautariLogo size="md" />
+                    ) : activeFriend ? (
+                      <div className="relative shrink-0">
+                        <AvatarBadge
+                          user={activeFriend}
+                          sizeClass="h-10 w-10"
+                          isAi={activeFriend.uid === KHELGHAR_CONTACT.uid}
+                        />
+                        <span
+                          className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#141E2B] ${
+                            activeFriend.uid === KHELGHAR_CONTACT.uid || isUserOnline(activeFriend, nowTick)
+                              ? 'bg-emerald-400'
+                              : 'bg-zinc-500'
+                          }`}
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[16px] font-bold leading-tight text-white">
+                        {tab === 'chat' && activeFriend ? activeFriend.displayName : 'G CHAUTARI'}
+                      </h2>
+                      {tab !== 'chat' ? (
+                        <p className="text-[11px] font-medium text-emerald-300/75">Messages · Calls · G</p>
+                      ) : activeFriend ? (
+                        <p
+                          className={`flex items-center gap-1 truncate text-[11px] font-medium ${
+                            activeFriend.uid === KHELGHAR_CONTACT.uid
+                              ? 'text-violet-300'
+                              : peerTyping || isUserOnline(activeFriend, nowTick)
+                                ? 'text-emerald-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {activeFriend.uid === KHELGHAR_CONTACT.uid ? (
+                            childMode || gMode === 'child'
+                              ? 'बच्चा मोड · सधैँ उपलब्ध'
+                              : 'AI साथी · सधैँ उपलब्ध'
+                          ) : (
+                            <>
+                              <span className="truncate">
+                                {peerTyping ? 'लेख्दै हुनुहुन्छ…' : formatLastSeen(activeFriend, nowTick)}
+                              </span>
+                              {e2eeInfo.enabled && (
+                                <span
+                                  title={
+                                    e2eeInfo.peerFingerprint
+                                      ? `End-to-End Encrypted · सुरक्षा कोड: ${formatSafetyCode(e2eeInfo.peerFingerprint)}`
+                                      : 'End-to-End Encrypted'
+                                  }
+                                  className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-emerald-300/85"
+                                >
+                                  <Lock className="h-2.5 w-2.5" />
+                                </span>
+                              )}
+                              {!e2eeInfo.enabled && e2eeInfo.recoveryNeeded && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenProfile}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
+                                  title="Settings > गोपनीयता मा गएर E2EE साँचो Restore गर्नुहोस्"
+                                >
+                                  Key Restore
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {currentUser && tab !== 'chat' && (
+                      <>
+                        {/* Unified Search + QR trigger inside top header */}
+                        <div className="flex h-10 items-center rounded-full border border-white/10 bg-white/[0.06] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setHeaderSearchOpen(true);
+                            }}
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-slate-100 hover:bg-white/10"
+                            aria-label="साथी वा @username खोज्नुहोस्"
+                            title="खोज्नुहोस्"
+                          >
+                            <Search className="h-4 w-4" />
+                          </button>
+                          <span className="h-4 w-px bg-white/15" aria-hidden="true" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setQrInitialTab('my_qr');
+                              setShowQrModal(true);
+                            }}
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-emerald-300 hover:bg-emerald-500/15"
+                            aria-label="QR कोडबाट साथी थप्नुहोस्"
+                            title="QR कोड"
+                          >
+                            <QrCode className="h-4 w-4" />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setProductivityTab('saved');
+                            setShowProductivityModal(true);
+                          }}
+                          className="chautari-btn-icon flex h-10 w-10 items-center justify-center rounded-full text-cyan-300"
+                          aria-label="Saved Messages र Reminders"
+                          title="Saved, Auto-Send & Events"
+                        >
+                          <Bookmark className="h-4.5 w-4.5" />
+                        </button>
+                      </>
+                    )}
+                    {currentUser && (
+                      <div className={tab === 'chat' ? 'hidden' : 'contents'}>
+                        <Suspense fallback={null}>
+                          <NotificationsCenter
+                            currentUser={currentUser}
+                            onOpenNotification={async (item: AppNotification) => {
+                              if (item.type === 'group_invite') {
+                                onOpenGroupRooms?.();
+                                return;
+                              }
+                              if (item.type === 'friend_request') {
+                                setTab('friends');
+                                setStatusMsg('नयाँ साथी अनुरोध आएको छ।');
+                                return;
+                              }
+                              if (item.type === 'event_reminder') {
+                                setProductivityTab('events');
+                                setShowProductivityModal(true);
+                                return;
+                              }
+                              if (item.type === 'admin_broadcast') {
+                                setStatusMsg(item.body || item.title);
+                                return;
+                              }
+                              const uid = item.actorUid;
+                              if (uid) {
+                                const friend = await getUserProfile(uid).catch(() => null);
+                                if (friend) {
+                                  setActiveFriend(friend);
+                                  setTab('chat');
+                                }
+                              }
+                            }}
+                          />
+                        </Suspense>
+                      </div>
+                    )}
+                    {tab !== 'chat' && (
+                      <button
+                        type="button"
+                        onClick={onOpenProfile}
+                        className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06] text-slate-100 active:bg-white/15"
+                        aria-label="Profile and settings"
+                        title="Profile & Settings"
+                      >
+                        {currentUser ? (
+                          <AvatarBadge user={currentUser} sizeClass="h-11 w-11" ringClass="" />
+                        ) : (
+                          <User className="h-5 w-5" />
+                        )}
+                      </button>
+                    )}
 
                 {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && messages.length > 0 && (
                   <div className="flex items-center gap-1">
@@ -2291,55 +2396,20 @@ export const SocialDrawer: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
-              </div>
+                  </div>
+                </>
+              )}
             </header>
 
-            {/* Chats / Group Rooms Segmented Switch */}
+            {/* Fixed Daily Nepali Clock, Date, Greeting & Live Local Weather right below Header */}
             {currentUser && tab !== 'chat' && (
-              <div className="border-b border-emerald-400/10 bg-[#0D1724]/95 px-3 py-2">
-                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-emerald-400/15 bg-[#09121C] p-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setTab('friends');
-                    }}
-                    className={`flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-bold ${
-                      tab === 'friends'
-                        ? 'chautari-btn-primary text-white'
-                        : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
-                    }`}
-                  >
-                    <MessageSquare className="h-4 w-4" />
-                    <span>Chats</span>
-                    {incomingRequests.length > 0 && (
-                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                        {incomingRequests.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      if (onOpenGroupRooms) onOpenGroupRooms();
-                      else onOpenMultiplayer();
-                    }}
-                    className="chautari-btn-glass flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold text-slate-200"
-                  >
-                    <Users className="h-4 w-4 text-cyan-300" />
-                    <span>Group Rooms</span>
-                    {groupInviteCount > 0 && (
-                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                        {groupInviteCount}
-                      </span>
-                    )}
-                  </button>
-                </div>
-              </div>
+              <ChautariTodayWidget
+                displayName={currentUser.displayName}
+                onRequestGpsCoords={requestRealLocationFix}
+              />
             )}
 
-            {/* Main Drawer Body */}
+            {/* Main Drawer Body (scrollable friend list in center) */}
             <div
               className={
                 tab === 'chat'
@@ -2349,51 +2419,6 @@ export const SocialDrawer: React.FC<Props> = ({
             >
               {!currentUser ? null : tab === 'friends' ? (
                 <>
-                  {/* Unified Messenger Search Bar: filters local chats + searches @username */}
-                  <form onSubmit={handleSearch} className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        value={searchQuery}
-                        onChange={(e) => {
-                          setSearchQuery(e.target.value);
-                          if (!e.target.value.trim()) {
-                            setSearchResult(null);
-                            setSearchError('');
-                          }
-                        }}
-                        placeholder="साथी वा @username खोज्नुहोस्…"
-                        className="h-11 w-full rounded-full border border-white/[0.08] bg-[#1A2431] pl-10 pr-9 text-sm text-white placeholder:text-slate-400 focus:border-emerald-400/50 focus:outline-none"
-                      />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearchQuery('');
-                            setSearchResult(null);
-                            setSearchError('');
-                          }}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:text-white"
-                          aria-label="खोज खाली गर्नुहोस्"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    {searchQuery.trim() && (
-                      <button
-                        type="submit"
-                        disabled={searching}
-                        className="h-11 shrink-0 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {searching ? '…' : 'खोज्नुहोस्'}
-                      </button>
-                    )}
-                  </form>
 
                   {searchError && <p className="px-1 text-xs text-rose-300">{searchError}</p>}
                   {inviteError && <p className="px-1 text-xs text-rose-300">{inviteError}</p>}
@@ -3499,6 +3524,54 @@ export const SocialDrawer: React.FC<Props> = ({
                 </div>
               ) : null}
             </div>
+
+            {/* Fixed Bottom Chats / Group Rooms Switcher */}
+            {currentUser && tab !== 'chat' && (
+              <nav
+                aria-label="मुख्य ट्याब"
+                className="shrink-0 border-t border-emerald-400/12 bg-[#0D1724]/95 px-3 pt-2 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
+              >
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-emerald-400/15 bg-[#09121C] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setTab('friends');
+                    }}
+                    className={`flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-bold ${
+                      tab === 'friends'
+                        ? 'chautari-btn-primary text-white'
+                        : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4" />
+                    <span>Chats</span>
+                    {incomingRequests.length > 0 && (
+                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {incomingRequests.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      if (onOpenGroupRooms) onOpenGroupRooms();
+                      else onOpenMultiplayer();
+                    }}
+                    className="chautari-btn-glass flex h-10 items-center justify-center gap-2 rounded-xl text-xs font-semibold text-slate-200"
+                  >
+                    <Users className="h-4 w-4 text-cyan-300" />
+                    <span>Group Rooms</span>
+                    {groupInviteCount > 0 && (
+                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                        {groupInviteCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </nav>
+            )}
           </div>
         </div>
       )}

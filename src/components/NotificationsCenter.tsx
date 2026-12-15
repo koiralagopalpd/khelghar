@@ -18,6 +18,7 @@ import { apiUrl, getCloudflareAccessToken, isNativePlatform } from '../lib/cloud
 import { triggerHaptic } from '../lib/haptics';
 
 type Props = { currentUser: UserProfile | null; onOpenNotification: (item: AppNotification) => void };
+const FULLSCREEN_HANDLED_KEY = 'gchautari.fullscreenHandled.v1';
 
 function decodeKey(value: string) {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
@@ -63,9 +64,29 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [notifOk, setNotifOk] = useState(true);
   const [batteryOk, setBatteryOk] = useState(true);
   const [fullScreenOk, setFullScreenOk] = useState(true);
+  const [fullScreenHandled, setFullScreenHandled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(FULLSCREEN_HANDLED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
+
+  const markFullScreenHandled = useCallback(() => {
+    setFullScreenHandled(true);
+    try {
+      localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
+    } catch {}
+    try {
+      const bridge = (window as any).GChautariAndroid;
+      if (typeof bridge?.markFullScreenIntentHandled === 'function') {
+        bridge.markFullScreenIntentHandled();
+      }
+    } catch {}
+  }, []);
 
   const refreshNativeHealth = useCallback(() => {
     if (!isNativePlatform()) {
@@ -83,7 +104,31 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         setBatteryOk(Boolean(bridge.isIgnoringBatteryOptimizations()));
       }
       if (typeof bridge?.canUseFullScreenIntent === 'function') {
-        setFullScreenOk(Boolean(bridge.canUseFullScreenIntent()));
+        const rawFullScreen = Boolean(bridge.canUseFullScreenIntent());
+        setFullScreenOk(rawFullScreen);
+        if (rawFullScreen) {
+          setFullScreenHandled(true);
+          try {
+            localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
+          } catch {}
+        } else {
+          const bridgeHandled = typeof bridge?.isFullScreenIntentHandled === 'function'
+            ? Boolean(bridge.isFullScreenIntentHandled())
+            : false;
+          let localHandled = false;
+          try {
+            localHandled = localStorage.getItem(FULLSCREEN_HANDLED_KEY) === '1';
+          } catch {}
+          const resolvedHandled = bridgeHandled || localHandled;
+          setFullScreenHandled(resolvedHandled);
+          if (bridgeHandled && !localHandled) {
+            try {
+              localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
+            } catch {}
+          } else if (localHandled && !bridgeHandled && typeof bridge?.markFullScreenIntentHandled === 'function') {
+            bridge.markFullScreenIntentHandled();
+          }
+        }
       }
     } catch {}
   }, []);
@@ -244,7 +289,8 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
             bridge.requestNotificationPermission();
           }
         }
-        if (!fullScreenOk && typeof bridge?.openFullScreenIntentSettings === 'function') {
+        if (!fullScreenOk && !fullScreenHandled && typeof bridge?.openFullScreenIntentSettings === 'function') {
+          markFullScreenHandled();
           bridge.openFullScreenIntentSettings();
         } else if (!batteryOk && typeof bridge?.requestIgnoreBatteryOptimizations === 'function') {
           bridge.requestIgnoreBatteryOptimizations();
@@ -326,7 +372,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const missingList: string[] = [];
   if (isNativePlatform()) {
     if (!notifOk || pushState === 'denied' || pushState === 'idle') missingList.push('नोटिफिकेसन अनुमति');
-    if (!fullScreenOk) missingList.push('Full-Screen कल अलर्ट');
+    if (!fullScreenOk && !fullScreenHandled) missingList.push('Full-Screen कल अलर्ट');
     if (!batteryOk) missingList.push('Battery Unrestricted');
   } else {
     if (pushState !== 'enabled' && pushState !== 'unsupported') {
@@ -448,18 +494,32 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                           )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={pushState === 'working'}
-                        onClick={() => void enableAllMissingPermissions()}
-                        className="chautari-btn-primary w-full rounded-xl px-3.5 py-2.5 text-center text-xs font-bold text-white disabled:opacity-50"
-                      >
-                        {pushState === 'working'
-                          ? 'सक्रिय हुँदैछ…'
-                          : missingList.length > 1
-                            ? `सबै अनुमति एकै साथ सक्रिय गर्नुहोस् (${missingList.length})`
-                            : 'अनुमति सक्रिय गर्नुहोस्'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={pushState === 'working'}
+                          onClick={() => void enableAllMissingPermissions()}
+                          className="chautari-btn-primary flex-1 rounded-xl px-3.5 py-2.5 text-center text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          {pushState === 'working'
+                            ? 'सक्रिय हुँदैछ…'
+                            : missingList.length > 1
+                              ? `सबै अनुमति एकै साथ सक्रिय गर्नुहोस् (${missingList.length})`
+                              : 'अनुमति सक्रिय गर्नुहोस्'}
+                        </button>
+                        {isNativePlatform() && !fullScreenOk && !fullScreenHandled && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              markFullScreenHandled();
+                            }}
+                            className="shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
+                          >
+                            पछि
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -530,6 +590,23 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
                         </div>
                       );
                     })}
+                  </div>
+                )}
+                {isNativePlatform() && !fullScreenOk && fullScreenHandled && (
+                  <div className="px-4 pt-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        const bridge = (window as any).GChautariAndroid;
+                        if (typeof bridge?.openFullScreenIntentSettings === 'function') {
+                          bridge.openFullScreenIntentSettings();
+                        }
+                      }}
+                      className="text-[11px] font-medium text-slate-400 underline decoration-slate-600 underline-offset-2 hover:text-slate-200"
+                    >
+                      Full-Screen कल अलर्ट सेटिङ जाँच्नुहोस्
+                    </button>
                   </div>
                 )}
               </div>
