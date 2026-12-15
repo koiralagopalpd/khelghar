@@ -469,6 +469,23 @@
   }
 }
 
+@keyframes chautariSheen {
+  0%, 100% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  55% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0.18;
+  }
+  56% {
+    opacity: 0;
+  }
+}
+
 .animate-sheet-up {
   animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -492,6 +509,10 @@
   animation: shimmerSweep 1.3s ease-in-out infinite;
 }
 
+.chautari-light-sheen {
+  animation: chautariSheen 9s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-candy-drop,
   .animate-candy-hint,
@@ -499,7 +520,8 @@
   .animate-sheet-up,
   .animate-chat-enter,
   .animate-friends-enter,
-  .skeleton-shimmer {
+  .skeleton-shimmer,
+  .chautari-light-sheen {
     animation: none;
   }
 }
