@@ -423,8 +423,18 @@ export class GameRoomHub {
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const event = await request.json() as any;
       if (!event || !["chat:message","chat:delivery","chat:read","chat:typing","chat:delete","chat:location","room:chat","music:control","call:signal"].includes(event.type)) return new Response("Invalid event",{status:400});
+      const isTableScoped = event.type === "room:chat";
+      const liveRoom = isTableScoped ? await this.state.storage.get<any>("room") : null;
+      const forfeitedSet = new Set<string>(Array.isArray(liveRoom?.gameState?._forfeitedUids) ? liveRoom.gameState._forfeitedUids : []);
+      const playerSet = new Set<string>(Array.isArray(liveRoom?.playerUids) ? liveRoom.playerUids : []);
       const packet=JSON.stringify({...event,serverAt:Date.now()});
-      for (const peer of this.state.getWebSockets()) { try { peer.send(packet); } catch {} }
+      for (const peer of this.state.getWebSockets()) {
+        if (isTableScoped) {
+          const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string; spectator?: boolean } | null;
+          if (peerAtt?.kind !== "room" || peerAtt.spectator || !peerAtt.uid || !playerSet.has(peerAtt.uid) || forfeitedSet.has(peerAtt.uid)) continue;
+        }
+        try { peer.send(packet); } catch {}
+      }
       return Response.json({ok:true});
     }
     if (url.pathname === "/add-khelghar" && request.method === "POST") {
@@ -652,8 +662,8 @@ export class GameRoomHub {
       const currentPlayers: any[] = Array.isArray(room.players) ? [...room.players] : [];
       const maxAllowed = (room.gameType === "bagh_chal" || room.gameType === "tayal_chal") ? 2 : 4;
       if (accept) {
-        if (!invitedUids.includes(uid) && currentPlayers.length >= Number(room.maxPlayers || maxAllowed)) {
-          return Response.json({ error: "यो खेलमा थप सिट खाली छैन।" }, { status: 409 });
+        if (!invitedUids.includes(uid)) {
+          return Response.json({ error: "तपाईं यो खेल निमन्त्रणामा पर्नुभएको छैन।" }, { status: 403 });
         }
         if (!currentPlayers.some((p: any) => p.uid === uid)) {
           if (currentPlayers.length >= maxAllowed) {
@@ -1112,15 +1122,64 @@ export class GameRoomHub {
       return;
     }
     const roomNow=await this.state.storage.get<any>("room");
-    const isPlayer=Boolean(attachment?.uid && roomNow?.playerUids?.includes(attachment.uid));
-    const isSpectator=Boolean(attachment?.uid && Array.isArray(roomNow?.gameState?._spectatorUids) && roomNow.gameState._spectatorUids.includes(attachment.uid));
+    const forfeitedSet=new Set<string>(Array.isArray(roomNow?.gameState?._forfeitedUids)?roomNow.gameState._forfeitedUids:[]);
+    const isPlayer=Boolean(attachment?.uid && roomNow?.playerUids?.includes(attachment.uid) && !forfeitedSet.has(attachment.uid));
+    const isSpectator=Boolean(attachment?.uid && !isPlayer && Array.isArray(roomNow?.gameState?._spectatorUids) && roomNow.gameState._spectatorUids.includes(attachment.uid));
     if(!attachment?.uid||(!isPlayer&&!isSpectator)){try{socket.close(1008,"room membership required");}catch{}return;}
     if (event?.type === "room:get") {
       try { socket.send(JSON.stringify({type:"room:state",room:normalizeAiPlayerName(roomNow),serverAt:Date.now()})); } catch {}
       return;
     }
-    if (attachment.spectator) return;
-    if (!event || !["room:chat","room:ping","music:control"].includes(event.type)) return;
+    if (!isPlayer || attachment.spectator) return;
+    if (!event || !["room:chat","room:ping","music:control","room:rtc-signal","room:mic-state"].includes(event.type)) return;
+    if (event.type === "room:rtc-signal") {
+      if (roomNow?.status !== "playing") return;
+      const toUid = String(event.toUid || "").trim();
+      const signalType = String(event.signalType || "");
+      if (!toUid || toUid.length > 128 || toUid === attachment.uid || !roomNow?.playerUids?.includes(toUid) || forfeitedSet.has(toUid) || !["offer","answer","ice","bye"].includes(signalType)) return;
+      const p = event.payload;
+      if (signalType === "offer" || signalType === "answer") {
+        if (!p || typeof p !== "object" || typeof p.sdp !== "string" || !p.sdp.length || p.sdp.length > 48000) return;
+      } else if (signalType === "ice") {
+        if (!p || typeof p !== "object" || typeof p.candidate !== "string" || p.candidate.length > 4000) return;
+      }
+      const sanitizedPayload = signalType === "bye"
+        ? null
+        : signalType === "ice"
+          ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
+          : { type: signalType, sdp: p.sdp };
+      const packet = JSON.stringify({
+        type: "room:rtc-signal",
+        fromUid: attachment.uid,
+        toUid,
+        signalType,
+        payload: sanitizedPayload,
+        serverAt: Date.now(),
+      });
+      for (const peer of this.state.getWebSockets()) {
+        if (peer === socket) continue;
+        const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string; spectator?: boolean } | null;
+        if (peerAtt?.kind !== "room" || peerAtt.spectator || peerAtt.uid !== toUid) continue;
+        try { peer.send(packet); } catch {}
+      }
+      return;
+    }
+    if (event.type === "room:mic-state") {
+      if (roomNow?.status !== "playing") return;
+      const packet = JSON.stringify({
+        type: "room:mic-state",
+        uid: attachment.uid,
+        micOn: Boolean(event.micOn),
+        serverAt: Date.now(),
+      });
+      for (const peer of this.state.getWebSockets()) {
+        if (peer === socket) continue;
+        const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string; spectator?: boolean } | null;
+        if (peerAtt?.kind !== "room" || peerAtt.spectator || !peerAtt.uid || !roomNow?.playerUids?.includes(peerAtt.uid) || forfeitedSet.has(peerAtt.uid)) continue;
+        try { peer.send(packet); } catch {}
+      }
+      return;
+    }
     if (event.type === "music:control") {
       const allowed = ["play","pause","seek","next","prev","track","volume"];
       const action = String(event.action || "");
@@ -1155,7 +1214,12 @@ export class GameRoomHub {
         text,
         serverAt: Date.now(),
       });
-      for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+      for (const peer of this.state.getWebSockets()) {
+        if (peer === socket) continue;
+        const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string; spectator?: boolean } | null;
+        if (peerAtt?.kind !== "room" || peerAtt.spectator || !peerAtt.uid || !roomNow?.playerUids?.includes(peerAtt.uid) || forfeitedSet.has(peerAtt.uid)) continue;
+        try { peer.send(packet); } catch {}
+      }
       return;
     }
     const packet = JSON.stringify({
@@ -1164,7 +1228,12 @@ export class GameRoomHub {
       roomId: String(roomNow?.id || event.roomId || "").slice(0, 64),
       serverAt: Date.now(),
     });
-    for (const peer of this.state.getWebSockets()) if (peer !== socket) { try { peer.send(packet); } catch {} }
+    for (const peer of this.state.getWebSockets()) {
+      if (peer === socket) continue;
+      const peerAtt = (peer as any).deserializeAttachment() as { uid?: string; kind?: string; spectator?: boolean } | null;
+      if (peerAtt?.kind !== "room" || peerAtt.spectator || !peerAtt.uid || !roomNow?.playerUids?.includes(peerAtt.uid) || forfeitedSet.has(peerAtt.uid)) continue;
+      try { peer.send(packet); } catch {}
+    }
   }
   async alarm() {
     try {

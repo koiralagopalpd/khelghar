@@ -3,7 +3,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { ChautariLogo } from './ChautariLogo';
-import { ChautariStatusStrip } from './ChautariStatusStrip';
+import { ChautariStatusModals, useChautariStatus } from './ChautariStatusStrip';
 import { ChautariTodayWidget } from './ChautariTodayWidget';
 import {
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
   CornerUpLeft,
   Download,
   ExternalLink,
+  Eye,
   Flag,
   Gamepad2,
   Image as ImageIcon,
@@ -544,11 +545,15 @@ export const SocialDrawer: React.FC<Props> = ({
   const [voicePreview, setVoicePreview] = useState<File | null>(null);
   const [showInvitePicker, setShowInvitePicker] = useState(false);
   const [showChatMenu, setShowChatMenu] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showMusicBar, setShowMusicBar] = useState(false);
   const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const chatMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const [deletingChat, setDeletingChat] = useState(false);
+  const chautariStatus = useChautariStatus(currentUser, isOpen && tab === 'friends');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
@@ -950,6 +955,25 @@ export const SocialDrawer: React.FC<Props> = ({
     document.addEventListener('pointerdown', closeOnOutsideTap);
     return () => document.removeEventListener('pointerdown', closeOnOutsideTap);
   }, [showChatMenu]);
+
+  useEffect(() => {
+    if (!showProfileMenu) return;
+    const closeProfileMenu = (event: PointerEvent) => {
+      const target = event.target as Node;
+      const insideTrigger = !!profileMenuRef.current?.contains(target);
+      const insidePortal = !!profileMenuPortalRef.current?.contains(target);
+      if (!insideTrigger && !insidePortal) setShowProfileMenu(false);
+    };
+    document.addEventListener('pointerdown', closeProfileMenu);
+    return () => document.removeEventListener('pointerdown', closeProfileMenu);
+  }, [showProfileMenu]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowTick(getServerNowMs());
+    const t = window.setInterval(() => setNowTick(getServerNowMs()), 30_000);
+    return () => window.clearInterval(t);
+  }, [isOpen]);
 
   useEffect(() => {
     const handleSocialBack = () => {
@@ -2227,19 +2251,102 @@ export const SocialDrawer: React.FC<Props> = ({
                       </div>
                     )}
                     {tab !== 'chat' && (
-                      <button
-                        type="button"
-                        onClick={onOpenProfile}
-                        className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06] text-slate-100 active:bg-white/15"
-                        aria-label="Profile and settings"
-                        title="Profile & Settings"
-                      >
-                        {currentUser ? (
-                          <AvatarBadge user={currentUser} sizeClass="h-11 w-11" ringClass="" />
-                        ) : (
-                          <User className="h-5 w-5" />
+                      <div ref={profileMenuRef} className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            if (!currentUser || childMode) {
+                              onOpenProfile();
+                            } else {
+                              setShowProfileMenu((v) => !v);
+                            }
+                          }}
+                          className={`flex h-11 w-11 items-center justify-center rounded-full transition active:scale-95 ${
+                            !childMode && (chautariStatus.myGroup?.items.length || 0) > 0
+                              ? 'bg-gradient-to-tr from-emerald-400 via-teal-300 to-amber-400 p-[2.5px] shadow-[0_0_12px_rgba(16,185,129,0.35)]'
+                              : 'overflow-hidden border border-white/15 bg-white/[0.06]'
+                          } text-slate-100`}
+                          aria-label="प्रोफाइल र २४ घण्टे स्टेटस"
+                          title="प्रोफाइल र स्टेटस"
+                        >
+                          {currentUser ? (
+                            <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#141E2B]">
+                              <AvatarBadge user={currentUser} sizeClass="h-full w-full" ringClass="" />
+                            </div>
+                          ) : (
+                            <User className="h-5 w-5" />
+                          )}
+                        </button>
+                        {currentUser && !childMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              triggerHaptic('light');
+                              setShowProfileMenu(false);
+                              chautariStatus.openComposer();
+                            }}
+                            aria-label="नयाँ २४ घण्टे स्टेटस थप्नुहोस्"
+                            title="नयाँ स्टेटस थप्नुहोस्"
+                            className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#141E2B] bg-emerald-500 text-white shadow transition hover:bg-emerald-400"
+                          >
+                            <Plus className="h-3 w-3 stroke-[3]" />
+                          </button>
                         )}
-                      </button>
+                        {showProfileMenu &&
+                          currentUser &&
+                          !childMode &&
+                          createPortal(
+                            <div
+                              ref={profileMenuPortalRef}
+                              className="fixed right-3 top-[4.25rem] z-[10000] w-60 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
+                            >
+                              {(chautariStatus.myGroup?.items.length || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowProfileMenu(false);
+                                    chautariStatus.openViewer(currentUser.uid);
+                                  }}
+                                  className="flex h-11 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-xs font-semibold text-emerald-200 hover:bg-emerald-500/15"
+                                >
+                                  <span className="flex items-center gap-2.5">
+                                    <Eye className="h-4 w-4 text-emerald-300" />
+                                    मेरो स्टेटस हेर्नुहोस्
+                                  </span>
+                                  <span className="text-[11px] font-bold text-emerald-300">
+                                    {chautariStatus.myGroup?.items.length}
+                                  </span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowProfileMenu(false);
+                                  chautariStatus.openComposer();
+                                }}
+                                className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-amber-200 hover:bg-amber-500/15"
+                              >
+                                <Plus className="h-4 w-4 text-amber-300" />
+                                नयाँ २४ घण्टे स्टेटस राख्नुहोस्
+                              </button>
+                              <div className="my-1 border-t border-white/10" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowProfileMenu(false);
+                                  onOpenProfile();
+                                }}
+                                className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"
+                              >
+                                <User className="h-4 w-4 text-cyan-300" />
+                                प्रोफाइल र सेटिङ
+                              </button>
+                            </div>,
+                            document.body
+                          )}
+                      </div>
                     )}
 
                 {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && messages.length > 0 && (
@@ -2428,10 +2535,9 @@ export const SocialDrawer: React.FC<Props> = ({
             >
               {!currentUser ? null : tab === 'friends' ? (
                 <>
-                  {!childMode && (
-                    <ChautariStatusStrip
-                      currentUser={currentUser}
-                      isDrawerOpen={isOpen && tab === 'friends'}
+                  {!childMode && chautariStatus.modalState && (
+                    <ChautariStatusModals
+                      {...chautariStatus.modalState}
                       onReplyToStatus={(friendUid, quoteText) => {
                         const target = friends.find((f) => f.uid === friendUid);
                         if (!target) return;
@@ -2605,6 +2711,8 @@ export const SocialDrawer: React.FC<Props> = ({
                     ) : (
                       filteredFriends.map((fr) => {
                         const online = isUserOnline(fr, nowTick);
+                        const lastSeenText = formatLastSeen(fr, nowTick);
+                        const friendStatusGrp = !childMode ? chautariStatus.statusByUid.get(fr.uid) : undefined;
                         const chatId = [currentUser?.uid || '', fr.uid].sort().join('_');
                         const latestThread = chatThreads.find((thread) => thread.id === chatId);
                         const timeLabel = formatShortThreadTime(latestThread?.lastMessageAt);
@@ -2631,18 +2739,45 @@ export const SocialDrawer: React.FC<Props> = ({
                                 setTab('chat');
                               }
                             }}
-                            className="flex min-h-[68px] cursor-pointer items-center justify-between gap-3 rounded-2xl px-2.5 py-2.5 transition hover:bg-white/[0.04] active:bg-white/[0.07]"
+                            className="flex min-h-[72px] cursor-pointer items-center justify-between gap-3 rounded-2xl px-2.5 py-2.5 transition hover:bg-white/[0.04] active:bg-white/[0.07]"
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-3">
                               <div className="relative shrink-0">
-                                <AvatarBadge
-                                  user={fr}
-                                  sizeClass="h-12 w-12"
-                                  textClass="text-base"
-                                  ringClass="ring-1 ring-white/10"
-                                />
+                                {friendStatusGrp ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      triggerHaptic('light');
+                                      chautariStatus.openViewer(fr.uid);
+                                    }}
+                                    aria-label={`${fr.displayName} को स्टेटस हेर्नुहोस्`}
+                                    title="२४ घण्टे स्टेटस हेर्नुहोस्"
+                                    className={`flex h-12 w-12 items-center justify-center rounded-full p-[2.5px] transition active:scale-95 ${
+                                      friendStatusGrp.hasUnseen
+                                        ? 'bg-gradient-to-tr from-emerald-400 via-cyan-300 to-amber-400 shadow-[0_0_10px_rgba(16,185,129,0.28)]'
+                                        : 'bg-slate-500/55'
+                                    }`}
+                                  >
+                                    <div className="flex h-full w-full items-center justify-center rounded-full bg-[#0A1420] p-[1.5px]">
+                                      <AvatarBadge
+                                        user={fr}
+                                        sizeClass="h-full w-full"
+                                        textClass="text-base"
+                                        ringClass=""
+                                      />
+                                    </div>
+                                  </button>
+                                ) : (
+                                  <AvatarBadge
+                                    user={fr}
+                                    sizeClass="h-12 w-12"
+                                    textClass="text-base"
+                                    ringClass="ring-1 ring-white/10"
+                                  />
+                                )}
                                 <span
-                                  className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0E141B] ${
+                                  className={`pointer-events-none absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0E141B] ${
                                     online ? 'bg-emerald-400' : 'bg-zinc-500'
                                   }`}
                                 />
@@ -2664,8 +2799,22 @@ export const SocialDrawer: React.FC<Props> = ({
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="truncate text-[13px] text-slate-400">{preview}</p>
+                                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] leading-tight">
+                                  <span className={online ? 'font-semibold text-emerald-300' : 'text-slate-400'}>
+                                    {lastSeenText}
+                                  </span>
+                                  {friendStatusGrp && (
+                                    <span
+                                      className={
+                                        friendStatusGrp.hasUnseen ? 'font-semibold text-amber-300' : 'text-slate-500'
+                                      }
+                                    >
+                                      · {friendStatusGrp.hasUnseen ? 'नयाँ स्टेटस' : 'स्टेटस'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex items-center justify-between gap-2">
+                                  <p className="truncate text-[12.5px] text-slate-400">{preview}</p>
                                   {Number(latestThread?.unreadCount || 0) > 0 && (
                                     <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-white">
                                       {Number(latestThread?.unreadCount) > 99 ? '99+' : latestThread?.unreadCount}

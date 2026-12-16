@@ -795,6 +795,10 @@ export const GroupRoomView: React.FC<Props> = ({
     setErr('');
     try {
       if (!myMicOn) {
+        const activeRemoteSpeakers = (detail?.members || []).filter((m) => m.micOn && m.uid !== currentUser.uid).length;
+        if (activeRemoteSpeakers >= 6) {
+          throw new Error('एकैपटक अधिकतम ६ जनाले मात्र माइक खोल्न मिल्छ (आवाज स्पष्ट राख्न)।');
+        }
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error('यो उपकरणमा माइक उपलब्ध छैन।');
         }
@@ -862,8 +866,6 @@ export const GroupRoomView: React.FC<Props> = ({
     [detail?.invites, nowTick]
   );
   const isHost = detail?.room.hostUid === currentUser.uid;
-  const occupiedSlots = members.length + activeInvites.length;
-  const maxSlots = detail?.room.maxMembers || 4;
   const availableFriends = useMemo(() => {
     const memberSet = new Set(members.map((m) => m.uid));
     const invitedSet = new Set(activeInvites.map((i) => i.toUid));
@@ -911,7 +913,7 @@ export const GroupRoomView: React.FC<Props> = ({
       setDetail(res);
       setShowInviteModal(false);
       triggerHaptic('success');
-      setStatusMsg('निमन्त्रणा पठाइयो (१ मिनेट सिट होल्ड)।');
+      setStatusMsg('निमन्त्रणा पठाइयो — साथीले स्वीकार गरेपछि सिधै सामेल हुनुहुनेछ।');
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'निमन्त्रणा पठाउन सकिएन।');
     } finally {
@@ -1009,6 +1011,10 @@ export const GroupRoomView: React.FC<Props> = ({
       const res = await respondGroupGame(groupId, accept);
       setDetail(res.group);
       triggerHaptic(accept ? 'success' : 'light');
+      if (res.autoStarted && res.room?.id && Array.isArray(res.room.playerUids) && res.room.playerUids.includes(currentUser.uid)) {
+        lastAutoOpenedGameIdRef.current = res.room.id;
+        onOpenGameRoom(res.room);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'प्रतिक्रिया पठाउन सकिएन।');
     } finally {
@@ -1129,7 +1135,7 @@ export const GroupRoomView: React.FC<Props> = ({
             </h2>
             <p className="flex items-center gap-1.5 text-[11px] text-emerald-200/80">
               <span>
-                {members.length}/{maxSlots} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} प्रतीक्षामा` : 'लाइभ चौतारी'}
+                {members.length} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} निमन्त्रणा` : 'लाइभ चौतारी'}
               </span>
               {isWebCryptoSupported() && (
                 <span
@@ -1144,6 +1150,23 @@ export const GroupRoomView: React.FC<Props> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {isHost && appFeatures?.gamesEnabled !== false && !activeGameRoom && (
+            <button
+              type="button"
+              onClick={() => {
+                if (members.length < 2) {
+                  setErr('खेल खेल्न कम्तीमा १ साथीलाई रुममा बोलाउनुहोस्।');
+                  return;
+                }
+                setShowGamePicker(true);
+              }}
+              className="flex h-10 items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+              title="खेलमा निमन्त्रणा पठाउनुहोस्"
+            >
+              <Gamepad2 className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">खेल</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={micBusy}
@@ -1338,9 +1361,9 @@ export const GroupRoomView: React.FC<Props> = ({
               </div>
             )}
 
-            {/* 4-Seat Member Strip */}
+            {/* Unlimited Scrollable Member Strip */}
             <div className="shrink-0 border-b border-white/10 bg-[#0E1928] px-3 py-2.5">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                 {members.map((m) => {
                   const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
                   const isSpeaking =
@@ -1349,7 +1372,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   return (
                   <div
                     key={m.uid}
-                    className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition-all ${
+                    className={`flex w-[158px] shrink-0 items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition-all ${
                       isSpeaking
                         ? 'border-emerald-400 bg-emerald-500/20 shadow-md shadow-emerald-500/20'
                         : m.micOn
@@ -1416,46 +1439,43 @@ export const GroupRoomView: React.FC<Props> = ({
                   );
                 })}
 
-                {activeInvites.map((inv) => {
-                  const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
-                  return (
-                    <div
-                      key={inv.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-amber-100">
-                          {inv.toDisplayName || inv.toUsername || 'साथी'}
-                        </div>
-                        <div className="flex items-center gap-1 text-[10px] text-amber-300">
-                          <Clock className="h-3 w-3" /> सिट होल्ड ({sec}s)
-                        </div>
+                {activeInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex w-[158px] shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-amber-100">
+                        {inv.toDisplayName || inv.toUsername || 'साथी'}
                       </div>
-                      {isHost && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const res = await cancelGroupInvite(groupId, inv.id);
-                              setDetail(res);
-                            } catch {}
-                          }}
-                          className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-rose-500/25"
-                        >
-                          रद्द
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 text-[10px] text-amber-300">
+                        <Clock className="h-3 w-3" /> निमन्त्रित
+                      </div>
                     </div>
-                  );
-                })}
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await cancelGroupInvite(groupId, inv.id);
+                            setDetail(res);
+                          } catch {}
+                        }}
+                        className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-rose-500/25"
+                      >
+                        रद्द
+                      </button>
+                    )}
+                  </div>
+                ))}
 
-                {isHost && occupiedSlots < maxSlots && (
+                {isHost && (
                   <button
                     type="button"
                     onClick={() => setShowInviteModal(true)}
-                    className="flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-cyan-400/40 bg-cyan-500/5 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"
+                    className="flex h-[50px] shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-dashed border-cyan-400/40 bg-cyan-500/5 px-3.5 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"
                   >
-                    <UserPlus className="h-4 w-4" /> साथी बोलाउनुहोस्
+                    <UserPlus className="h-4 w-4" /> साथी थप्नुहोस्
                   </button>
                 )}
               </div>
@@ -1532,19 +1552,17 @@ export const GroupRoomView: React.FC<Props> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {!amPlayerInActiveGame && (
+                      {!amPlayerInActiveGame && activeInvitedUids.includes(currentUser.uid) && (
                         <>
-                          {(activeInvitedUids.includes(currentUser.uid) || activeGameRoom.players.length < activeGameRoom.maxPlayers) && (
-                            <button
-                              type="button"
-                              disabled={gameActionBusy}
-                              onClick={() => void handleRespondGameCall(true)}
-                              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                              <span>खेल्छु</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={gameActionBusy}
+                            onClick={() => void handleRespondGameCall(true)}
+                            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            <span>खेल्छु (सिट पक्का)</span>
+                          </button>
                           {!activeDeclinedUids.includes(currentUser.uid) && (
                             <button
                               type="button"
@@ -1553,16 +1571,22 @@ export const GroupRoomView: React.FC<Props> = ({
                               className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/15 disabled:opacity-50"
                             >
                               <Eye className="h-3.5 w-3.5" />
-                              <span>दर्शक बन्छु</span>
+                              <span>खेल्दिनँ</span>
                             </button>
                           )}
                         </>
                       )}
 
+                      {!amPlayerInActiveGame && !activeInvitedUids.includes(currentUser.uid) && (
+                        <span className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-300">
+                          निमन्त्रित खेलाडीहरू तयार हुनासाथ खेल सुरु हुन्छ
+                        </span>
+                      )}
+
                       {amPlayerInActiveGame && (
                         <>
                           <span className="rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200">
-                            ✓ तपाईं तयार हुनुहुन्छ
+                            ✓ तपाईंको सिट पक्का छ
                           </span>
                           <button
                             type="button"
@@ -1570,7 +1594,7 @@ export const GroupRoomView: React.FC<Props> = ({
                             onClick={() => void handleRespondGameCall(false)}
                             className="rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-rose-500/20 disabled:opacity-50"
                           >
-                            हट्नुहोस् / दर्शक
+                            निस्कनुहोस्
                           </button>
                         </>
                       )}
@@ -1583,7 +1607,7 @@ export const GroupRoomView: React.FC<Props> = ({
                           className="ml-auto flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-lg hover:bg-emerald-400 disabled:opacity-45"
                         >
                           <Play className="h-3.5 w-3.5" />
-                          <span>खेल सुरु गर्नुहोस् ({activeGameRoom.players.length})</span>
+                          <span>खेल सुरु गर्नुहोस् ({activeGameRoom.players.length}/{activeGameRoom.maxPlayers})</span>
                         </button>
                       )}
                     </div>
@@ -1605,22 +1629,23 @@ export const GroupRoomView: React.FC<Props> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenGameRoom(activeGameRoom)}
-                        className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
-                      >
-                        {amPlayerInActiveGame ? <Play className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        <span>{amPlayerInActiveGame ? 'खेल्नुहोस्' : 'प्रत्यक्ष हेर्नुहोस् (दर्शक)'}</span>
-                      </button>
-                      {isHost && (
+                      {amPlayerInActiveGame ? (
                         <button
                           type="button"
-                          disabled={gameActionBusy}
-                          onClick={() => void handleCancelOrDismissGame()}
-                          className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:bg-rose-500/25 disabled:opacity-50"
+                          onClick={() => onOpenGameRoom(activeGameRoom)}
+                          className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
                         >
-                          बन्द
+                          <Play className="h-3.5 w-3.5" />
+                          <span>खेल्नुहोस्</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onOpenGameRoom(activeGameRoom)}
+                          className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/15"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>हेर्नुहोस् (दर्शक · म्युट)</span>
                         </button>
                       )}
                     </div>
@@ -1743,7 +1768,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   {isHost ? 'सदस्य र साथी व्यवस्थापन' : 'Group सदस्यहरू'}
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {members.length}/{maxSlots} सदस्य · निमन्त्रणा १ मिनेटसम्म मान्य
+                  {members.length} सदस्य · जतिजना साथी पनि थप्न मिल्छ
                 </p>
               </div>
               <button
@@ -1758,7 +1783,7 @@ export const GroupRoomView: React.FC<Props> = ({
               {/* Current Members & Kick */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300/80">
-                  हालका सदस्य ({members.length}/{maxSlots})
+                  हालका सदस्य ({members.length})
                 </div>
                 {members.map((m) => (
                   <div
@@ -1809,41 +1834,38 @@ export const GroupRoomView: React.FC<Props> = ({
                   <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300/80">
                     प्रतीक्षारत निमन्त्रणा
                   </div>
-                  {activeInvites.map((inv) => {
-                    const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
-                    return (
-                      <div
-                        key={inv.id}
-                        className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-amber-100">
-                            {inv.toDisplayName || inv.toUsername || 'साथी'}
-                          </div>
-                          <div className="text-[10px] text-amber-300">सिट होल्ड ({sec}s बाँकी)</div>
+                  {activeInvites.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-amber-100">
+                          {inv.toDisplayName || inv.toUsername || 'साथी'}
                         </div>
-                        {isHost && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await cancelGroupInvite(groupId, inv.id);
-                                setDetail(res);
-                              } catch {}
-                            }}
-                            className="rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-rose-500/25"
-                          >
-                            रद्द
-                          </button>
-                        )}
+                        <div className="text-[10px] text-amber-300">स्वीकृतिको प्रतीक्षामा</div>
                       </div>
-                    );
-                  })}
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await cancelGroupInvite(groupId, inv.id);
+                              setDetail(res);
+                            } catch {}
+                          }}
+                          className="rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-rose-500/25"
+                        >
+                          रद्द
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
               {/* Add / Invite Friend */}
-              {isHost && occupiedSlots < maxSlots && (
+              {isHost && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/80">
                     नयाँ साथी बोलाउनुहोस्

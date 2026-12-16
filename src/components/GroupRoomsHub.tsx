@@ -184,7 +184,7 @@ export const GroupRoomsHub: React.FC<Props> = ({
               <p className="text-[11px] text-emerald-200/80">
                 {quota
                   ? `तपाईंको कोटा: ${quota.createdCount} / ${quota.maxGroups} रुम`
-                  : 'अधिकतम ४ साथी · गफ, Live माइक र खेल'}
+                  : 'असीमित साथी · गफ, Live माइक र खेल'}
               </p>
             </div>
           </div>
@@ -228,7 +228,11 @@ export const GroupRoomsHub: React.FC<Props> = ({
                 <Clock className="h-3.5 w-3.5" /> आएका Group निमन्त्रणा ({activeInvites.length})
               </h3>
               {activeInvites.map((inv) => {
-                const sec = Math.max(0, Math.ceil((inv.expiresAt - nowTick) / 1000));
+                const remMs = Math.max(0, inv.expiresAt - nowTick);
+                const sec = Math.max(0, Math.ceil(remMs / 1000));
+                const hrs = Math.floor(remMs / 3600000);
+                const mins = Math.max(1, Math.floor((remMs % 3600000) / 60000));
+                const badgeLabel = hrs >= 1 ? `${hrs} घण्टा` : sec >= 60 ? `${mins} मिनेट` : `${sec}s`;
                 const busy = respondingInviteId === inv.id;
                 return (
                   <div
@@ -239,11 +243,11 @@ export const GroupRoomsHub: React.FC<Props> = ({
                       <div className="min-w-0">
                         <div className="truncate text-sm font-bold text-white">{inv.groupName || 'Group Room'}</div>
                         <div className="mt-0.5 text-xs text-slate-300">
-                          <strong>{inv.fromName}</strong> ले बोलाउनुभएको · {inv.memberCount ?? 1}/{inv.maxMembers ?? 4} सदस्य
+                          <strong>{inv.fromName}</strong> ले बोलाउनुभएको · {inv.memberCount ?? 1} सदस्य
                         </div>
                       </div>
                       <span className="shrink-0 rounded-lg bg-amber-500 px-2 py-1 font-mono text-xs font-extrabold text-slate-950">
-                        {sec}s
+                        {badgeLabel}
                       </span>
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2">
@@ -294,7 +298,7 @@ export const GroupRoomsHub: React.FC<Props> = ({
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  रुम भित्र पुगेपछि मात्र साथीलाई ६० सेकेन्डको निमन्त्रणा पठाउन मिल्छ (अधिकतम ४ जना)।
+                  रुम भित्र पुगेपछि जतिजना साथी पनि थप्न मिल्छ र खेलका लागि अलगै निमन्त्रणा पठाउन सकिन्छ।
                 </p>
               </form>
             ) : (
@@ -407,7 +411,7 @@ export const GroupRoomsHub: React.FC<Props> = ({
                         )}
                       </div>
                       <div className="mt-1 text-[11px] text-slate-400">
-                        Host: {room.hostName || 'साथी'} · {room.memberCount ?? 1}/{room.maxMembers || 4} सदस्य
+                        Host: {room.hostName || 'साथी'} · {room.memberCount ?? 1} सदस्य
                         {Number(room.pendingInviteCount || 0) > 0 && ` · ${room.pendingInviteCount} निमन्त्रणा प्रतीक्षामा`}
                       </div>
                     </div>

@@ -112,6 +112,9 @@ const GroupRoomsHub = lazy(() =>
 const GroupRoomView = lazy(() =>
   import('./components/GroupRoomView').then((m) => ({ default: m.GroupRoomView }))
 );
+const TableVoiceControls = lazy(() =>
+  import('./components/TableVoiceControls').then((m) => ({ default: m.TableVoiceControls }))
+);
 
 function getRoomControl(room: GameRoom | null | undefined): RoomControlMeta | null {
   if (!room?.gameState || typeof room.gameState !== 'object') return null;
@@ -1267,7 +1270,19 @@ function GameShell() {
         setActiveGame(updated.gameType);
       }
     }, (message) => {
-      if (message.senderUid === profile?.uid) return;
+      const roomNow = activeRoomRef.current;
+      const forfeitedList = Array.isArray((roomNow?.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids)
+        ? ((roomNow?.gameState as { _forfeitedUids?: string[] })._forfeitedUids as string[])
+        : [];
+      const myUidNow = profile?.uid || '';
+      const amActivePlayer = Boolean(
+        roomNow && myUidNow && roomNow.playerUids.includes(myUidNow) && !forfeitedList.includes(myUidNow)
+      );
+      const senderIsActivePlayer = Boolean(
+        roomNow && roomNow.playerUids.includes(message.senderUid) && !forfeitedList.includes(message.senderUid)
+      );
+      if (!amActivePlayer || !senderIsActivePlayer) return;
+      if (message.senderUid === myUidNow) return;
       setGroupRoomMessages((previous) => {
         if (previous.some((item) => item.id === message.id)) return previous;
         const next = [...previous, message].slice(-100);
@@ -2236,7 +2251,7 @@ function GameShell() {
           {isSpectator && (
             <div className="pointer-events-auto absolute left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-cyan-400/40 bg-[#101C2A]/95 px-3 py-1.5 shadow-xl backdrop-blur-sm">
               <Eye className="h-3.5 w-3.5 text-cyan-300" />
-              <span className="whitespace-nowrap text-[11px] font-bold text-cyan-100">दर्शक मोड · प्रत्यक्ष हेर्दै</span>
+              <span className="whitespace-nowrap text-[11px] font-bold text-cyan-100">दर्शक मोड · हेर्दै (आवाज/च्याट बन्द)</span>
               <button
                 type="button"
                 onClick={handleExitGame}
@@ -2731,12 +2746,15 @@ function GameShell() {
           👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
         </button>
       )}
-      {playMode === 'online' && activeRoom && (activeRoom.maxPlayers > 2 || Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId)) && (
+      {playMode === 'online' &&
+        activeRoom &&
+        !isSpectator &&
+        (activeRoom.maxPlayers > 2 || Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId)) && (
         <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
           {showGroupRoomChat && (
             <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 shadow-2xl backdrop-blur-md">
               <header className="flex items-center justify-between border-b border-white/10 px-3 py-2">
-                <strong className="text-xs text-emerald-100">👥 Group Room Chat · {activeRoom.players.length}/{activeRoom.maxPlayers}</strong>
+                <strong className="text-xs text-emerald-100">🎮 खेलाडी च्याट · {activeRoom.players.length}/{activeRoom.maxPlayers}</strong>
                 <button type="button" onClick={() => setShowGroupRoomChat(false)} className="rounded-md p-1 text-slate-400 hover:bg-white/10" aria-label="च्याट बन्द"><X className="h-4 w-4" /></button>
               </header>
               <div className="max-h-52 min-h-24 space-y-2 overflow-y-auto p-3">
@@ -2768,7 +2786,7 @@ function GameShell() {
                     </div>
                   </div>
                 )}
-                {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-slate-400">अहिलेसम्म सन्देश छैन।</p> : groupRoomMessages.map((message) => (
+                {groupRoomMessages.length === 0 ? <p className="py-5 text-center text-[11px] text-slate-400">खेलाडीहरू बीच मात्र सन्देश चल्छ।</p> : groupRoomMessages.map((message) => (
                   <div key={message.id} className={`flex ${message.senderUid === profile?.uid ? 'justify-end' : 'justify-start'}`}>
                     <div
                       onContextMenu={(event) => {
@@ -2803,18 +2821,26 @@ function GameShell() {
                 void sendGroupRoomChat(activeRoom.id, value).catch(() => showToast('सन्देश पठाउन सकिएन।', 'warn'));
                 setGroupRoomChatDraft('');
               }} className="flex gap-1.5 border-t border-white/10 p-2">
-                <input value={groupRoomChatDraft} onChange={(event) => setGroupRoomChatDraft(event.target.value)} maxLength={240} placeholder="सन्देश लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0E141B] px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400" />
+                <input value={groupRoomChatDraft} onChange={(event) => setGroupRoomChatDraft(event.target.value)} maxLength={240} placeholder="खेलाडीलाई लेख्नुहोस्…" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0E141B] px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400" />
                 <button type="submit" disabled={!groupRoomChatDraft.trim()} className="rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white disabled:opacity-40">पठाऊ</button>
               </form>
             </section>
           )}
-          <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl">
-            💬 Group Chat {groupRoomMessages.length > 0 && <span className="rounded-full bg-emerald-500 px-1.5 py-0.5 text-[9px] text-slate-950">{groupRoomMessages.length}</span>}
+          <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-2xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
+            💬 खेलाडी च्याट {groupRoomMessages.length > 0 && <span className="rounded-lg bg-emerald-500 px-1.5 py-0.5 text-[9px] text-slate-950">{groupRoomMessages.length}</span>}
           </button>
         </div>
       )}
 
       <Suspense fallback={null}>
+        {playMode === 'online' &&
+          activeRoom &&
+          activeRoom.status === 'playing' &&
+          !isSpectator &&
+          profile &&
+          activeRoom.playerUids.some((u) => u !== profile.uid && !String(u).startsWith('khelghar-ai')) && (
+            <TableVoiceControls room={activeRoom} myUid={profile.uid} />
+          )}
         {showLobbyModal && (
           <GameLobbyModal
             initialGameType={selectedGameForSocial}

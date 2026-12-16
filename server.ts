@@ -296,12 +296,12 @@ function getUserFromRequest(req: http.IncomingMessage): StoredUser | null {
   return users.get(sess.uid) || null;
 }
 
-function broadcastToRoom(roomId: string, payload: unknown) {
+function broadcastToRoom(roomId: string, payload: unknown, exclude?: WebSocket) {
   const peers = roomSockets.get(roomId);
   if (!peers) return;
   const packet = JSON.stringify({ ...(payload as object), serverAt: Date.now() });
   for (const peer of peers) {
-    if (peer.readyState === WebSocket.OPEN) {
+    if (peer !== exclude && peer.readyState === WebSocket.OPEN) {
       try { peer.send(packet); } catch {}
     }
   }
@@ -1735,8 +1735,9 @@ async function startServer() {
     const roomId = safeDecodeUriComponent(req.params.roomId);
     if (!roomId) return res.status(400).json({ error: 'Invalid roomId' });
     const room = gameRooms.get(roomId);
-    if (!room || !room.playerUids?.includes(user.uid)) {
-      return res.status(403).json({ error: 'तपाईं यो Group Room को सदस्य हुनुहुन्न।' });
+    const forfeited: string[] = Array.isArray(room?.gameState?._forfeitedUids) ? room.gameState._forfeitedUids : [];
+    if (!room || !room.playerUids?.includes(user.uid) || forfeited.includes(user.uid)) {
+      return res.status(403).json({ error: 'खेल टेबलका सक्रिय खेलाडीले मात्र सन्देश पठाउन मिल्छ।' });
     }
     const text = String(req.body?.text || '').trim().slice(0, 240);
     if (!text) return res.json({ ok: true });
@@ -2665,10 +2666,31 @@ async function startServer() {
           const event = JSON.parse(data.toString());
           if (event?.type === 'room:get') {
             ws.send(JSON.stringify({ type: 'room:state', room: gameRooms.get(roomId) ?? null, serverAt: Date.now() }));
+          } else if (event?.type === 'room:rtc-signal' || event?.type === 'room:mic-state') {
+            const latestRoom = gameRooms.get(roomId);
+            const forfeitedList: string[] = Array.isArray(latestRoom?.gameState?._forfeitedUids) ? latestRoom.gameState._forfeitedUids : [];
+            if (!latestRoom || latestRoom.status !== 'playing' || !latestRoom.playerUids?.includes(user.uid) || forfeitedList.includes(user.uid)) return;
+            if (event.type === 'room:mic-state') {
+              broadcastToRoom(roomId, { type: 'room:mic-state', uid: user.uid, micOn: Boolean(event.micOn), serverAt: Date.now() }, ws);
+            } else {
+              const toUid = String(event.toUid || '').trim();
+              const signalType = String(event.signalType || '');
+              if (!toUid || toUid === user.uid || !latestRoom.playerUids.includes(toUid) || forfeitedList.includes(toUid) || !['offer', 'answer', 'ice', 'bye'].includes(signalType)) return;
+              broadcastToRoom(roomId, {
+                type: 'room:rtc-signal',
+                fromUid: user.uid,
+                toUid,
+                signalType,
+                payload: event.payload || null,
+                serverAt: Date.now(),
+              }, ws);
+            }
           } else if (event?.type === 'room:chat') {
             const text = String(event.text || '').trim().slice(0, 240);
             if (!text) return;
             const latestRoom = gameRooms.get(roomId);
+            const forfeitedList: string[] = Array.isArray(latestRoom?.gameState?._forfeitedUids) ? latestRoom.gameState._forfeitedUids : [];
+            if (!latestRoom || !latestRoom.playerUids?.includes(user.uid) || forfeitedList.includes(user.uid)) return;
             const playerObj = Array.isArray(latestRoom?.players) ? latestRoom.players.find((p: any) => p?.uid === user.uid) : null;
             const senderName = String(playerObj?.displayName || playerObj?.username || user.displayName || 'खेलाडी').slice(0, 40);
             broadcastToRoom(roomId, {

@@ -145,17 +145,48 @@ function StatusRingAvatar({
   );
 }
 
-interface Props {
+export interface ChautariStatusModalProps {
   currentUser: UserProfile;
-  isDrawerOpen: boolean;
+  composerOpen: boolean;
+  composerTab: 'text' | 'image';
+  setComposerTab: React.Dispatch<React.SetStateAction<'text' | 'image'>>;
+  textInput: string;
+  setTextInput: React.Dispatch<React.SetStateAction<string>>;
+  selectedBg: string;
+  setSelectedBg: React.Dispatch<React.SetStateAction<string>>;
+  imageCaption: string;
+  setImageCaption: React.Dispatch<React.SetStateAction<string>>;
+  pickedImage: { blob: Blob; contentType: string; previewUrl: string } | null;
+  submitting: boolean;
+  composerError: string;
+  setComposerError: React.Dispatch<React.SetStateAction<string>>;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  handleCloseComposer: () => void;
+  handleFileChange: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
+  handlePublish: (e: React.FormEvent) => Promise<void>;
+  activeGroup: StatusAuthorGroup | null;
+  activeItem: StatusItem | null;
+  viewerItemIdx: number;
+  progress: number;
+  paused: boolean;
+  setPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  showViewersSheet: boolean;
+  setShowViewersSheet: React.Dispatch<React.SetStateAction<boolean>>;
+  replyDraft: string;
+  setReplyDraft: React.Dispatch<React.SetStateAction<string>>;
+  deletingId: string | null;
+  mediaBlobCache: Record<string, string>;
+  closeViewer: () => void;
+  goPrevSlide: () => void;
+  goNextSlide: () => void;
+  handleDeleteCurrent: (item: StatusItem) => Promise<void>;
+  openComposer: () => void;
   onReplyToStatus: (friendUid: string, quoteText: string) => void;
+  setStatuses: React.Dispatch<React.SetStateAction<StatusItem[]>>;
+  setViewerGroupIdx: React.Dispatch<React.SetStateAction<number | null>>;
 }
 
-export const ChautariStatusStrip: React.FC<Props> = ({
-  currentUser,
-  isDrawerOpen,
-  onReplyToStatus,
-}) => {
+export function useChautariStatus(currentUser: UserProfile | null, isDrawerOpen: boolean) {
   const [statuses, setStatuses] = useState<StatusItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -168,7 +199,6 @@ export const ChautariStatusStrip: React.FC<Props> = ({
   const [composerError, setComposerError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Viewer state
   const [viewerGroupIdx, setViewerGroupIdx] = useState<number | null>(null);
   const [viewerItemIdx, setViewerItemIdx] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -181,6 +211,7 @@ export const ChautariStatusStrip: React.FC<Props> = ({
   const markedViewedRef = useRef<Set<string>>(new Set());
 
   const loadStatuses = useCallback(async () => {
+    if (!currentUser?.uid) return;
     try {
       setLoading(true);
       const data = await fetchStatuses();
@@ -190,7 +221,7 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     if (!currentUser?.uid || !isDrawerOpen) return;
@@ -203,7 +234,6 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     return () => window.clearInterval(timer);
   }, [currentUser?.uid, isDrawerOpen, loadStatuses]);
 
-  // Revoke cached blob URLs on unmount
   useEffect(() => {
     return () => {
       Object.values(mediaBlobCacheRef.current).forEach((u) => {
@@ -214,9 +244,18 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     };
   }, []);
 
-  // Group statuses by author
-  const { myGroup, friendGroups, allGroups } = useMemo(() => {
+  const myUid = currentUser?.uid || '';
+
+  const { myGroup, friendGroups, allGroups, statusByUid } = useMemo(() => {
     const map = new Map<string, StatusAuthorGroup>();
+    if (!myUid) {
+      return {
+        myGroup: null as StatusAuthorGroup | null,
+        friendGroups: [] as StatusAuthorGroup[],
+        allGroups: [] as StatusAuthorGroup[],
+        statusByUid: map,
+      };
+    }
     for (const item of statuses) {
       let g = map.get(item.uid);
       if (!g) {
@@ -226,7 +265,7 @@ export const ChautariStatusStrip: React.FC<Props> = ({
           username: item.authorUsername || '',
           avatarColor: item.authorAvatarColor || '#059669',
           avatarUrl: item.authorAvatarUrl,
-          isMe: item.uid === currentUser.uid,
+          isMe: item.uid === myUid,
           items: [],
           hasUnseen: false,
           latestCreatedAt: 0,
@@ -234,11 +273,11 @@ export const ChautariStatusStrip: React.FC<Props> = ({
         map.set(item.uid, g);
       }
       g.items.push(item);
-      if (!item.viewedByMe && item.uid !== currentUser.uid) g.hasUnseen = true;
+      if (!item.viewedByMe && item.uid !== myUid) g.hasUnseen = true;
       if (item.createdAt > g.latestCreatedAt) g.latestCreatedAt = item.createdAt;
     }
 
-    const mine = map.get(currentUser.uid) || null;
+    const mine = map.get(myUid) || null;
     if (mine) mine.items.sort((a, b) => a.createdAt - b.createdAt);
 
     const friendsArr = Array.from(map.values())
@@ -253,13 +292,12 @@ export const ChautariStatusStrip: React.FC<Props> = ({
       });
 
     const combined = [...(mine ? [mine] : []), ...friendsArr];
-    return { myGroup: mine, friendGroups: friendsArr, allGroups: combined };
-  }, [statuses, currentUser.uid]);
+    return { myGroup: mine, friendGroups: friendsArr, allGroups: combined, statusByUid: map };
+  }, [statuses, myUid]);
 
   const activeGroup = viewerGroupIdx !== null ? allGroups[viewerGroupIdx] || null : null;
   const activeItem = activeGroup ? activeGroup.items[viewerItemIdx] || null : null;
 
-  // Load authenticated blob URL for image status in viewer
   useEffect(() => {
     if (!activeItem || activeItem.kind !== 'image' || !activeItem.mediaUrl) return;
     if (mediaBlobCacheRef.current[activeItem.id]) return;
@@ -279,15 +317,22 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     };
   }, [activeItem?.id, activeItem?.kind, activeItem?.mediaUrl]);
 
-  // Mark status viewed when displayed
   useEffect(() => {
-    if (!activeItem) return;
-    if (activeItem.uid === currentUser.uid) return;
+    if (!activeItem || !myUid) return;
+    if (activeItem.uid === myUid) return;
     if (activeItem.viewedByMe || markedViewedRef.current.has(activeItem.id)) return;
     markedViewedRef.current.add(activeItem.id);
     setStatuses((prev) => prev.map((s) => (s.id === activeItem.id ? { ...s, viewedByMe: true } : s)));
     void markStatusViewed(activeItem.id).catch(() => {});
-  }, [activeItem, currentUser.uid]);
+  }, [activeItem, myUid]);
+
+  const closeViewer = useCallback(() => {
+    setViewerGroupIdx(null);
+    setViewerItemIdx(0);
+    setProgress(0);
+    setShowViewersSheet(false);
+    setPaused(false);
+  }, []);
 
   const goNextSlide = useCallback(() => {
     if (viewerGroupIdx === null) return;
@@ -309,11 +354,8 @@ export const ChautariStatusStrip: React.FC<Props> = ({
       setShowViewersSheet(false);
       return;
     }
-    setViewerGroupIdx(null);
-    setViewerItemIdx(0);
-    setProgress(0);
-    setShowViewersSheet(false);
-  }, [viewerGroupIdx, viewerItemIdx, allGroups]);
+    closeViewer();
+  }, [viewerGroupIdx, viewerItemIdx, allGroups, closeViewer]);
 
   const goPrevSlide = useCallback(() => {
     if (viewerGroupIdx === null) return;
@@ -334,7 +376,6 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     setProgress(0);
   }, [viewerGroupIdx, viewerItemIdx, allGroups]);
 
-  // Story timer progress bar
   useEffect(() => {
     if (!activeItem || paused || showViewersSheet) return;
     setProgress(0);
@@ -351,36 +392,46 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     return () => window.clearInterval(timer);
   }, [activeItem?.id, paused, showViewersSheet, goNextSlide]);
 
-  const openGroupAt = (uid: string) => {
-    const idx = allGroups.findIndex((g) => g.uid === uid);
-    if (idx < 0) return;
-    const grp = allGroups[idx];
-    const firstUnseen = grp.items.findIndex((x) => !x.viewedByMe);
-    setViewerGroupIdx(idx);
-    setViewerItemIdx(firstUnseen >= 0 ? firstUnseen : 0);
-    setProgress(0);
-    setPaused(false);
-    setShowViewersSheet(false);
-    setReplyDraft('');
-  };
+  const openViewer = useCallback(
+    (uid: string) => {
+      const idx = allGroups.findIndex((g) => g.uid === uid);
+      if (idx < 0) return;
+      const grp = allGroups[idx];
+      const firstUnseen = grp.items.findIndex((x) => !x.viewedByMe);
+      setViewerGroupIdx(idx);
+      setViewerItemIdx(firstUnseen >= 0 ? firstUnseen : 0);
+      setProgress(0);
+      setPaused(false);
+      setShowViewersSheet(false);
+      setReplyDraft('');
+    },
+    [allGroups]
+  );
 
-  const resetComposer = () => {
-    if (pickedImage?.previewUrl) {
-      try {
-        URL.revokeObjectURL(pickedImage.previewUrl);
-      } catch {}
-    }
-    setPickedImage(null);
+  const resetComposer = useCallback(() => {
+    setPickedImage((prev) => {
+      if (prev?.previewUrl) {
+        try {
+          URL.revokeObjectURL(prev.previewUrl);
+        } catch {}
+      }
+      return null;
+    });
     setTextInput('');
     setImageCaption('');
     setComposerError('');
     setSubmitting(false);
-  };
+  }, []);
 
-  const handleCloseComposer = () => {
+  const openComposer = useCallback(() => {
+    resetComposer();
+    setComposerOpen(true);
+  }, [resetComposer]);
+
+  const handleCloseComposer = useCallback(() => {
     resetComposer();
     setComposerOpen(false);
-  };
+  }, [resetComposer]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -438,7 +489,7 @@ export const ChautariStatusStrip: React.FC<Props> = ({
       await deleteStatus(item.id);
       const remaining = statuses.filter((s) => s.id !== item.id);
       setStatuses(remaining);
-      const myLeft = remaining.filter((s) => s.uid === currentUser.uid);
+      const myLeft = remaining.filter((s) => s.uid === myUid);
       if (!myLeft.length) {
         setViewerGroupIdx(null);
       } else if (viewerItemIdx >= myLeft.length) {
@@ -452,6 +503,96 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     }
   };
 
+  return {
+    loading,
+    myGroup,
+    friendGroups,
+    statusByUid,
+    openViewer,
+    openComposer,
+    refreshStatuses: loadStatuses,
+    modalState: currentUser
+      ? {
+          currentUser,
+          composerOpen,
+          composerTab,
+          setComposerTab,
+          textInput,
+          setTextInput,
+          selectedBg,
+          setSelectedBg,
+          imageCaption,
+          setImageCaption,
+          pickedImage,
+          submitting,
+          composerError,
+          setComposerError,
+          fileInputRef,
+          handleCloseComposer,
+          handleFileChange,
+          handlePublish,
+          activeGroup,
+          activeItem,
+          viewerItemIdx,
+          progress,
+          paused,
+          setPaused,
+          showViewersSheet,
+          setShowViewersSheet,
+          replyDraft,
+          setReplyDraft,
+          deletingId,
+          mediaBlobCache,
+          closeViewer,
+          goPrevSlide,
+          goNextSlide,
+          handleDeleteCurrent,
+          openComposer,
+          setStatuses,
+          setViewerGroupIdx,
+        }
+      : null,
+  };
+}
+
+export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
+  currentUser,
+  composerOpen,
+  composerTab,
+  setComposerTab,
+  textInput,
+  setTextInput,
+  selectedBg,
+  setSelectedBg,
+  imageCaption,
+  setImageCaption,
+  pickedImage,
+  submitting,
+  composerError,
+  setComposerError,
+  fileInputRef,
+  handleCloseComposer,
+  handleFileChange,
+  handlePublish,
+  activeGroup,
+  activeItem,
+  viewerItemIdx,
+  progress,
+  setPaused,
+  showViewersSheet,
+  setShowViewersSheet,
+  replyDraft,
+  setReplyDraft,
+  deletingId,
+  mediaBlobCache,
+  closeViewer,
+  goPrevSlide,
+  goNextSlide,
+  handleDeleteCurrent,
+  openComposer,
+  onReplyToStatus,
+  setViewerGroupIdx,
+}) => {
   const handleSendStatusReply = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeItem || activeItem.uid === currentUser.uid) return;
@@ -465,126 +606,8 @@ export const ChautariStatusStrip: React.FC<Props> = ({
     onReplyToStatus(activeItem.uid, quote);
   };
 
-  const myCount = myGroup?.items.length || 0;
-
   return (
     <>
-      {/* 24-Hour Status Ring Strip */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#121D2A]/85 px-2.5 py-2.5">
-        <div className="mb-2 flex items-center justify-between px-0.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-emerald-200/90">
-            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]" />
-            <span>२४ घण्टे स्टेटस</span>
-            {loading && <span className="text-[10px] font-normal text-slate-400">· ताजा हुँदै...</span>}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              resetComposer();
-              setComposerOpen(true);
-            }}
-            className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 active:scale-95"
-          >
-            <Plus className="h-3 w-3" />
-            <span>राख्नुहोस्</span>
-          </button>
-        </div>
-
-        <div className="flex items-start gap-3 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {/* My Status Tile */}
-          <div className="flex w-[60px] shrink-0 flex-col items-center gap-1">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  if (myCount > 0) openGroupAt(currentUser.uid);
-                  else {
-                    resetComposer();
-                    setComposerOpen(true);
-                  }
-                }}
-                className={`flex h-[54px] w-[54px] items-center justify-center rounded-full p-[2.5px] transition active:scale-95 ${
-                  myCount > 0
-                    ? 'bg-gradient-to-tr from-emerald-400 via-teal-300 to-amber-400 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
-                    : 'border border-dashed border-emerald-400/50 bg-emerald-950/30'
-                }`}
-              >
-                <div className="flex h-full w-full items-center justify-center rounded-full bg-[#101B27] p-[2px]">
-                  <StatusRingAvatar
-                    name={currentUser.displayName}
-                    avatarColor={currentUser.avatarColor}
-                    avatarUrl={currentUser.avatarUrl}
-                    sizeClass="h-full w-full"
-                  />
-                </div>
-              </button>
-              <button
-                type="button"
-                aria-label="नयाँ स्टेटस थप्नुहोस्"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  resetComposer();
-                  setComposerOpen(true);
-                }}
-                className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#121D2A] bg-emerald-500 text-white shadow transition hover:bg-emerald-400"
-              >
-                <Plus className="h-3 w-3 stroke-[2.8]" />
-              </button>
-            </div>
-            <span className="w-full truncate text-center text-[10px] font-medium text-slate-200">
-              {myCount > 0 ? `मेरो (${myCount})` : 'मेरो स्टेटस'}
-            </span>
-          </div>
-
-          {/* Friends Status Tiles */}
-          {friendGroups.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                resetComposer();
-                setComposerOpen(true);
-              }}
-              className="flex h-[54px] flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-3 text-left text-[11px] text-slate-400 transition hover:bg-white/[0.04]"
-            >
-              <span>साथीहरूसँग आजको पल वा सन्देश २४ घण्टाको लागि साझा गर्नुहोस् ✨</span>
-            </button>
-          ) : (
-            friendGroups.map((grp) => (
-              <button
-                key={grp.uid}
-                type="button"
-                onClick={() => openGroupAt(grp.uid)}
-                className="flex w-[60px] shrink-0 flex-col items-center gap-1 transition active:scale-95"
-              >
-                <div
-                  className={`flex h-[54px] w-[54px] items-center justify-center rounded-full p-[2.5px] ${
-                    grp.hasUnseen
-                      ? 'bg-gradient-to-tr from-emerald-400 via-cyan-300 to-amber-400 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
-                      : 'bg-slate-600/45'
-                  }`}
-                >
-                  <div className="flex h-full w-full items-center justify-center rounded-full bg-[#101B27] p-[2px]">
-                    <StatusRingAvatar
-                      name={grp.displayName}
-                      avatarColor={grp.avatarColor}
-                      avatarUrl={grp.avatarUrl}
-                      sizeClass="h-full w-full"
-                    />
-                  </div>
-                </div>
-                <span
-                  className={`w-full truncate text-center text-[10px] ${
-                    grp.hasUnseen ? 'font-bold text-white' : 'font-medium text-slate-400'
-                  }`}
-                >
-                  {grp.displayName.split(' ')[0]}
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-
       {/* Status Composer Modal */}
       {composerOpen &&
         createPortal(
@@ -808,8 +831,7 @@ export const ChautariStatusStrip: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setViewerGroupIdx(null);
-                        resetComposer();
-                        setComposerOpen(true);
+                        openComposer();
                       }}
                       className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-2.5 text-xs font-semibold text-emerald-200 hover:bg-white/20"
                     >
