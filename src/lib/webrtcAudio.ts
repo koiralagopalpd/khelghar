@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react';
+
 export interface OpusTuneOptions {
   maxAverageBitrateBps?: number;
   maxPlaybackRate?: number;
@@ -458,4 +460,168 @@ export class GroupRemoteSpeechMonitor {
     try { void this.ctx?.close(); } catch {}
     this.ctx = null;
   }
+}
+
+export type RtcNetworkQuality = 'good' | 'fair' | 'poor' | 'reconnecting' | 'offline';
+
+export function getNetworkQualityDisplayNe(quality: RtcNetworkQuality): {
+  label: string;
+  dotClass: string;
+  textClass: string;
+} {
+  if (quality === 'offline') {
+    return { label: 'अफलाइन', dotClass: 'bg-rose-400', textClass: 'text-rose-200' };
+  }
+  if (quality === 'reconnecting') {
+    return { label: 'पुनः जडान…', dotClass: 'bg-amber-400 animate-ping', textClass: 'text-amber-200' };
+  }
+  if (quality === 'poor') {
+    return { label: 'कमजोर', dotClass: 'bg-rose-400', textClass: 'text-rose-200' };
+  }
+  if (quality === 'fair') {
+    return { label: 'मध्यम', dotClass: 'bg-amber-400', textClass: 'text-amber-200' };
+  }
+  return { label: 'राम्रो', dotClass: 'bg-emerald-400', textClass: 'text-emerald-200' };
+}
+
+export function useNetworkOnlineStatus(): { online: boolean; reconnectingBanner: boolean } {
+  const [online, setOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const [reconnectingBanner, setReconnectingBanner] = useState(false);
+  const wasOfflineRef = useRef(false);
+
+  useEffect(() => {
+    let clearTimer: ReturnType<typeof setTimeout> | null = null;
+    const onOffline = () => {
+      wasOfflineRef.current = true;
+      setOnline(false);
+      setReconnectingBanner(false);
+    };
+    const onOnline = () => {
+      setOnline(true);
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false;
+        setReconnectingBanner(true);
+        if (clearTimer) clearTimeout(clearTimer);
+        clearTimer = setTimeout(() => setReconnectingBanner(false), 4500);
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      if (clearTimer) clearTimeout(clearTimer);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  return { online, reconnectingBanner };
+}
+
+export function useRtcNetworkQuality(
+  getPeers: () => Array<RTCPeerConnection | null | undefined>,
+  active: boolean
+): { quality: RtcNetworkQuality; rttMs: number | null } {
+  const [quality, setQuality] = useState<RtcNetworkQuality>('good');
+  const [rttMs, setRttMs] = useState<number | null>(null);
+  const getPeersRef = useRef(getPeers);
+  getPeersRef.current = getPeers;
+
+  useEffect(() => {
+    if (!active) {
+      setQuality(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'good');
+      setRttMs(null);
+      return;
+    }
+
+    let stopped = false;
+    let busy = false;
+
+    const sample = async () => {
+      if (stopped || busy) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setQuality('offline');
+        setRttMs(null);
+        return;
+      }
+      const peers = getPeersRef.current().filter((p): p is RTCPeerConnection => Boolean(p));
+      if (!peers.length) {
+        setQuality('good');
+        setRttMs(null);
+        return;
+      }
+      const hasDisconnected = peers.some(
+        (p) =>
+          p.iceConnectionState === 'disconnected' ||
+          p.iceConnectionState === 'failed' ||
+          p.connectionState === 'disconnected' ||
+          p.connectionState === 'failed'
+      );
+      if (hasDisconnected) {
+        setQuality('reconnecting');
+      }
+
+      busy = true;
+      try {
+        let worstRttSec = 0;
+        let worstLoss = 0;
+        let gotRtt = false;
+        for (const pc of peers) {
+          try {
+            const stats = await pc.getStats();
+            stats.forEach((item: Record<string, any>) => {
+              if (item.type === 'candidate-pair' && item.state === 'succeeded' && item.nominated) {
+                const rtt = Number(item.currentRoundTripTime);
+                if (Number.isFinite(rtt) && rtt >= 0) {
+                  gotRtt = true;
+                  worstRttSec = Math.max(worstRttSec, rtt);
+                }
+              }
+              if (item.type === 'remote-inbound-rtp') {
+                const fl = Number(item.fractionLost);
+                if (Number.isFinite(fl) && fl >= 0) {
+                  worstLoss = Math.max(worstLoss, fl);
+                }
+              }
+              if (item.type === 'inbound-rtp') {
+                const rec = Number(item.packetsReceived || 0);
+                const lost = Number(item.packetsLost || 0);
+                if (rec + lost > 20 && lost > 0) {
+                  worstLoss = Math.max(worstLoss, lost / (rec + lost));
+                }
+              }
+            });
+          } catch {}
+        }
+        if (stopped) return;
+        const measuredMs = gotRtt ? Math.round(worstRttSec * 1000) : null;
+        setRttMs(measuredMs);
+        if (hasDisconnected) {
+          setQuality('reconnecting');
+        } else if (worstRttSec > 0.42 || worstLoss > 0.08) {
+          setQuality('poor');
+        } else if (worstRttSec > 0.22 || worstLoss > 0.03) {
+          setQuality('fair');
+        } else {
+          setQuality('good');
+        }
+      } finally {
+        busy = false;
+      }
+    };
+
+    void sample();
+    const timer = setInterval(() => void sample(), 2500);
+    window.addEventListener('online', sample);
+    window.addEventListener('offline', sample);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener('online', sample);
+      window.removeEventListener('offline', sample);
+    };
+  }, [active]);
+
+  return { quality, rttMs };
 }

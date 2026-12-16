@@ -1061,3 +1061,76 @@ export async function decryptGroupMessage(input: {
     return '🔒 यो समूह सन्देश यस उपकरणबाट खोल्न सकिएन।';
   }
 }
+
+const SAFE_GROUP_MEDIA_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+]);
+
+export function sanitizeGroupMediaMime(raw: string, kind: 'image' | 'voice'): string {
+  const base = String(raw || '').split(';')[0].trim().toLowerCase();
+  if (SAFE_GROUP_MEDIA_MIMES.has(base)) {
+    return base === 'image/jpg' ? 'image/jpeg' : base;
+  }
+  return kind === 'image' ? 'image/jpeg' : 'audio/webm';
+}
+
+export async function encryptGroupMediaBytes(input: {
+  groupId: string;
+  myUid: string;
+  keyVersion: number;
+  aesKey: CryptoKey;
+  plainBytes: Uint8Array;
+}): Promise<{ cipherBlob: Blob; iv: string }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(`group-media|${input.groupId}|v${input.keyVersion}|${input.myUid}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+    input.aesKey,
+    input.plainBytes as BufferSource
+  );
+  return {
+    cipherBlob: new Blob([cipherBuf], { type: 'application/octet-stream' }),
+    iv: b64urlEncode(iv),
+  };
+}
+
+export async function decryptGroupMediaBytes(input: {
+  groupId: string;
+  myUid: string;
+  senderUid: string;
+  keyVersion: number;
+  iv: string;
+  cipherBytes: Uint8Array;
+  mime: string;
+  kind: 'image' | 'voice';
+  groupKeys?: GroupKeyEnvelope[];
+}): Promise<Blob | null> {
+  if (!isWebCryptoSupported()) return null;
+  try {
+    const aesKey = await resolveGroupEpochKeyFromEnvelopes({
+      groupId: input.groupId,
+      myUid: input.myUid,
+      keyVersion: input.keyVersion,
+      groupKeys: input.groupKeys,
+    });
+    if (!aesKey) return null;
+    const iv = b64urlDecode(input.iv);
+    const aad = new TextEncoder().encode(`group-media|${input.groupId}|v${input.keyVersion}|${input.senderUid}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      aesKey,
+      input.cipherBytes as BufferSource
+    );
+    return new Blob([plainBuf], { type: sanitizeGroupMediaMime(input.mime, input.kind) });
+  } catch {
+    return null;
+  }
+}

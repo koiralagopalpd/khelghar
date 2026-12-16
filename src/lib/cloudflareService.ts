@@ -1,4 +1,4 @@
-import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupQuotaInfo, GroupRoomInvite, GroupRoomKeyEnvelope, GroupRoomMember, GroupRoomMsg, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, StatusItem, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
+import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupLeaderboardEntry, GroupQuotaInfo, GroupRoomInvite, GroupRoomKeyEnvelope, GroupRoomMember, GroupRoomMsg, GroupRoomReaction, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, StatusItem, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken, notifyWsSessionRevoked } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
 import { createAndUploadE2eeBackup, decryptPrivatePayload, decryptSavedNote, decryptScheduledForSender, type E2eeEnvelopeMeta, type EcPublicJwk, encryptPrivatePayload, encryptSavedNote, encryptScheduledPayload, ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus, isWebCryptoSupported } from './e2ee';
@@ -389,7 +389,7 @@ export function sendGameTableSignal(roomId:string,payload:Record<string,unknown>
  if(!ws||ws.readyState!==WebSocket.OPEN)return false;
  try{ws.send(JSON.stringify(payload));return true;}catch{return false;}
 }
-export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;const spectators:string[]=Array.isArray((room?.gameState as any)?._spectatorUids)?(room?.gameState as any)._spectatorUids:[];return !!room&&(room.playerUids.includes(uid)||spectators.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;void buildAuthenticatedWsUrl('/ws/'+encodeURIComponent(id)).then((wsUrl)=>{if(!live)return;const ws=new WebSocket(wsUrl);socket=ws;activeRoomSockets.set(id,ws);ws.onopen=()=>{ws.send(JSON.stringify({type:'room:get'}));};ws.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='session:revoked'){live=false;try{ws.close();}catch{}notifyWsSessionRevoked();return;}if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}else if(packet.type==='room:rtc-signal'||packet.type==='room:mic-state'){try{window.dispatchEvent(new CustomEvent('khelghar:table-rtc',{detail:{roomId:id,...packet}}));}catch{}}}catch{}};ws.onclose=(event)=>{if(activeRoomSockets.get(id)===ws)activeRoomSockets.delete(id);if(event.code===4001){live=false;notifyWsSessionRevoked();return;}if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},5000);};ws.onerror=()=>ws.close();});};void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);if(socket&&activeRoomSockets.get(id)===socket)activeRoomSockets.delete(id);socket?.close();};}
+export function subscribeRoom(id:string,cb:(r:GameRoom|null)=>void,onChat?:(m:GroupRoomChatMessage)=>void):Unsubscribe{let live=true,socket:WebSocket|null=null,retry:ReturnType<typeof setTimeout>|null=null;const canView=(room:GameRoom|null)=>{const uid=getCurrentCloudflareUser()?.uid||'';const invite=(room?.gameState as any)?._invite;const spectators:string[]=Array.isArray((room?.gameState as any)?._spectatorUids)?(room?.gameState as any)._spectatorUids:[];return !!room&&(room.playerUids.includes(uid)||spectators.includes(uid)||(room.status==='waiting'&&invite?.toUid===uid));};const connect=()=>{if(!live)return;void buildAuthenticatedWsUrl('/ws/'+encodeURIComponent(id)).then((wsUrl)=>{if(!live)return;const ws=new WebSocket(wsUrl);socket=ws;activeRoomSockets.set(id,ws);ws.onopen=()=>{ws.send(JSON.stringify({type:'room:get'}));};ws.onmessage=(event)=>{try{const packet=JSON.parse(String(event.data));if(packet.type==='session:revoked'){live=false;try{ws.close();}catch{}notifyWsSessionRevoked();return;}if(packet.type==='room:state'){if(packet.room)roomCache.set(id,packet.room);else roomCache.delete(id);cb(packet.room||null);}else if(packet.type==='room:chat'&&packet.roomId===id&&onChat){onChat({...packet,createdAt:Number(packet.serverAt||Date.now())} as GroupRoomChatMessage);}else if(packet.type==='room:rtc-signal'||packet.type==='room:mic-state'){try{window.dispatchEvent(new CustomEvent('khelghar:table-rtc',{detail:{roomId:id,...packet}}));}catch{}}}catch{}};ws.onclose=(event)=>{if(activeRoomSockets.get(id)===ws)activeRoomSockets.delete(id);if(event.code===4001){live=false;notifyWsSessionRevoked();return;}if(live)retry=setTimeout(async()=>{if(!live)return;roomCache.delete(id);try{const latest=await getRoomById(id);if(!canView(latest)){live=false;cb(null);return;}connect();}catch{if(live)retry=setTimeout(connect,10000);}},3000);};ws.onerror=()=>ws.close();});};const forceResync=()=>{if(!live)return;if(retry){clearTimeout(retry);retry=null;}roomCache.delete(id);void getRoomById(id).then(room=>{if(!live)return;if(canView(room)){roomCache.set(id,room!);cb(room);if(!socket||socket.readyState!==WebSocket.OPEN){try{socket?.close();}catch{}connect();}else{try{socket.send(JSON.stringify({type:'room:get'}));}catch{try{socket.close();}catch{}connect();}}}else{cb(null);}}).catch(()=>{if(!socket||socket.readyState!==WebSocket.OPEN)connect();});};if(typeof window!=='undefined'){window.addEventListener('online',forceResync);window.addEventListener('khelghar:force-resync',forceResync);}void getRoomById(id).then(room=>{if(canView(room)){roomCache.set(id,room!);cb(room);connect();}else{cb(null);}}).catch(()=>{connect();});return()=>{live=false;if(retry)clearTimeout(retry);if(typeof window!=='undefined'){window.removeEventListener('online',forceResync);window.removeEventListener('khelghar:force-resync',forceResync);}if(socket&&activeRoomSockets.get(id)===socket)activeRoomSockets.delete(id);socket?.close();};}
 export function subscribeMyActiveRooms(uid:string,cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>{const forfeited:string[]=Array.isArray((x.gameState as any)?._forfeitedUids)?(x.gameState as any)._forfeitedUids:[];return x.playerUids.includes(uid)&&!forfeited.includes(uid)&&(x.status==='playing'||x.status==='waiting')&&(x.gameState as any)?._roomControl?.phase!=='dismissed';}).sort((a,b)=>toMillis(b.updatedAt)-toMillis(a.updatedAt)));},undefined,15000,{pauseWhenHidden:true,refreshEvents:['khelghar:rooms-refresh','khelghar:notifications-refresh']});}
 export function subscribePublicWaitingRooms(cb:(r:GameRoom[])=>void):Unsubscribe{return poll(async()=>{const r=await api<{items:GameRoom[]}>('/data/rooms');cb(r.items.filter(x=>x.isPublic&&x.status==='waiting').sort((a,b)=>toMillis(b.createdAt)-toMillis(a.createdAt)).slice(0,15));},undefined,60000);}
 export async function recordMatchResult(p:{uid:string;gameType:GameType;won:boolean;roomId?:string}):Promise<number>{const id=p.roomId?p.roomId+'_'+p.uid:crypto.randomUUID();if(p.roomId)await new Promise(resolve=>setTimeout(resolve,350));let lastError:unknown;for(let attempt=0;attempt<(p.roomId?5:1);attempt++){try{const r=await api<{points:number}>('/data/scoreClaims','POST',{claim:{id,uid:p.uid,roomId:p.roomId||'',gameType:p.gameType,won:p.won}});return r.points;}catch(error){lastError=error;if(!p.roomId||attempt===4)break;await new Promise(resolve=>setTimeout(resolve,300));}}throw lastError instanceof Error?lastError:new Error('Score could not be saved');}
@@ -698,6 +698,7 @@ export interface GroupRoomDetailResponse{
  members:GroupRoomMember[];
  invites:GroupRoomInvite[];
  messages:GroupRoomMsg[];
+ reactions?:GroupRoomReaction[];
  activeGameRoom:GameRoom|null;
  onlineUids?:string[];
  groupKeys?:GroupRoomKeyEnvelope[];
@@ -743,12 +744,59 @@ export async function kickGroupMember(groupId:string,targetUid:string):Promise<G
  return api('/group-rooms/'+encodeURIComponent(groupId)+'/kick','POST',{targetUid});
 }
 
+export async function setGroupMemberCohost(groupId:string,targetUid:string,cohost:boolean):Promise<GroupRoomDetailResponse&{ok:boolean}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/role','POST',{targetUid,cohost});
+}
+
 export async function deleteSocialGroupRoom(groupId:string):Promise<{ok:boolean}>{
  return api('/group-rooms/'+encodeURIComponent(groupId),'DELETE');
 }
 
-export async function sendSocialGroupChat(groupId:string,text:string,kind:'text'|'quick'='text',encrypted=false):Promise<{ok:boolean;message:GroupRoomMsg}>{
- return api('/group-rooms/'+encodeURIComponent(groupId)+'/chat','POST',{text,kind,encrypted});
+export async function sendSocialGroupChat(groupId:string,text:string,kind:'text'|'quick'='text',encrypted=false,mediaId?:string):Promise<{ok:boolean;message:GroupRoomMsg}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/chat','POST',{text,kind,encrypted,...(mediaId?{mediaId}:{})});
+}
+
+export async function uploadGroupEncryptedMedia(groupId:string,cipherBlob:Blob):Promise<{ok:boolean;mediaId:string}>{
+ let childToken='';
+ try{childToken=sessionStorage.getItem('gchautari.childSession')||'';}catch{}
+ const accessToken=getCloudflareAccessToken();
+ const res=await fetch(apiUrl('/api/group-rooms/'+encodeURIComponent(groupId)+'/media'),{
+  method:'POST',
+  credentials:'include',
+  headers:{
+   'content-type':'application/octet-stream',
+   ...(accessToken?{Authorization:'Bearer '+accessToken}:{}),
+   ...(childToken?{'x-child-session':childToken}:{}),
+  },
+  body:cipherBlob,
+ });
+ const data=await res.json().catch(()=>({}));
+ if(!res.ok)throw new Error(data.error||'मिडिया अपलोड गर्न सकिएन।');
+ return data as {ok:boolean;mediaId:string};
+}
+
+export async function fetchGroupEncryptedMediaBytes(groupId:string,mediaId:string):Promise<Uint8Array>{
+ let childToken='';
+ try{childToken=sessionStorage.getItem('gchautari.childSession')||'';}catch{}
+ const accessToken=getCloudflareAccessToken();
+ const res=await fetch(apiUrl('/api/group-rooms/'+encodeURIComponent(groupId)+'/media/'+encodeURIComponent(mediaId)),{
+  credentials:'include',
+  cache:'force-cache',
+  headers:{
+   ...(accessToken?{Authorization:'Bearer '+accessToken}:{}),
+   ...(childToken?{'x-child-session':childToken}:{}),
+  },
+ });
+ if(!res.ok)throw new Error('मिडिया लोड गर्न सकिएन।');
+ return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function reactGroupMessage(groupId:string,msgId:string,emoji:string):Promise<{ok:boolean;msgId:string;msgReactions:GroupRoomReaction[]}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/react','POST',{msgId,emoji});
+}
+
+export async function getGroupWeeklyLeaderboard(groupId:string):Promise<{weekStartMs:number;entries:GroupLeaderboardEntry[]}>{
+ return api('/group-rooms/'+encodeURIComponent(groupId)+'/leaderboard');
 }
 
 export async function setSocialGroupMic(groupId:string,micOn:boolean):Promise<{ok:boolean;micOn:boolean}>{

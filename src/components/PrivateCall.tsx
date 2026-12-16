@@ -46,7 +46,10 @@ import {
   MUSIC_CALL_BITRATE_BPS,
   VOICE_CALL_BITRATE_BPS,
   applyAudioSenderEncoding,
+  getNetworkQualityDisplayNe,
   setLocalDescriptionWithOpusTuning,
+  useNetworkOnlineStatus,
+  useRtcNetworkQuality,
 } from "../lib/webrtcAudio";
 
 declare global {
@@ -568,6 +571,12 @@ export const PrivateCall: React.FC<{
   const [showGamePicker, setShowGamePicker] = useState(false);
   const [startingGame, setStartingGame] = useState(false);
 
+  const { online: netOnline } = useNetworkOnlineStatus();
+  const { quality: rtcQuality, rttMs: rtcRttMs } = useRtcNetworkQuality(
+    () => (peerRef.current ? [peerRef.current] : []),
+    phase === "connected"
+  );
+
   const callContainerRef = useRef<HTMLDivElement | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
@@ -734,6 +743,7 @@ export const PrivateCall: React.FC<{
       void pollCallInbox(currentUser.uid);
       const pc = peerRef.current;
       if (pc && pc.iceConnectionState !== "connected" && pc.iceConnectionState !== "completed") {
+        setNotice("नेटवर्क फर्कियो — कल पुनः जडान हुँदैछ…");
         scheduleIceRecoveryRef.current?.(true);
       }
     };
@@ -2800,7 +2810,18 @@ export const PrivateCall: React.FC<{
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold">{peerLabel}</div>
-                      <div className="text-xs font-medium text-emerald-300 tabular-nums">{phaseLabel}</div>
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-300 tabular-nums">
+                        <span>{phaseLabel}</span>
+                        {(phase === "connected" || !netOnline) && (() => {
+                          const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : "offline");
+                          return (
+                            <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${nq.textClass}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
+                              <span>{nq.label}</span>
+                            </span>
+                          );
+                        })()}
+                      </div>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2" onClick={(e) => e.stopPropagation()}>
@@ -2879,6 +2900,19 @@ export const PrivateCall: React.FC<{
                             ? "तपाईंको Screen Share हुँदैछ"
                             : "G Chautari सुरक्षित कल"}
                       </span>
+                      {(phase === "connected" || !netOnline) && (() => {
+                        const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : "offline");
+                        return (
+                          <span
+                            className={`ml-1 inline-flex items-center gap-1 border-l border-white/15 pl-1.5 text-[10px] font-semibold ${nq.textClass}`}
+                            title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : "नेटवर्क अवस्था"}
+                          >
+                            <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
+                            <span>{nq.label}</span>
+                            {netOnline && rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {showVideoStage ? (

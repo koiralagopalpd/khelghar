@@ -9,7 +9,9 @@ import {
   LocalMicVadController,
   applyAudioSenderEncoding,
   createLocalMicVadController,
+  getNetworkQualityDisplayNe,
   setLocalDescriptionWithOpusTuning,
+  useRtcNetworkQuality,
 } from '../lib/webrtcAudio';
 import type { GameRoom } from '../types/game';
 
@@ -371,6 +373,39 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   }, [vadEnabled]);
 
   const hasAudio = micOn || Object.keys(remoteStreams).length > 0;
+  const { quality: rtcQuality, rttMs: rtcRttMs } = useRtcNetworkQuality(
+    () => Array.from(pcsRef.current.values()).map((e) => e.pc),
+    hasAudio
+  );
+
+  useEffect(() => {
+    const onBackOnline = () => {
+      void loadIceServers();
+      for (const [peerUid, entry] of pcsRef.current.entries()) {
+        if (
+          entry.pc.iceConnectionState !== 'connected' &&
+          entry.pc.iceConnectionState !== 'completed'
+        ) {
+          void (async () => {
+            try {
+              entry.makingOffer = true;
+              const offer = await entry.pc.createOffer({ iceRestart: true });
+              await setLocalDescriptionWithOpusTuning(entry.pc, offer, {
+                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
+              });
+              void applyAudioSenderEncoding(entry.pc, GROUP_VOICE_BITRATE_BPS);
+              sendSignal(peerUid, 'offer', entry.pc.localDescription);
+            } catch {
+            } finally {
+              entry.makingOffer = false;
+            }
+          })();
+        }
+      }
+    };
+    window.addEventListener('online', onBackOnline);
+    return () => window.removeEventListener('online', onBackOnline);
+  }, [loadIceServers, sendSignal]);
   useEffect(() => {
     const bridge = (window as unknown as {
       GChautariAndroid?: {
@@ -540,6 +575,20 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         )}
 
         <div className="flex items-center gap-1.5">
+          {hasAudio && (() => {
+            const nq = getNetworkQualityDisplayNe(rtcQuality);
+            return (
+              <div
+                className={`flex items-center gap-1 rounded-2xl border border-white/15 bg-[#141E2B]/95 px-2.5 py-2 text-[10px] font-bold shadow-lg backdrop-blur-sm ${nq.textClass}`}
+                title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
+                <span>{nq.label}</span>
+                {rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
+              </div>
+            );
+          })()}
+
           {micOn && (
             <button
               type="button"

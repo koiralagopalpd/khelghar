@@ -62,7 +62,7 @@ export interface SocialGroupRoom {
 
 export interface GroupRoomMember {
   uid: string;
-  role: 'host' | 'member';
+  role: 'host' | 'cohost' | 'member';
   micOn: boolean;
   joinedAt: number;
   username: string;
@@ -107,8 +107,27 @@ export interface GroupRoomMsg {
   senderUid: string;
   senderName: string;
   text: string;
-  kind: 'text' | 'quick';
+  kind: 'text' | 'quick' | 'system';
+  mediaKey?: string;
   createdAt: number;
+}
+
+export interface GroupRoomReaction {
+  msgId: string;
+  uid: string;
+  emoji: string;
+}
+
+export interface GroupLeaderboardEntry {
+  uid: string;
+  role: 'host' | 'cohost' | 'member';
+  displayName: string;
+  username: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  weeklyPoints: number;
+  weeklyWins: number;
+  weeklyGames: number;
 }
 
 export interface GroupQuotaInfo {

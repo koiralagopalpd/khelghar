@@ -27,13 +27,17 @@ async function ensureGroupRoomsSchema(db:D1Database){
  await db.prepare("CREATE TABLE IF NOT EXISTS group_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, max_members INTEGER NOT NULL DEFAULT 4, active_game_room_id TEXT NOT NULL DEFAULT '', key_version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
  try{await db.prepare("ALTER TABLE group_rooms ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
  await db.prepare("CREATE INDEX IF NOT EXISTS group_rooms_host_idx ON group_rooms(host_uid,updated_at DESC)").run();
- await db.prepare("CREATE TABLE IF NOT EXISTS group_room_members (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', mic_on INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,uid))").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_members (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'member', is_cohost INTEGER NOT NULL DEFAULT 0, mic_on INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,uid))").run();
+ try{await db.prepare("ALTER TABLE group_room_members ADD COLUMN is_cohost INTEGER NOT NULL DEFAULT 0").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_members_uid_idx ON group_room_members(uid,joined_at DESC)").run();
  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_invites (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, from_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, to_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, responded_at INTEGER)").run();
  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_group_idx ON group_room_invites(group_id,status,expires_at)").run();
  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_invites_to_idx ON group_room_invites(to_uid,status,expires_at)").run();
- await db.prepare("CREATE TABLE IF NOT EXISTS group_room_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_name TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', created_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_name TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', media_key TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)").run();
+ try{await db.prepare("ALTER TABLE group_room_messages ADD COLUMN media_key TEXT NOT NULL DEFAULT ''").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_messages_group_idx ON group_room_messages(group_id,created_at DESC)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS group_room_reactions (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, msg_id TEXT NOT NULL REFERENCES group_room_messages(id) ON DELETE CASCADE, uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(msg_id,uid))").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS group_room_reactions_group_idx ON group_room_reactions(group_id,msg_id)").run();
  await db.prepare("CREATE TABLE IF NOT EXISTS group_room_keys (group_id TEXT NOT NULL REFERENCES group_rooms(id) ON DELETE CASCADE, key_version INTEGER NOT NULL, target_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, sender_public_jwk TEXT NOT NULL, wrapped_key TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(group_id,key_version,target_uid))").run();
  await db.prepare("CREATE INDEX IF NOT EXISTS group_room_keys_target_idx ON group_room_keys(target_uid,group_id,key_version)").run();
  await db.prepare("CREATE TABLE IF NOT EXISTS user_group_quotas (uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE, custom_max_groups INTEGER, requested_extra_groups INTEGER NOT NULL DEFAULT 0, request_note TEXT NOT NULL DEFAULT '', request_status TEXT NOT NULL DEFAULT 'none', requested_at INTEGER, reviewed_at INTEGER)").run();
@@ -595,15 +599,23 @@ async function postGroupSystemMessage(env:Env,groupId:string,text:string,dedupeI
    return Array.isArray(data?.onlineUids)?data.onlineUids.map((x:any)=>String(x)):[];
   }catch{return[];}
  }
+ const ALLOWED_GROUP_REACTIONS=new Set(["❤️","🔥","😂","👍","🙏"]);
+ async function deleteGroupMediaKeys(env:Env,keys:string[]){
+  if(!env.CHAT_MEDIA||!keys.length)return;
+  for(const k of keys){
+   if(k)await env.CHAT_MEDIA.delete(k).catch(()=>{});
+  }
+ }
  async function loadLiveGroupSnapshot(env:Env,groupId:string,forUid?:string){
   await ensureGroupRoomsSchema(env.DB);
   await ensureE2eeSchema(env.DB);
   const room=await env.DB.prepare("SELECT id,name,host_uid AS hostUid,max_members AS maxMembers,active_game_room_id AS activeGameRoomId,COALESCE(key_version,1) AS keyVersion,created_at AS createdAt,updated_at AS updatedAt FROM group_rooms WHERE id=?").bind(groupId).first<any>();
   if(!room)return null;
-  const [membersRes,invitesRes,msgsRes,onlineUids,myKeysRes]=await Promise.all([
-   env.DB.prepare("SELECT gm.uid,gm.role,gm.mic_on AS micOn,gm.joined_at AS joinedAt,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt,ek.public_jwk AS e2eePublicJwk,ek.fingerprint AS e2eeFingerprint FROM group_room_members gm JOIN users u ON u.uid=gm.uid LEFT JOIN user_e2ee_keys ek ON ek.uid=gm.uid WHERE gm.group_id=? ORDER BY CASE WHEN gm.role='host' THEN 0 ELSE 1 END,gm.joined_at ASC").bind(groupId).all<any>(),
+  const [membersRes,invitesRes,msgsRes,reactionsRes,onlineUids,myKeysRes]=await Promise.all([
+   env.DB.prepare("SELECT gm.uid,gm.role,COALESCE(gm.is_cohost,0) AS isCohost,gm.mic_on AS micOn,gm.joined_at AS joinedAt,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt,ek.public_jwk AS e2eePublicJwk,ek.fingerprint AS e2eeFingerprint FROM group_room_members gm JOIN users u ON u.uid=gm.uid LEFT JOIN user_e2ee_keys ek ON ek.uid=gm.uid WHERE gm.group_id=? ORDER BY CASE WHEN gm.role='host' THEN 0 WHEN COALESCE(gm.is_cohost,0)=1 THEN 1 ELSE 2 END,gm.joined_at ASC").bind(groupId).all<any>(),
    env.DB.prepare("SELECT gi.id,gi.group_id AS groupId,gi.from_uid AS fromUid,gi.to_uid AS toUid,gi.status,gi.expires_at AS expiresAt,gi.created_at AS createdAt,u.username AS toUsername,u.display_name AS toDisplayName,u.avatar_color AS toAvatarColor,u.avatar_url AS toAvatarUrl FROM group_room_invites gi JOIN users u ON u.uid=gi.to_uid WHERE gi.group_id=? AND gi.status='pending' AND gi.expires_at>? ORDER BY gi.created_at ASC").bind(groupId,Date.now()).all<any>(),
-   env.DB.prepare("SELECT id,group_id AS groupId,sender_uid AS senderUid,sender_name AS senderName,text,kind,created_at AS createdAt FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 80").bind(groupId).all<any>(),
+   env.DB.prepare("SELECT id,group_id AS groupId,sender_uid AS senderUid,sender_name AS senderName,text,kind,media_key AS mediaKey,created_at AS createdAt FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 80").bind(groupId).all<any>(),
+   env.DB.prepare("SELECT msg_id AS msgId,uid,emoji FROM group_room_reactions WHERE group_id=?").bind(groupId).all<any>(),
    getGroupOnlineUids(env,groupId),
    forUid?env.DB.prepare("SELECT key_version AS keyVersion,sender_uid AS senderUid,sender_public_jwk AS senderPublicJwk,wrapped_key AS wrappedKey,iv FROM group_room_keys WHERE group_id=? AND target_uid=? ORDER BY key_version ASC").bind(groupId,forUid).all<any>():Promise.resolve({results:[]})
   ]);
@@ -636,10 +648,12 @@ async function postGroupSystemMessage(env:Env,groupId:string,text:string,dedupeI
    members:(membersRes.results||[]).map((m:any)=>{
     let parsedJwk:any=null;
     try{if(m.e2eePublicJwk)parsedJwk=validateEcPublicJwk(JSON.parse(String(m.e2eePublicJwk)));}catch{parsedJwk=null;}
-    return{...m,micOn:Number(m.micOn||0)===1,e2eePublicJwk:parsedJwk};
+    const effectiveRole=m.role==="host"?"host":Number(m.isCohost||0)===1?"cohost":"member";
+    return{...m,role:effectiveRole,micOn:Number(m.micOn||0)===1,e2eePublicJwk:parsedJwk};
    }),
    invites:invitesRes.results||[],
    messages:(msgsRes.results||[]).reverse(),
+   reactions:(reactionsRes.results||[]).map((r:any)=>({msgId:String(r.msgId),uid:String(r.uid),emoji:String(r.emoji)})),
    activeGameRoom,
    onlineUids,
    ...(forUid?{groupKeys:(myKeysRes.results||[]).map((k:any)=>{
@@ -1325,7 +1339,7 @@ export default {
         if(nextHost?.uid){
           transferredGroupIds.push(String(grp.id));
           groupStatements.push(
-            env.DB.prepare("UPDATE group_room_members SET role='host' WHERE group_id=? AND uid=?").bind(grp.id,nextHost.uid),
+            env.DB.prepare("UPDATE group_room_members SET role='host',is_cohost=0 WHERE group_id=? AND uid=?").bind(grp.id,nextHost.uid),
             env.DB.prepare("UPDATE group_rooms SET host_uid=?,key_version=COALESCE(key_version,1)+1,updated_at=? WHERE id=?").bind(nextHost.uid,delNow,grp.id)
           );
         }
@@ -3192,27 +3206,64 @@ export default {
         const snapUser=await loadGroupSnapshot(groupId,user.uid);
         return json({ok:true,accepted:true,...(snapUser||{})});
       }
-      const memberRow=await env.DB.prepare("SELECT role,mic_on AS micOn FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
+      const memberRow=await env.DB.prepare("SELECT role,COALESCE(is_cohost,0) AS isCohost,mic_on AS micOn FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid).first<any>();
       if(!memberRow)return json({error:"निमन्त्रणा स्वीकार नगरी Group Room भित्र पस्न मिल्दैन।"},403);
+      const isHost=memberRow.role==="host";
+      const isPrivileged=isHost||Number(memberRow.isCohost||0)===1;
       if(!gAction&&req.method==="GET"){
         const snap=await loadGroupSnapshot(groupId,user.uid);
         if(!snap)return json({error:"Group Room भेटिएन।"},404);
         return json(snap);
       }
       if(!gAction&&req.method==="DELETE"){
-        if(memberRow.role!=="host")return json({error:"Group Room मेटाउने अधिकार Host सँग मात्र छ।"},403);
-        const grpRow=await env.DB.prepare("SELECT active_game_room_id AS activeGameRoomId FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+        if(!isHost)return json({error:"Group Room मेटाउने अधिकार Host सँग मात्र छ।"},403);
+        const [grpRow,mediaRows]=await Promise.all([
+          env.DB.prepare("SELECT active_game_room_id AS activeGameRoomId FROM group_rooms WHERE id=?").bind(groupId).first<any>(),
+          env.DB.prepare("SELECT media_key AS mediaKey FROM group_room_messages WHERE group_id=? AND media_key<>''").bind(groupId).all<any>()
+        ]);
         const activeId=String(grpRow?.activeGameRoomId||"");
         if(activeId){
           await env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(activeId)).fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});
           await env.DB.prepare("DELETE FROM game_rooms WHERE id=?").bind(activeId).run();
         }
+        await deleteGroupMediaKeys(env,(mediaRows.results||[]).map((r:any)=>String(r.mediaKey||"")).filter(Boolean));
         await broadcastGroup(groupId,{type:"group:deleted",groupId});
         await env.DB.prepare("DELETE FROM group_rooms WHERE id=?").bind(groupId).run();
         return json({ok:true});
       }
+      if(gAction==="leaderboard"&&req.method==="GET"){
+        const weekStartMs=now-7*24*60*60*1000;
+        const rows=await env.DB.prepare("SELECT gm.uid,gm.role,COALESCE(gm.is_cohost,0) AS isCohost,u.display_name AS displayName,u.username,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,COALESCE(SUM(sc.points),0) AS weeklyPoints,COALESCE(SUM(CASE WHEN sc.won=1 THEN 1 ELSE 0 END),0) AS weeklyWins,COUNT(sc.id) AS weeklyGames FROM group_room_members gm JOIN users u ON u.uid=gm.uid LEFT JOIN score_claims sc ON sc.uid=gm.uid AND sc.created_at>=? WHERE gm.group_id=? GROUP BY gm.uid,gm.role,gm.is_cohost,u.display_name,u.username,u.avatar_color,u.avatar_url,gm.joined_at ORDER BY weeklyPoints DESC,weeklyWins DESC,gm.joined_at ASC").bind(weekStartMs,groupId).all<any>();
+        const entries=(rows.results||[]).map((r:any)=>({
+          uid:String(r.uid),
+          role:r.role==="host"?"host":Number(r.isCohost||0)===1?"cohost":"member",
+          displayName:String(r.displayName||r.username||"सदस्य"),
+          username:String(r.username||""),
+          avatarColor:String(r.avatarColor||"#059669"),
+          avatarUrl:r.avatarUrl?String(r.avatarUrl):undefined,
+          weeklyPoints:Number(r.weeklyPoints||0),
+          weeklyWins:Number(r.weeklyWins||0),
+          weeklyGames:Number(r.weeklyGames||0),
+        }));
+        return json({weekStartMs,entries});
+      }
+      if(gAction==="role"&&req.method==="POST"){
+        if(!isHost)return json({error:"Co-Host बनाउने वा हटाउने अधिकार Host सँग मात्र छ।"},403);
+        const b=await req.json().catch(()=>({})) as any;
+        const targetUid=String(b.targetUid||"").trim();
+        const makeCohost=Boolean(b.cohost);
+        if(!targetUid||targetUid===user.uid)return json({error:"मान्य सदस्य छान्नुहोस्।"},400);
+        const targetRow=await env.DB.prepare("SELECT role FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,targetUid).first<any>();
+        if(!targetRow)return json({error:"सदस्य यो Group मा भेटिएनन्।"},404);
+        if(targetRow.role==="host")return json({error:"Host को भूमिका परिवर्तन गर्न मिल्दैन।"},400);
+        await env.DB.prepare("UPDATE group_room_members SET is_cohost=?,role='member' WHERE group_id=? AND uid=?").bind(makeCohost?1:0,groupId,targetUid).run();
+        const snapBroadcast=await loadGroupSnapshot(groupId);
+        if(snapBroadcast)await broadcastGroup(groupId,{type:"group:state",...snapBroadcast});
+        const snapUser=await loadGroupSnapshot(groupId,user.uid);
+        return json({ok:true,...(snapUser||{})});
+      }
       if(gAction==="invite"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"साथीलाई निमन्त्रणा पठाउने अधिकार Host सँग मात्र छ।"},403);
+        if(!isPrivileged)return json({error:"साथीलाई निमन्त्रणा पठाउने अधिकार Host वा Co-Host सँग मात्र छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const targetUid=String(b.targetUid||"").trim();
         if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
@@ -3238,7 +3289,7 @@ export default {
         return json({ok:true,inviteId,expiresAt,...(snapUser||{})});
       }
       if(gAction==="cancel-invite"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"Host ले मात्र निमन्त्रणा रद्द गर्न मिल्छ।"},403);
+        if(!isPrivileged)return json({error:"Host वा Co-Host ले मात्र निमन्त्रणा रद्द गर्न मिल्छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const inviteId=String(b.inviteId||"").trim();
         await env.DB.prepare("UPDATE group_room_invites SET status='cancelled',responded_at=? WHERE id=? AND group_id=? AND status='pending'").bind(now,inviteId,groupId).run();
@@ -3254,15 +3305,19 @@ export default {
           env.DB.prepare("DELETE FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,user.uid),
           env.DB.prepare("DELETE FROM group_room_keys WHERE group_id=? AND target_uid=?").bind(groupId,user.uid)
         ]);
-        const remaining=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? ORDER BY joined_at ASC").bind(groupId).all<any>();
+        const remaining=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? ORDER BY COALESCE(is_cohost,0) DESC,joined_at ASC").bind(groupId).all<any>();
         const list=remaining.results||[];
         if(!list.length){
-          const grpRow=await env.DB.prepare("SELECT active_game_room_id AS activeGameRoomId FROM group_rooms WHERE id=?").bind(groupId).first<any>();
+          const [grpRow,mediaRows]=await Promise.all([
+            env.DB.prepare("SELECT active_game_room_id AS activeGameRoomId FROM group_rooms WHERE id=?").bind(groupId).first<any>(),
+            env.DB.prepare("SELECT media_key AS mediaKey FROM group_room_messages WHERE group_id=? AND media_key<>''").bind(groupId).all<any>()
+          ]);
           const activeId=String(grpRow?.activeGameRoomId||"");
           if(activeId){
             await env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(activeId)).fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});
             await env.DB.prepare("DELETE FROM game_rooms WHERE id=?").bind(activeId).run();
           }
+          await deleteGroupMediaKeys(env,(mediaRows.results||[]).map((r:any)=>String(r.mediaKey||"")).filter(Boolean));
           await broadcastGroup(groupId,{type:"group:deleted",groupId,closeUid:user.uid});
           await env.DB.prepare("DELETE FROM group_rooms WHERE id=?").bind(groupId).run();
           return json({ok:true,deleted:true});
@@ -3270,7 +3325,7 @@ export default {
         if(memberRow.role==="host"){
           const newHostUid=String(list[0].uid);
           await env.DB.batch([
-            env.DB.prepare("UPDATE group_room_members SET role='host' WHERE group_id=? AND uid=?").bind(groupId,newHostUid),
+            env.DB.prepare("UPDATE group_room_members SET role='host',is_cohost=0 WHERE group_id=? AND uid=?").bind(groupId,newHostUid),
             env.DB.prepare("UPDATE group_rooms SET host_uid=?,key_version=COALESCE(key_version,1)+1,updated_at=? WHERE id=?").bind(newHostUid,now,groupId)
           ]);
         }else{
@@ -3281,10 +3336,14 @@ export default {
         return json({ok:true});
       }
       if(gAction==="kick"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"सदस्य हटाउने अधिकार Host सँग मात्र छ।"},403);
+        if(!isPrivileged)return json({error:"सदस्य हटाउने अधिकार Host वा Co-Host सँग मात्र छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const targetUid=String(b.targetUid||"").trim();
         if(!targetUid||targetUid===user.uid)return json({error:"आफैँलाई हटाउन 'Group छोड्नुहोस्' प्रयोग गर्नुहोस्।"},400);
+        const targetMemberRow=await env.DB.prepare("SELECT role,COALESCE(is_cohost,0) AS isCohost FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,targetUid).first<any>();
+        if(!targetMemberRow)return json({error:"सदस्य भेटिएनन्।"},404);
+        if(targetMemberRow.role==="host")return json({error:"Group Host लाई हटाउन मिल्दैन।"},403);
+        if(!isHost&&Number(targetMemberRow.isCohost||0)===1)return json({error:"Co-Host लाई हटाउने अधिकार Host सँग मात्र छ।"},403);
         const kickedProfile=await env.DB.prepare("SELECT display_name AS displayName,username FROM users WHERE uid=?").bind(targetUid).first<any>();
         const kickedName=String(kickedProfile?.displayName||kickedProfile?.username||"सदस्य");
         await handleMemberLeftGroupGame(env,groupId,targetUid,kickedName);
@@ -3341,6 +3400,51 @@ export default {
           }).filter((k:any)=>k.senderPublicJwk&&k.wrappedKey&&k.iv)
         });
       }
+      if(gAction==="media"&&req.method==="POST"&&gParts.length===2){
+        if(!env.CHAT_MEDIA)return json({error:"मिडिया भण्डारण उपलब्ध छैन।"},503);
+        const declaredSize=Number(req.headers.get("content-length")||0);
+        if(!req.body||declaredSize>6*1024*1024)return json({error:"मिडियाको अधिकतम आकार ६ MB मात्र हुनुपर्छ।"},413);
+        const mediaId=crypto.randomUUID();
+        const mediaKey=`group-chat/${groupId}/${mediaId}`;
+        const putObj=await env.CHAT_MEDIA.put(mediaKey,req.body,{httpMetadata:{contentType:"application/octet-stream"},customMetadata:{groupId,senderUid:user.uid}});
+        const actualSize=Number(putObj?.size??declaredSize);
+        if(!putObj||actualSize<=0||actualSize>6*1024*1024){
+          await env.CHAT_MEDIA.delete(mediaKey).catch(()=>{});
+          return json({error:"मिडियाको अधिकतम आकार ६ MB मात्र हुनुपर्छ।"},413);
+        }
+        return json({ok:true,mediaId});
+      }
+      if(gAction==="media"&&req.method==="GET"&&gParts.length===3){
+        if(!env.CHAT_MEDIA)return new Response("Unavailable",{status:404});
+        const mediaId=safeDecodeUriComponent(gParts[2]||"")||"";
+        if(!/^[a-f0-9-]{36}$/i.test(mediaId))return new Response("Not found",{status:404});
+        const mediaKey=`group-chat/${groupId}/${mediaId}`;
+        const obj=await env.CHAT_MEDIA.get(mediaKey);
+        if(!obj)return new Response("Not found",{status:404});
+        const headers=new Headers();
+        headers.set("content-type","application/octet-stream");
+        headers.set("x-content-type-options","nosniff");
+        headers.set("cache-control","private, max-age=3600");
+        return new Response(obj.body,{headers});
+      }
+      if(gAction==="react"&&req.method==="POST"){
+        const b=await req.json().catch(()=>({})) as any;
+        const msgId=String(b.msgId||"").trim();
+        const emoji=String(b.emoji||"").trim();
+        if(!msgId||!ALLOWED_GROUP_REACTIONS.has(emoji))return json({error:"मान्य प्रतिक्रिया इमोजी छान्नुहोस्।"},400);
+        const msgRow=await env.DB.prepare("SELECT id FROM group_room_messages WHERE id=? AND group_id=?").bind(msgId,groupId).first<any>();
+        if(!msgRow)return json({error:"सन्देश भेटिएन।"},404);
+        const existing=await env.DB.prepare("SELECT emoji FROM group_room_reactions WHERE msg_id=? AND uid=?").bind(msgId,user.uid).first<any>();
+        if(existing&&String(existing.emoji)===emoji){
+          await env.DB.prepare("DELETE FROM group_room_reactions WHERE msg_id=? AND uid=?").bind(msgId,user.uid).run();
+        }else{
+          await env.DB.prepare("INSERT INTO group_room_reactions(group_id,msg_id,uid,emoji,created_at) VALUES(?,?,?,?,?) ON CONFLICT(msg_id,uid) DO UPDATE SET emoji=excluded.emoji,created_at=excluded.created_at").bind(groupId,msgId,user.uid,emoji,now).run();
+        }
+        const msgReactsRes=await env.DB.prepare("SELECT msg_id AS msgId,uid,emoji FROM group_room_reactions WHERE group_id=? AND msg_id=?").bind(groupId,msgId).all<any>();
+        const msgReactions=(msgReactsRes.results||[]).map((r:any)=>({msgId:String(r.msgId),uid:String(r.uid),emoji:String(r.emoji)}));
+        await broadcastGroup(groupId,{type:"group:reaction",groupId,msgId,msgReactions});
+        return json({ok:true,msgId,msgReactions});
+      }
       if(gAction==="chat"&&req.method==="POST"){
         const b=await req.json().catch(()=>({})) as any;
         const rawText=String(b.text||"").trim();
@@ -3348,12 +3452,12 @@ export default {
         if(!isEnc){
           return json({error:"Group Chat मा सुरक्षित E2EE सन्देश मात्र पठाउन मिल्छ।"},400);
         }
-        if(rawText.length>3000)return json({error:"सन्देश धेरै लामो भयो।"},400);
+        if(rawText.length>4500)return json({error:"सन्देश धेरै लामो भयो।"},400);
         let parsed:any;
         try{
           parsed=JSON.parse(rawText.slice("e2ee_grp_v1:".length));
         }catch{return json({error:"अवैध Group E2EE सन्देश।"},400);}
-        if(!parsed||parsed.v!==1||!Number.isInteger(parsed.kv)||parsed.kv<1||!/^[A-Za-z0-9_-]{14,24}$/.test(String(parsed.iv||""))||!/^[A-Za-z0-9_-]{8,2600}$/.test(String(parsed.ct||""))){
+        if(!parsed||parsed.v!==1||!Number.isInteger(parsed.kv)||parsed.kv<1||!/^[A-Za-z0-9_-]{14,24}$/.test(String(parsed.iv||""))||!/^[A-Za-z0-9_-]{8,4000}$/.test(String(parsed.ct||""))){
           return json({error:"अवैध Group E2EE सन्देश।"},400);
         }
         const roomKeyRow=await env.DB.prepare("SELECT COALESCE(key_version,1) AS keyVersion FROM group_rooms WHERE id=?").bind(groupId).first<any>();
@@ -3361,15 +3465,27 @@ export default {
         if(Number(parsed.kv)!==currentKeyVersion){
           return json({error:"Group को Encryption Key परिवर्तन भएको छ। कृपया सन्देश पुनः पठाउनुहोस्।",currentKeyVersion},409);
         }
+        const mediaIdRaw=String(b.mediaId||"").trim();
+        let mediaKey="";
+        if(mediaIdRaw){
+          if(!/^[a-f0-9-]{36}$/i.test(mediaIdRaw))return json({error:"अमान्य मिडिया पहिचान।"},400);
+          mediaKey=`group-chat/${groupId}/${mediaIdRaw}`;
+          if(env.CHAT_MEDIA){
+            const existsObj=await env.CHAT_MEDIA.head(mediaKey);
+            if(!existsObj)return json({error:"अपलोड गरिएको मिडिया भेटिएन।"},400);
+          }
+        }
         const validatedText="e2ee_grp_v1:"+JSON.stringify({v:1,kv:parsed.kv,iv:parsed.iv,ct:parsed.ct});
         const kind=b.kind==="quick"?"quick":"text";
         if(!validatedText)return json({error:"सन्देश खाली छ।"},400);
-        const msg={id:crypto.randomUUID(),groupId,senderUid:user.uid,senderName:String(user.displayName||user.username||"साथी").slice(0,40),text:validatedText,kind,createdAt:now};
+        const msg={id:crypto.randomUUID(),groupId,senderUid:user.uid,senderName:String(user.displayName||user.username||"साथी").slice(0,40),text:validatedText,kind,mediaKey,createdAt:now};
+        const prunedMediaRes=await env.DB.prepare("SELECT media_key AS mediaKey FROM group_room_messages WHERE group_id=? AND media_key<>'' AND id NOT IN (SELECT id FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 199)").bind(groupId,groupId).all<any>().catch(()=>({results:[]}));
         await env.DB.batch([
-          env.DB.prepare("INSERT INTO group_room_messages(id,group_id,sender_uid,sender_name,text,kind,created_at) VALUES(?,?,?,?,?,?,?)").bind(msg.id,groupId,msg.senderUid,msg.senderName,msg.text,msg.kind,now),
+          env.DB.prepare("INSERT INTO group_room_messages(id,group_id,sender_uid,sender_name,text,kind,media_key,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msg.id,groupId,msg.senderUid,msg.senderName,msg.text,msg.kind,mediaKey,now),
           env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId),
           env.DB.prepare("DELETE FROM group_room_messages WHERE group_id=? AND id NOT IN (SELECT id FROM group_room_messages WHERE group_id=? ORDER BY created_at DESC LIMIT 200)").bind(groupId,groupId)
         ]);
+        await deleteGroupMediaKeys(env,(prunedMediaRes.results||[]).map((r:any)=>String(r.mediaKey||"")).filter(Boolean));
         await broadcastGroup(groupId,{type:"group:chat",message:msg});
         return json({ok:true,message:msg});
       }
@@ -3382,7 +3498,7 @@ export default {
         return json({ok:true,micOn});
       }
       if(gAction==="start-game"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"खेलमा बोलाउने अधिकार Group Host सँग मात्र छ।"},403);
+        if(!isPrivileged)return json({error:"खेलमा बोलाउने अधिकार Group Host वा Co-Host सँग मात्र छ।"},403);
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const gameType=String(b.gameType||"");
@@ -3496,7 +3612,7 @@ export default {
         return json({ok:true,autoStarted:false,room:nextRoom,group:snapUser});
       }
       if(gAction==="begin-game"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"खेल सुरु गर्ने अधिकार Group Host सँग मात्र छ।"},403);
+        if(!isPrivileged)return json({error:"खेल सुरु गर्ने अधिकार Group Host वा Co-Host सँग मात्र छ।"},403);
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const snapBefore=await loadGroupSnapshot(groupId);
@@ -3521,7 +3637,7 @@ export default {
         const gameHub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(activeId));
         const actorName=String(user.displayName||user.username||"सदस्य");
         if(leaveMode==="dismiss"){
-          if(memberRow.role!=="host")return json({error:"सबैको लागि खेल बन्द गर्ने अधिकार Host सँग मात्र छ।"},403);
+          if(!isPrivileged)return json({error:"सबैको लागि खेल बन्द गर्ने अधिकार Host वा Co-Host सँग मात्र छ।"},403);
           const liveRes=await gameHub.fetch("https://room.internal/state").then(r=>r.json() as any).catch(()=>null);
           const liveRoom=liveRes?.room;
           if(liveRoom?.status==="playing"){
@@ -3559,7 +3675,7 @@ export default {
         return json({ok:true,room:nextRoom||null,group:snapAfter});
       }
       if(gAction==="clear-game"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"Host ले मात्र सक्रिय खेल हटाउन मिल्छ।"},403);
+        if(!isPrivileged)return json({error:"Host वा Co-Host ले मात्र सक्रिय खेल हटाउन मिल्छ।"},403);
         const grpRow=await env.DB.prepare("SELECT active_game_room_id AS activeGameRoomId FROM group_rooms WHERE id=?").bind(groupId).first<any>();
         const activeId=String(grpRow?.activeGameRoomId||"");
         if(activeId){
@@ -3581,7 +3697,9 @@ export default {
         return json({ok:true,group:snapAfter});
       }
       if(gAction==="clear-chat"&&req.method==="POST"){
-        if(memberRow.role!=="host")return json({error:"Group च्याट मेटाउने अधिकार Host सँग मात्र छ।"},403);
+        if(!isHost)return json({error:"Group च्याट मेटाउने अधिकार Host सँग मात्र छ।"},403);
+        const mediaRows=await env.DB.prepare("SELECT media_key AS mediaKey FROM group_room_messages WHERE group_id=? AND media_key<>''").bind(groupId).all<any>();
+        await deleteGroupMediaKeys(env,(mediaRows.results||[]).map((r:any)=>String(r.mediaKey||"")).filter(Boolean));
         await env.DB.batch([
           env.DB.prepare("DELETE FROM group_room_messages WHERE group_id=?").bind(groupId),
           env.DB.prepare("UPDATE group_rooms SET updated_at=? WHERE id=?").bind(now,groupId)

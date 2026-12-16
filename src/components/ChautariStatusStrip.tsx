@@ -22,7 +22,9 @@ import {
   fetchStatuses,
   fetchStatusMediaBlobUrl,
   markStatusViewed,
+  sendChatMessage,
 } from '../lib/cloudflareService';
+import { triggerHaptic } from '../lib/haptics';
 import { apiUrl } from '../lib/cloudflareAuth';
 
 const STATUS_BG_PRESETS: Array<{ id: string; label: string; css: string }> = [
@@ -593,6 +595,43 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
   onReplyToStatus,
   setViewerGroupIdx,
 }) => {
+  const [sendingReaction, setSendingReaction] = useState(false);
+  const [reactionFeedback, setReactionFeedback] = useState<string | null>(null);
+  const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (reactionTimerRef.current) clearTimeout(reactionTimerRef.current);
+    };
+  }, []);
+
+  const handleQuickReaction = async (emoji: string) => {
+    if (!activeItem || activeItem.uid === currentUser.uid || sendingReaction) return;
+    triggerHaptic('light');
+    setPaused(true);
+    setSendingReaction(true);
+    const summary = activeItem.kind === 'image' ? '📷 फोटो स्टेटस' : activeItem.text.slice(0, 50);
+    const quote = `[स्टेटस प्रतिक्रिया: "${summary}"] ${emoji}`;
+    try {
+      await sendChatMessage({
+        sender: currentUser,
+        recipientUid: activeItem.uid,
+        text: quote,
+      });
+      setReactionFeedback(`${emoji} पठाइयो ✓`);
+      if (reactionTimerRef.current) clearTimeout(reactionTimerRef.current);
+      reactionTimerRef.current = setTimeout(() => {
+        setReactionFeedback(null);
+      }, 1800);
+    } catch {
+      onReplyToStatus(activeItem.uid, quote);
+      setViewerGroupIdx(null);
+    } finally {
+      setSendingReaction(false);
+      setPaused(false);
+    }
+  };
+
   const handleSendStatusReply = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeItem || activeItem.uid === currentUser.uid) return;
@@ -935,24 +974,45 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
                   <span>{activeItem.viewCount} जनाले हेर्नुभयो</span>
                 </button>
               ) : (
-                <form onSubmit={handleSendStatusReply} className="mx-auto flex max-w-md items-center gap-2">
-                  <input
-                    type="text"
-                    value={replyDraft}
-                    onFocus={() => setPaused(true)}
-                    onBlur={() => setPaused(false)}
-                    onChange={(e) => setReplyDraft(e.target.value)}
-                    placeholder={`${activeGroup.displayName.split(' ')[0]} लाई जवाफ पठाउनुहोस्...`}
-                    className="h-10 flex-1 rounded-full border border-white/20 bg-white/10 px-4 text-xs text-white placeholder:text-slate-300 focus:border-emerald-400 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    <span>जवाफ</span>
-                  </button>
-                </form>
+                <div className="mx-auto max-w-md space-y-2">
+                  <div className="flex items-center justify-center gap-2">
+                    {(['❤️', '🔥', '😂', '👏'] as const).map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={sendingReaction}
+                        onClick={() => void handleQuickReaction(emoji)}
+                        className="flex min-h-[40px] min-w-[46px] items-center justify-center rounded-full border border-white/15 bg-white/10 text-lg transition hover:scale-105 hover:bg-white/20 active:scale-95 disabled:opacity-50"
+                        title={`${emoji} प्रतिक्रिया पठाउनुहोस्`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                    {reactionFeedback && (
+                      <span className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200">
+                        {reactionFeedback}
+                      </span>
+                    )}
+                  </div>
+                  <form onSubmit={handleSendStatusReply} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={replyDraft}
+                      onFocus={() => setPaused(true)}
+                      onBlur={() => setPaused(false)}
+                      onChange={(e) => setReplyDraft(e.target.value)}
+                      placeholder={`${activeGroup.displayName.split(' ')[0]} लाई जवाफ पठाउनुहोस्...`}
+                      className="h-10 flex-1 rounded-full border border-white/20 bg-white/10 px-4 text-xs text-white placeholder:text-slate-300 focus:border-emerald-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>जवाफ</span>
+                    </button>
+                  </form>
+                </div>
               )}
             </div>
 

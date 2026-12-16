@@ -21,9 +21,12 @@ import {
   User,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   Wrench,
   X,
 } from 'lucide-react';
+import { useNetworkOnlineStatus } from './lib/webrtcAudio';
 import {
   connectUserPresence,
   deleteGameRoom,
@@ -222,6 +225,7 @@ function GameShell() {
   const [groupFriends, setGroupFriends] = useState<UserProfile[]>([]);
   const [groupInviteCount, setGroupInviteCount] = useState(0);
   const [groupExitBusy, setGroupExitBusy] = useState(false);
+  const { online: netOnline, reconnectingBanner: netReconnecting } = useNetworkOnlineStatus();
   const pendingAuthContinueRef = useRef(false);
   const groupChatLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRoomGroupIdRef = useRef<string | null>(null);
@@ -924,6 +928,14 @@ function GameShell() {
   useEffect(() => {
     syncCombinedPresence();
   }, [syncCombinedPresence]);
+
+  useEffect(() => {
+    if (!netOnline) return;
+    if (playMode === 'online' && activeRoom?.id) {
+      window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+      syncCombinedPresence();
+    }
+  }, [netOnline, playMode, activeRoom?.id, syncCombinedPresence]);
 
   useEffect(() => {
     const onSocialPres = (event: Event) => {
@@ -2176,6 +2188,22 @@ function GameShell() {
     <div
       className="gchautari-app-shell chautari-canopy-bg h-full w-full overflow-hidden bg-[#0A1420] text-slate-100 flex flex-col"
     >
+      {(!netOnline || netReconnecting) && (
+        <div
+          className={`z-[15460] flex shrink-0 items-center justify-center gap-2 border-b px-3 py-1.5 text-[11px] font-semibold ${
+            !netOnline
+              ? 'border-rose-400/35 bg-rose-500/20 text-rose-100'
+              : 'border-amber-400/35 bg-amber-500/15 text-amber-100'
+          }`}
+        >
+          {!netOnline ? <WifiOff className="h-3.5 w-3.5 shrink-0" /> : <Wifi className="h-3.5 w-3.5 shrink-0 animate-pulse" />}
+          <span>
+            {!netOnline
+              ? 'इन्टरनेट जडान टुट्यो — नेटवर्क आएपछि स्वतः जोडिनेछ'
+              : 'नेटवर्क फर्कियो — खेल र च्याट पुनः सिन्क हुँदैछ…'}
+          </span>
+        </div>
+      )}
       {activeGame && (
         <>
       {/* Compact Game HUD Header */}

@@ -14,11 +14,18 @@ import {
   MoreVertical,
   Music2,
   Play,
+  Reply,
   Send,
+  Shield,
+  SmilePlus,
+  Square,
   Trash2,
+  Trophy,
   UserMinus,
   UserPlus,
   Users,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -35,25 +42,33 @@ import {
   clearSocialGroupChat,
   clearSocialGroupGame,
   deleteSocialGroupRoom,
+  fetchGroupEncryptedMediaBytes,
   getGroupRoomDetail,
+  getGroupWeeklyLeaderboard,
   GroupRoomDetailResponse,
   inviteToGroupRoom,
   isUserOnline,
   kickGroupMember,
   leaveGroupGame,
   leaveSocialGroupRoom,
+  reactGroupMessage,
   respondGroupGame,
   sendSocialGroupChat,
+  setGroupMemberCohost,
   setSocialGroupMic,
   startSocialGroupGame,
+  uploadGroupEncryptedMedia,
   uploadGroupRoomKeys,
 } from '../lib/cloudflareService';
 import {
+  decryptGroupMediaBytes,
   decryptGroupMessage,
+  encryptGroupMediaBytes,
   encryptGroupMessage,
   ensureGroupEpochAesKey,
   ensureMyE2eeIdentity,
   isWebCryptoSupported,
+  sanitizeGroupMediaMime,
 } from '../lib/e2ee';
 import { triggerHaptic } from '../lib/haptics';
 import { soundFX } from '../lib/sound';
@@ -63,9 +78,23 @@ import {
   LocalMicVadController,
   applyAudioSenderEncoding,
   createLocalMicVadController,
+  getNetworkQualityDisplayNe,
   setLocalDescriptionWithOpusTuning,
+  useNetworkOnlineStatus,
+  useRtcNetworkQuality,
 } from '../lib/webrtcAudio';
-import { AppFeatures, GAMES_CATALOG, GameRoom, GameType, GroupRoomMsg, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
+import {
+  AppFeatures,
+  GAMES_CATALOG,
+  GameRoom,
+  GameType,
+  GroupLeaderboardEntry,
+  GroupRoomMsg,
+  GroupRoomReaction,
+  UserProfile,
+  WallpaperPreset,
+  WallpaperQuota,
+} from '../types/game';
 import { buildRoomInitialState } from '../lib/gameInitialStates';
 const PrivateRoomMusic = lazy(() => import('./PrivateRoomMusic').then((m) => ({ default: m.PrivateRoomMusic })));
 const WallpaperPickerModal = lazy(() => import('./WallpaperPickerModal').then((m) => ({ default: m.WallpaperPickerModal })));
@@ -94,6 +123,133 @@ const QUICK_REPLIES = [
 ];
 
 const GROUP_GAMES = GAMES_CATALOG.filter((g) => g.id !== 'yatra');
+const GROUP_REACTIONS = ['❤️', '🔥', '😂', '👍', '🙏'] as const;
+
+interface RichGroupMediaMeta {
+  kind: 'image' | 'voice';
+  mediaId: string;
+  kv: number;
+  iv: string;
+  mime: string;
+  durationSec?: number;
+}
+
+interface RichGroupReplyMeta {
+  id: string;
+  senderName: string;
+  snippet: string;
+}
+
+interface RichGroupPayload {
+  _gmsg: 1;
+  text?: string;
+  replyTo?: RichGroupReplyMeta;
+  media?: RichGroupMediaMeta;
+}
+
+function parseRichGroupText(rawPlain: string): {
+  isRich: boolean;
+  text: string;
+  replyTo?: RichGroupReplyMeta;
+  media?: RichGroupMediaMeta;
+} {
+  if (!rawPlain || rawPlain[0] !== '{') return { isRich: false, text: rawPlain };
+  try {
+    const parsed = JSON.parse(rawPlain) as Partial<RichGroupPayload>;
+    if (parsed && parsed._gmsg === 1) {
+      return {
+        isRich: true,
+        text: typeof parsed.text === 'string' ? parsed.text : '',
+        replyTo:
+          parsed.replyTo && typeof parsed.replyTo.id === 'string'
+            ? {
+                id: parsed.replyTo.id,
+                senderName: String(parsed.replyTo.senderName || 'सदस्य'),
+                snippet: String(parsed.replyTo.snippet || '').slice(0, 90),
+              }
+            : undefined,
+        media:
+          parsed.media &&
+          (parsed.media.kind === 'image' || parsed.media.kind === 'voice') &&
+          typeof parsed.media.mediaId === 'string'
+            ? {
+                kind: parsed.media.kind,
+                mediaId: parsed.media.mediaId,
+                kv: Number(parsed.media.kv || 1),
+                iv: String(parsed.media.iv || ''),
+                mime: sanitizeGroupMediaMime(String(parsed.media.mime || ''), parsed.media.kind),
+                durationSec:
+                  typeof parsed.media.durationSec === 'number'
+                    ? Math.max(0, Math.round(parsed.media.durationSec))
+                    : undefined,
+              }
+            : undefined,
+      };
+    }
+  } catch {}
+  return { isRich: false, text: rawPlain };
+}
+
+function formatVoiceDuration(sec?: number): string {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+async function compressGroupPhoto(file: File): Promise<{ bytes: Uint8Array; mime: string }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const maxSide = 1080;
+        let w = img.naturalWidth || 720;
+        let h = img.naturalHeight || 720;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) {
+            h = Math.round((h * maxSide) / w);
+            w = maxSide;
+          } else {
+            w = Math.round((w * maxSide) / h);
+            h = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objUrl);
+          reject(new Error('फोटो प्रशोधन गर्न सकिएन।'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          async (blob) => {
+            URL.revokeObjectURL(objUrl);
+            if (!blob) {
+              reject(new Error('फोटो तयार गर्न सकिएन।'));
+              return;
+            }
+            const buf = await blob.arrayBuffer();
+            resolve({ bytes: new Uint8Array(buf), mime: 'image/jpeg' });
+          },
+          'image/jpeg',
+          0.82
+        );
+      } catch (e) {
+        URL.revokeObjectURL(objUrl);
+        reject(e);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('यो फोटो खोल्न सकिएन।'));
+    };
+    img.src = objUrl;
+  });
+}
 
 const RemoteAudioPlayer: React.FC<{
   stream: MediaStream;
@@ -158,6 +314,29 @@ export const GroupRoomView: React.FC<Props> = ({
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
   const [decryptedMsgs, setDecryptedMsgs] = useState<Record<string, string>>({});
+  const [replyingTo, setReplyingTo] = useState<RichGroupReplyMeta | null>(null);
+  const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
+  const [mediaBlobUrls, setMediaBlobUrls] = useState<Record<string, string>>({});
+  const mediaBlobUrlsRef = useRef<Record<string, string>>({});
+  const [mediaLoadingIds, setMediaLoadingIds] = useState<Record<string, boolean>>({});
+  const [mediaErrorIds, setMediaErrorIds] = useState<Record<string, boolean>>({});
+  const attemptedMediaIdsRef = useRef<Set<string>>(new Set());
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceRecSeconds, setVoiceRecSeconds] = useState(0);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceRecStreamRef = useRef<MediaStream | null>(null);
+  const voiceRecTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceRecStartedAtRef = useRef<number>(0);
+
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [leaderboardEntries, setLeaderboardEntries] = useState<GroupLeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [togglingRoleUid, setTogglingRoleUid] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [showGamePicker, setShowGamePicker] = useState(false);
@@ -235,11 +414,25 @@ export const GroupRoomView: React.FC<Props> = ({
     setErr('');
     setStatusMsg('');
     setDecryptedMsgs({});
+    setReplyingTo(null);
+    setActiveReactionMsgId(null);
+    setPhotoPreviewUrl(null);
+    setShowLeaderboard(false);
     setMyMicOn(false);
     setShowGroupMenu(false);
     setShowMusicBar(false);
     setShowGamePicker(false);
     setShowWallpaperPicker(false);
+    attemptedMediaIdsRef.current.clear();
+    Object.values(mediaBlobUrlsRef.current).forEach((u) => {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {}
+    });
+    mediaBlobUrlsRef.current = {};
+    setMediaBlobUrls({});
+    setMediaLoadingIds({});
+    setMediaErrorIds({});
     lastAnnouncedGameRoomIdRef.current = null;
     lastAutoOpenedGameIdRef.current = null;
     if (isWebCryptoSupported()) {
@@ -353,6 +546,62 @@ export const GroupRoomView: React.FC<Props> = ({
       cancelled = true;
     };
   }, [groupId, currentUser.uid, detail?.messages, detail?.groupKeys, refreshDetail]);
+
+  const loadMessageMedia = useCallback(
+    async (msg: GroupRoomMsg, media: RichGroupMediaMeta) => {
+      if (!groupId || mediaBlobUrlsRef.current[msg.id]) return;
+      setMediaLoadingIds((prev) => ({ ...prev, [msg.id]: true }));
+      setMediaErrorIds((prev) => {
+        if (!prev[msg.id]) return prev;
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      try {
+        const cipherBytes = await fetchGroupEncryptedMediaBytes(groupId, media.mediaId);
+        const blob = await decryptGroupMediaBytes({
+          groupId,
+          myUid: currentUser.uid,
+          senderUid: msg.senderUid,
+          keyVersion: media.kv,
+          iv: media.iv,
+          cipherBytes,
+          mime: media.mime,
+          kind: media.kind,
+          groupKeys: detail?.groupKeys,
+        });
+        if (!blob) throw new Error('Decrypt failed');
+        const url = URL.createObjectURL(blob);
+        mediaBlobUrlsRef.current[msg.id] = url;
+        setMediaBlobUrls((prev) => ({ ...prev, [msg.id]: url }));
+      } catch {
+        setMediaErrorIds((prev) => ({ ...prev, [msg.id]: true }));
+      } finally {
+        setMediaLoadingIds((prev) => {
+          if (!prev[msg.id]) return prev;
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+      }
+    },
+    [groupId, currentUser.uid, detail?.groupKeys]
+  );
+
+  // Lazy-decrypt rich media attachments (images & voice notes) once message envelopes decrypt
+  useEffect(() => {
+    if (!groupId || !detail?.messages?.length) return;
+    for (const m of detail.messages) {
+      if (mediaBlobUrlsRef.current[m.id] || attemptedMediaIdsRef.current.has(m.id)) continue;
+      const plain = m.text.startsWith('e2ee_grp_v1:') ? decryptedMsgs[m.id] : m.text;
+      if (!plain) continue;
+      const parsed = parseRichGroupText(plain);
+      if (parsed.media) {
+        attemptedMediaIdsRef.current.add(m.id);
+        void loadMessageMedia(m, parsed.media);
+      }
+    }
+  }, [groupId, detail?.messages, decryptedMsgs, loadMessageMedia]);
 
   const sendRtcSignal = useCallback(
     (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'bye', payload?: unknown) => {
@@ -513,6 +762,11 @@ export const GroupRoomView: React.FC<Props> = ({
   );
 
   const hasGroupVoice = myMicOn || Object.keys(remoteStreams).length > 0;
+  const { online: netOnline, reconnectingBanner: netReconnecting } = useNetworkOnlineStatus();
+  const { quality: rtcQuality, rttMs: rtcRttMs } = useRtcNetworkQuality(
+    () => Array.from(pcsRef.current.values()).map((e) => e.pc),
+    hasGroupVoice
+  );
   useEffect(() => {
     const bridge = (window as unknown as {
       GChautariAndroid?: {
@@ -556,9 +810,28 @@ export const GroupRoomView: React.FC<Props> = ({
     } catch {}
   }, [vadGateEnabled]);
 
-  // Clean up all mic, VAD monitors & peer connections on unmount or groupId change
+  // Clean up all mic, voice recorder, media URLs, VAD monitors & peer connections on unmount or groupId change
   useEffect(() => {
     return () => {
+      if (voiceRecTimerRef.current) {
+        clearInterval(voiceRecTimerRef.current);
+        voiceRecTimerRef.current = null;
+      }
+      try {
+        if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
+          voiceRecorderRef.current.stop();
+        }
+      } catch {}
+      voiceRecorderRef.current = null;
+      voiceRecStreamRef.current?.getTracks().forEach((t) => t.stop());
+      voiceRecStreamRef.current = null;
+      Object.values(mediaBlobUrlsRef.current).forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {}
+      });
+      mediaBlobUrlsRef.current = {};
+
       localVadRef.current?.stop();
       localVadRef.current = null;
       setLocalSpeaking(false);
@@ -647,6 +920,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   members: data.members,
                   invites: data.invites || [],
                   messages: prev?.messages || data.messages || [],
+                  reactions: Array.isArray(data.reactions) ? data.reactions : prev?.reactions || [],
                   activeGameRoom: data.activeGameRoom ?? null,
                   onlineUids: Array.isArray(data.onlineUids) ? data.onlineUids : prev?.onlineUids,
                   groupKeys: Array.isArray(data.groupKeys) ? data.groupKeys : prev?.groupKeys,
@@ -672,8 +946,28 @@ export const GroupRoomView: React.FC<Props> = ({
               });
               return;
             }
+            if (data.type === 'group:reaction' && data.msgId) {
+              const msgId = String(data.msgId);
+              const nextMsgReacts = Array.isArray(data.msgReactions)
+                ? (data.msgReactions as GroupRoomReaction[])
+                : [];
+              setDetail((prev) => {
+                if (!prev) return prev;
+                const filtered = (prev.reactions || []).filter((r) => r.msgId !== msgId);
+                return { ...prev, reactions: [...filtered, ...nextMsgReacts] };
+              });
+              return;
+            }
             if (data.type === 'group:chat-cleared') {
-              setDetail((prev) => (prev ? { ...prev, messages: [] } : prev));
+              Object.values(mediaBlobUrlsRef.current).forEach((u) => {
+                try {
+                  URL.revokeObjectURL(u);
+                } catch {}
+              });
+              mediaBlobUrlsRef.current = {};
+              attemptedMediaIdsRef.current.clear();
+              setMediaBlobUrls({});
+              setDetail((prev) => (prev ? { ...prev, messages: [], reactions: [] } : prev));
               setStatusMsg('Group च्याट मेटाइयो।');
               return;
             }
@@ -758,8 +1052,44 @@ export const GroupRoomView: React.FC<Props> = ({
     };
 
     connect();
+    const onBackOnline = () => {
+      if (!alive) return;
+      void refreshDetail(true);
+      void loadIceServers();
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        connect();
+      }
+      for (const [peerUid, entry] of pcsRef.current.entries()) {
+        if (
+          entry.pc.iceConnectionState !== 'connected' &&
+          entry.pc.iceConnectionState !== 'completed'
+        ) {
+          void (async () => {
+            try {
+              entry.makingOffer = true;
+              const offer = await entry.pc.createOffer({ iceRestart: true });
+              await setLocalDescriptionWithOpusTuning(entry.pc, offer, {
+                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
+              });
+              void applyAudioSenderEncoding(entry.pc, GROUP_VOICE_BITRATE_BPS);
+              sendRtcSignal(peerUid, 'offer', entry.pc.localDescription);
+            } catch {
+            } finally {
+              entry.makingOffer = false;
+            }
+          })();
+        }
+      }
+    };
+    window.addEventListener('online', onBackOnline);
     return () => {
       alive = false;
+      window.removeEventListener('online', onBackOnline);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       try {
@@ -767,12 +1097,17 @@ export const GroupRoomView: React.FC<Props> = ({
       } catch {}
       wsRef.current = null;
     };
-  }, [groupId, currentUser.uid, onClose, refreshDetail, ensurePeer, closePeer, sendRtcSignal, syncLocalTracksToPeer]);
+  }, [groupId, currentUser.uid, onClose, refreshDetail, loadIceServers, ensurePeer, closePeer, sendRtcSignal, syncLocalTracksToPeer]);
 
-  // Synchronize WebRTC connections whenever active speakers or member list updates
+  // Synchronize WebRTC connections ONLY with group members currently online inside the room
   useEffect(() => {
     const members = detail?.members || [];
-    const peerIds = new Set(members.filter((m) => m.uid !== currentUser.uid).map((m) => m.uid));
+    const onlineSet = new Set(onlineUids);
+    const peerIds = new Set(
+      members
+        .filter((m) => m.uid !== currentUser.uid && onlineSet.has(m.uid))
+        .map((m) => m.uid)
+    );
 
     for (const existingUid of Array.from(pcsRef.current.keys())) {
       const m = members.find((x) => x.uid === existingUid);
@@ -781,13 +1116,13 @@ export const GroupRoomView: React.FC<Props> = ({
     }
 
     for (const m of members) {
-      if (m.uid === currentUser.uid) continue;
+      if (m.uid === currentUser.uid || !onlineSet.has(m.uid)) continue;
       if (myMicOn || m.micOn) {
         const entry = ensurePeer(m.uid);
         syncLocalTracksToPeer(entry.pc, myMicOn ? localStreamRef.current : null);
       }
     }
-  }, [detail?.members, myMicOn, currentUser.uid, ensurePeer, closePeer, syncLocalTracksToPeer]);
+  }, [detail?.members, onlineUids, myMicOn, currentUser.uid, ensurePeer, closePeer, syncLocalTracksToPeer]);
 
   const toggleMyMic = async () => {
     if (!groupId || micBusy) return;
@@ -795,7 +1130,9 @@ export const GroupRoomView: React.FC<Props> = ({
     setErr('');
     try {
       if (!myMicOn) {
-        const activeRemoteSpeakers = (detail?.members || []).filter((m) => m.micOn && m.uid !== currentUser.uid).length;
+        const activeRemoteSpeakers = (detail?.members || []).filter(
+          (m) => m.micOn && m.uid !== currentUser.uid && onlineUids.includes(m.uid)
+        ).length;
         if (activeRemoteSpeakers >= 6) {
           throw new Error('एकैपटक अधिकतम ६ जनाले मात्र माइक खोल्न मिल्छ (आवाज स्पष्ट राख्न)।');
         }
@@ -845,7 +1182,7 @@ export const GroupRoomView: React.FC<Props> = ({
         triggerHaptic('light');
         for (const [peerUid, entry] of pcsRef.current.entries()) {
           const peerMember = detail?.members.find((m) => m.uid === peerUid);
-          if (!peerMember?.micOn) {
+          if (!peerMember?.micOn || !onlineUids.includes(peerUid)) {
             sendRtcSignal(peerUid, 'bye');
             closePeer(peerUid);
           } else {
@@ -865,7 +1202,18 @@ export const GroupRoomView: React.FC<Props> = ({
     () => (detail?.invites || []).filter((i) => i.expiresAt > nowTick),
     [detail?.invites, nowTick]
   );
+  const myMember = members.find((m) => m.uid === currentUser.uid);
   const isHost = detail?.room.hostUid === currentUser.uid;
+  const isCohost = !isHost && myMember?.role === 'cohost';
+  const isPrivileged = isHost || isCohost;
+  const reactionsByMsg = useMemo(() => {
+    const map: Record<string, GroupRoomReaction[]> = {};
+    for (const r of detail?.reactions || []) {
+      if (!map[r.msgId]) map[r.msgId] = [];
+      map[r.msgId].push(r);
+    }
+    return map;
+  }, [detail?.reactions]);
   const availableFriends = useMemo(() => {
     const memberSet = new Set(members.map((m) => m.uid));
     const invitedSet = new Set(activeInvites.map((i) => i.toUid));
@@ -921,15 +1269,28 @@ export const GroupRoomView: React.FC<Props> = ({
     }
   };
 
-  const handleSendChat = async (textVal: string, kind: 'text' | 'quick' = 'text') => {
+  const handleSendChat = async (
+    textVal: string,
+    kind: 'text' | 'quick' = 'text',
+    richMedia?: RichGroupMediaMeta
+  ) => {
     const clean = textVal.trim();
-    if (!clean || sendingChat) return;
+    if ((!clean && !richMedia) || sendingChat) return;
     setSendingChat(true);
     try {
       if (!isWebCryptoSupported() || !detail?.room) {
         throw new Error('यो उपकरणमा Group Chat को सुरक्षित E2EE उपलब्ध छैन।');
       }
       const kv = Number(detail.room.keyVersion || 1);
+      const plaintextToEncrypt =
+        richMedia || replyingTo
+          ? JSON.stringify({
+              _gmsg: 1,
+              ...(clean ? { text: clean } : {}),
+              ...(replyingTo ? { replyTo: replyingTo } : {}),
+              ...(richMedia ? { media: richMedia } : {}),
+            } satisfies RichGroupPayload)
+          : clean;
       let payloadText: string;
       try {
         const aesKey = await ensureGroupEpochAesKey({
@@ -946,17 +1307,18 @@ export const GroupRoomView: React.FC<Props> = ({
           myUid: currentUser.uid,
           keyVersion: kv,
           aesKey,
-          plaintext: clean,
+          plaintext: plaintextToEncrypt,
         });
       } catch (error) {
         void refreshDetail(true);
         throw error;
       }
       const encrypted = true;
-      const res = await sendSocialGroupChat(groupId, payloadText, kind, encrypted);
-      if (kind === 'text') setChatText('');
+      const res = await sendSocialGroupChat(groupId, payloadText, kind, encrypted, richMedia?.mediaId);
+      if (kind === 'text' && !richMedia) setChatText('');
+      setReplyingTo(null);
       if (encrypted) {
-        setDecryptedMsgs((prev) => ({ ...prev, [res.message.id]: clean }));
+        setDecryptedMsgs((prev) => ({ ...prev, [res.message.id]: plaintextToEncrypt }));
       }
       setDetail((prev) => {
         if (!prev) return prev;
@@ -968,6 +1330,198 @@ export const GroupRoomView: React.FC<Props> = ({
     } finally {
       setSendingChat(false);
     }
+  };
+
+  const handleUploadAndSendMedia = async (
+    bytes: Uint8Array,
+    mime: string,
+    kind: 'image' | 'voice',
+    durationSec?: number
+  ) => {
+    if (!groupId || !detail?.room || mediaUploading) return;
+    if (!isWebCryptoSupported()) {
+      setErr('यो उपकरणमा सुरक्षित मिडिया E2EE उपलब्ध छैन।');
+      return;
+    }
+    setMediaUploading(true);
+    setErr('');
+    try {
+      const kv = Number(detail.room.keyVersion || 1);
+      const aesKey = await ensureGroupEpochAesKey({
+        groupId,
+        myUid: currentUser.uid,
+        keyVersion: kv,
+        members: detail.members || [],
+        existingGroupKeys: detail.groupKeys,
+        onUploadKeys: (payload) => uploadGroupRoomKeys(groupId, payload),
+      });
+      if (!aesKey) throw new Error('Group का सबै सदस्यका लागि सुरक्षित साँचो तयार हुन सकेन।');
+      const safeMime = sanitizeGroupMediaMime(mime, kind);
+      const { cipherBlob, iv } = await encryptGroupMediaBytes({
+        groupId,
+        myUid: currentUser.uid,
+        keyVersion: kv,
+        aesKey,
+        plainBytes: bytes,
+      });
+      const uploaded = await uploadGroupEncryptedMedia(groupId, cipherBlob);
+      await handleSendChat(chatText, 'text', {
+        kind,
+        mediaId: uploaded.mediaId,
+        kv,
+        iv,
+        mime: safeMime,
+        ...(typeof durationSec === 'number' ? { durationSec } : {}),
+      });
+      if (chatText.trim()) setChatText('');
+      triggerHaptic('success');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'मिडिया पठाउन सकिएन।');
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressGroupPhoto(file);
+      await handleUploadAndSendMedia(compressed.bytes, compressed.mime, 'image');
+    } catch (err2) {
+      setErr(err2 instanceof Error ? err2.message : 'फोटो पठाउन सकिएन।');
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (voiceRecording || mediaUploading || sendingChat) return;
+    if (myMicOn) {
+      setErr('आवाज नोट रेकर्ड गर्न पहिले माथिको Live माइक बन्द गर्नुहोस्।');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setErr('यो उपकरणमा आवाज नोट रेकर्डिङ उपलब्ध छैन।');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: { ideal: true },
+          noiseSuppression: { ideal: true },
+          autoGainControl: { ideal: true },
+          channelCount: { ideal: 1 },
+        },
+      });
+      voiceRecStreamRef.current = stream;
+      voiceChunksRef.current = [];
+      const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      const chosenMime = preferredMimes.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 24000 })
+        : new MediaRecorder(stream);
+      voiceRecorderRef.current = recorder;
+      voiceRecStartedAtRef.current = Date.now();
+      setVoiceRecSeconds(0);
+      setVoiceRecording(true);
+      triggerHaptic('medium');
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunksRef.current.push(ev.data);
+        }
+      };
+
+      if (voiceRecTimerRef.current) clearInterval(voiceRecTimerRef.current);
+      voiceRecTimerRef.current = setInterval(() => {
+        const secs = Math.max(0, Math.floor((Date.now() - voiceRecStartedAtRef.current) / 1000));
+        setVoiceRecSeconds(secs);
+        if (secs >= 60) {
+          void stopVoiceRecording(true);
+        }
+      }, 400);
+
+      recorder.start(250);
+    } catch (err2) {
+      setVoiceRecording(false);
+      setErr(err2 instanceof Error ? err2.message : 'माइक खोल्न सकिएन।');
+    }
+  };
+
+  const stopVoiceRecording = async (shouldSend: boolean) => {
+    if (voiceRecTimerRef.current) {
+      clearInterval(voiceRecTimerRef.current);
+      voiceRecTimerRef.current = null;
+    }
+    const recorder = voiceRecorderRef.current;
+    const stream = voiceRecStreamRef.current;
+    voiceRecorderRef.current = null;
+    voiceRecStreamRef.current = null;
+    const durationSec = Math.max(1, Math.round((Date.now() - voiceRecStartedAtRef.current) / 1000));
+    setVoiceRecording(false);
+    setVoiceRecSeconds(0);
+
+    if (!recorder) {
+      stream?.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      if (recorder.state === 'inactive') {
+        resolve();
+        return;
+      }
+      recorder.onstop = () => resolve();
+      try {
+        recorder.stop();
+      } catch {
+        resolve();
+      }
+    });
+    stream?.getTracks().forEach((t) => t.stop());
+
+    if (!shouldSend) {
+      voiceChunksRef.current = [];
+      triggerHaptic('light');
+      return;
+    }
+    const rawMime = recorder.mimeType || 'audio/webm';
+    const blob = new Blob(voiceChunksRef.current, { type: rawMime });
+    voiceChunksRef.current = [];
+    if (blob.size < 200) {
+      setErr('आवाज नोट धेरै छोटो भयो।');
+      return;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    await handleUploadAndSendMedia(bytes, rawMime, 'voice', durationSec);
+  };
+
+  const handleOpenLeaderboard = async () => {
+    if (!groupId) return;
+    setShowLeaderboard(true);
+    setLeaderboardLoading(true);
+    try {
+      const res = await getGroupWeeklyLeaderboard(groupId);
+      setLeaderboardEntries(Array.isArray(res.entries) ? res.entries : []);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'च्याम्पियन सूची लोड हुन सकेन।');
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  };
+
+  const handleReactMessage = async (msgId: string, emoji: string) => {
+    if (!groupId) return;
+    setActiveReactionMsgId(null);
+    triggerHaptic('light');
+    try {
+      const res = await reactGroupMessage(groupId, msgId, emoji);
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const filtered = (prev.reactions || []).filter((r) => r.msgId !== msgId);
+        return { ...prev, reactions: [...filtered, ...(res.msgReactions || [])] };
+      });
+    } catch {}
   };
 
   const handleStartGame = async () => {
@@ -1078,7 +1632,7 @@ export const GroupRoomView: React.FC<Props> = ({
     activeGameRoom?.playerUids.includes(currentUser.uid) && !activeForfeitedUids.includes(currentUser.uid)
   );
   const canHostBeginWaitingGame = Boolean(
-    isHost &&
+    isPrivileged &&
       activeGameRoom?.status === 'waiting' &&
       activeGameRoom.players.length >= 2 &&
       activeGameMeta?.playerCounts.includes(activeGameRoom.players.length)
@@ -1133,7 +1687,7 @@ export const GroupRoomView: React.FC<Props> = ({
             <h2 className="truncate text-sm font-bold text-white sm:text-base">
               {detail?.room.name || 'Group Room'}
             </h2>
-            <p className="flex items-center gap-1.5 text-[11px] text-emerald-200/80">
+            <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-200/80">
               <span>
                 {members.length} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} निमन्त्रणा` : 'लाइभ चौतारी'}
               </span>
@@ -1145,12 +1699,25 @@ export const GroupRoomView: React.FC<Props> = ({
                   <Lock className="h-2.5 w-2.5" /> E2EE
                 </span>
               )}
+              {(hasGroupVoice || !netOnline) && (() => {
+                const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : 'offline');
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold ${nq.textClass}`}
+                    title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
+                    <span>{nq.label}</span>
+                    {netOnline && rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
+                  </span>
+                );
+              })()}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {isHost && appFeatures?.gamesEnabled !== false && !activeGameRoom && (
+          {isPrivileged && appFeatures?.gamesEnabled !== false && !activeGameRoom && (
             <button
               type="button"
               onClick={() => {
@@ -1203,6 +1770,16 @@ export const GroupRoomView: React.FC<Props> = ({
 
           <button
             type="button"
+            onClick={() => void handleOpenLeaderboard()}
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-amber-300 hover:bg-amber-500/15"
+            aria-label="यो हप्ताको ग्रुप च्याम्पियन"
+            title="यो हप्ताको ग्रुप च्याम्पियन"
+          >
+            <Trophy className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowMusicBar((v) => !v)}
             className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
               showMusicBar ? 'bg-orange-600/80 text-white' : 'bg-white/5 text-slate-200 hover:bg-white/10'
@@ -1233,6 +1810,18 @@ export const GroupRoomView: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setShowGroupMenu(false);
+                      void handleOpenLeaderboard();
+                    }}
+                    className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/15"
+                  >
+                    <Trophy className="h-4 w-4" />
+                    यो हप्ताको च्याम्पियन
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMenu(false);
                       setShowMusicBar((v) => !v);
                     }}
                     className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-orange-200 hover:bg-orange-500/15"
@@ -1241,7 +1830,7 @@ export const GroupRoomView: React.FC<Props> = ({
                     {showMusicBar ? 'संगीत बन्द गर्नुहोस्' : 'संगीत बजाउनुहोस्'}
                   </button>
 
-                  {isHost && (
+                  {isPrivileged && (
                     <button
                       type="button"
                       disabled={appFeatures?.gamesEnabled === false}
@@ -1287,7 +1876,7 @@ export const GroupRoomView: React.FC<Props> = ({
                     className="flex h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 hover:bg-white/10"
                   >
                     <Users className="h-4 w-4" />
-                    {isHost ? 'साथी थप्नुहोस् / हटाउनुहोस्' : 'सदस्य सूची हेर्नुहोस्'}
+                    {isPrivileged ? 'साथी थप्नुहोस् / हटाउनुहोस्' : 'सदस्य सूची हेर्नुहोस्'}
                   </button>
 
                   {isHost && (
@@ -1346,6 +1935,22 @@ export const GroupRoomView: React.FC<Props> = ({
           </div>
         ) : (
           <>
+            {(!netOnline || netReconnecting) && (
+              <div
+                className={`flex shrink-0 items-center justify-center gap-2 border-b px-3 py-1.5 text-[11px] font-semibold ${
+                  !netOnline
+                    ? 'border-rose-400/30 bg-rose-500/20 text-rose-100'
+                    : 'border-amber-400/30 bg-amber-500/15 text-amber-100'
+                }`}
+              >
+                {!netOnline ? <WifiOff className="h-3.5 w-3.5 shrink-0" /> : <Wifi className="h-3.5 w-3.5 shrink-0 animate-pulse" />}
+                <span>
+                  {!netOnline
+                    ? 'इन्टरनेट जडान टुट्यो — नेटवर्क आएपछि स्वतः जोडिनेछ'
+                    : 'नेटवर्क फर्कियो — ग्रुप अडियो र च्याट पुनः सिन्क हुँदैछ…'}
+                </span>
+              </div>
+            )}
             {(err || statusMsg) && (
               <div className="shrink-0 space-y-1 px-3 pt-2">
                 {err && (
@@ -1366,16 +1971,18 @@ export const GroupRoomView: React.FC<Props> = ({
               <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                 {members.map((m) => {
                   const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
+                  const liveMicOn = inRoomNow && m.micOn;
                   const isSpeaking =
-                    m.micOn &&
+                    liveMicOn &&
                     (m.uid === currentUser.uid ? localSpeaking : Boolean(remoteSpeakingUids[m.uid]));
+                  const canKickThis = (isHost || (isCohost && m.role === 'member')) && m.uid !== currentUser.uid;
                   return (
                   <div
                     key={m.uid}
                     className={`flex w-[158px] shrink-0 items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition-all ${
                       isSpeaking
                         ? 'border-emerald-400 bg-emerald-500/20 shadow-md shadow-emerald-500/20'
-                        : m.micOn
+                        : liveMicOn
                           ? 'border-emerald-400/40 bg-emerald-500/10'
                           : inRoomNow
                             ? 'border-cyan-400/25 bg-[#142235]'
@@ -1404,11 +2011,16 @@ export const GroupRoomView: React.FC<Props> = ({
                             {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
                           </span>
                           {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+                          {m.role === 'cohost' && (
+                            <span title="Co-Host" className="inline-flex shrink-0">
+                              <Shield className="h-3 w-3 text-cyan-300" />
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-slate-400">
                           {isSpeaking ? (
                             <span className="font-semibold text-emerald-200">बोल्दै हुनुहुन्छ</span>
-                          ) : m.micOn ? (
+                          ) : liveMicOn ? (
                             <span className="text-emerald-300/75">माइक अन · मौन</span>
                           ) : inRoomNow ? (
                             <span className="text-cyan-200/85">रुम भित्र</span>
@@ -1418,7 +2030,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         </div>
                       </div>
                     </div>
-                    {isHost && m.uid !== currentUser.uid && (
+                    {canKickThis && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -1452,7 +2064,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         <Clock className="h-3 w-3" /> निमन्त्रित
                       </div>
                     </div>
-                    {isHost && (
+                    {isPrivileged && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -1469,7 +2081,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   </div>
                 ))}
 
-                {isHost && (
+                {isPrivileged && (
                   <button
                     type="button"
                     onClick={() => setShowInviteModal(true)}
@@ -1513,7 +2125,7 @@ export const GroupRoomView: React.FC<Props> = ({
                           )}
                         </p>
                       </div>
-                      {isHost && (
+                      {isPrivileged && (
                         <button
                           type="button"
                           disabled={gameActionBusy}
@@ -1599,7 +2211,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         </>
                       )}
 
-                      {isHost && (
+                      {isPrivileged && (
                         <button
                           type="button"
                           disabled={!canHostBeginWaitingGame || gameActionBusy}
@@ -1675,11 +2287,26 @@ export const GroupRoomView: React.FC<Props> = ({
               ) : (
                 detail?.messages.map((m) => {
                   const isMe = m.senderUid === currentUser.uid;
-                  const displayText = m.text.startsWith('e2ee_grp_v1:')
+                  const rawPlain = m.text.startsWith('e2ee_grp_v1:')
                     ? (decryptedMsgs[m.id] ?? '🔓 सन्देश खुल्दैछ…')
                     : m.text;
+                  const parsed = parseRichGroupText(rawPlain);
+                  const msgReactions = reactionsByMsg[m.id] || [];
+                  const reactionMap = new Map<string, { count: number; mine: boolean }>();
+                  for (const r of msgReactions) {
+                    const prev = reactionMap.get(r.emoji) || { count: 0, mine: false };
+                    reactionMap.set(r.emoji, {
+                      count: prev.count + 1,
+                      mine: prev.mine || r.uid === currentUser.uid,
+                    });
+                  }
+                  const replySnippet = parsed.media
+                    ? parsed.media.kind === 'image'
+                      ? '📷 फोटो'
+                      : '🎙️ आवाज नोट'
+                    : parsed.text.slice(0, 65);
                   return (
-                    <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                    <div key={m.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                       <div
                         className={`max-w-[82%] rounded-2xl px-3 py-2 shadow-sm ${
                           isMe ? 'bg-[#0B5D4E] text-white' : 'border border-white/[0.06] bg-[#172536] text-slate-100'
@@ -1697,11 +2324,150 @@ export const GroupRoomView: React.FC<Props> = ({
                         {!isMe && (
                           <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
                         )}
-                        <p className="break-words text-xs leading-relaxed">{displayText}</p>
-                        <div className="mt-0.5 text-right text-[9px] text-white/65">
-                          {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {parsed.replyTo && (
+                          <div className="mb-1.5 rounded-xl border-l-2 border-emerald-300 bg-black/25 px-2 py-1 text-[11px]">
+                            <div className="font-bold text-emerald-200">{parsed.replyTo.senderName}</div>
+                            <div className="truncate text-slate-300/90">{parsed.replyTo.snippet}</div>
+                          </div>
+                        )}
+                        {parsed.media?.kind === 'image' && (
+                          <div className="mb-1.5">
+                            {mediaBlobUrls[m.id] ? (
+                              <button
+                                type="button"
+                                onClick={() => setPhotoPreviewUrl(mediaBlobUrls[m.id])}
+                                className="block overflow-hidden rounded-xl border border-white/10"
+                              >
+                                <img
+                                  src={mediaBlobUrls[m.id]}
+                                  alt="Group photo"
+                                  className="max-h-60 max-w-[230px] object-cover"
+                                />
+                              </button>
+                            ) : mediaLoadingIds[m.id] ? (
+                              <div className="flex h-28 w-44 items-center justify-center rounded-xl bg-black/25 text-[11px] text-slate-300">
+                                फोटो खुल्दैछ…
+                              </div>
+                            ) : mediaErrorIds[m.id] ? (
+                              <button
+                                type="button"
+                                onClick={() => void loadMessageMedia(m, parsed.media!)}
+                                className="rounded-xl bg-black/30 px-3 py-2 text-[11px] font-semibold text-amber-200"
+                              >
+                                फोटो खुलेन — फेरि प्रयास
+                              </button>
+                            ) : (
+                              <div className="flex h-28 w-44 items-center justify-center rounded-xl bg-black/25 text-[11px] text-slate-300">
+                                फोटो तयार हुँदैछ…
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {parsed.media?.kind === 'voice' && (
+                          <div className="mb-1 space-y-1">
+                            {mediaBlobUrls[m.id] ? (
+                              <div className="flex flex-col gap-1">
+                                <audio
+                                  controls
+                                  preload="metadata"
+                                  src={mediaBlobUrls[m.id]}
+                                  className="h-9 max-w-[225px]"
+                                />
+                                <div className="flex items-center gap-1.5 text-[10px] text-emerald-200/80">
+                                  <Mic className="h-3 w-3" />
+                                  <span>आवाज नोट · {formatVoiceDuration(parsed.media.durationSec)}</span>
+                                </div>
+                              </div>
+                            ) : mediaLoadingIds[m.id] ? (
+                              <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] text-slate-300">
+                                आवाज खुल्दैछ…
+                              </div>
+                            ) : mediaErrorIds[m.id] ? (
+                              <button
+                                type="button"
+                                onClick={() => void loadMessageMedia(m, parsed.media!)}
+                                className="rounded-xl bg-black/30 px-3 py-2 text-[11px] font-semibold text-amber-200"
+                              >
+                                आवाज खुलेन — फेरि प्रयास
+                              </button>
+                            ) : (
+                              <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] text-slate-300">
+                                आवाज तयार हुँदैछ…
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {parsed.text && (
+                          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{parsed.text}</p>
+                        )}
+                        <div className="mt-1 flex items-center justify-end gap-2 text-[9px] text-white/65">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyingTo({
+                                id: m.id,
+                                senderName: isMe ? 'तपाईं' : m.senderName,
+                                snippet: replySnippet || 'सन्देश',
+                              });
+                              triggerHaptic('light');
+                            }}
+                            className="rounded p-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+                            title="जवाफ दिनुहोस्"
+                            aria-label="जवाफ दिनुहोस्"
+                          >
+                            <Reply className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveReactionMsgId((cur) => (cur === m.id ? null : m.id))
+                            }
+                            className="rounded p-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+                            title="प्रतिक्रिया"
+                            aria-label="प्रतिक्रिया"
+                          >
+                            <SmilePlus className="h-3 w-3" />
+                          </button>
+                          <span>
+                            {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
                         </div>
                       </div>
+
+                      {activeReactionMsgId === m.id && (
+                        <div className="mt-1 flex items-center gap-1 rounded-full border border-white/15 bg-[#121D2B] px-2 py-1 shadow-lg">
+                          {GROUP_REACTIONS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => void handleReactMessage(m.id, emoji)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full text-sm transition hover:scale-110 hover:bg-white/10"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {reactionMap.size > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {Array.from(reactionMap.entries()).map(([emoji, info]) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => void handleReactMessage(m.id, emoji)}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                info.mine
+                                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                                  : 'border-white/15 bg-[#121D2B]/90 text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
+                              <span>{emoji}</span>
+                              <span className="text-[10px]">{info.count}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -1709,14 +2475,41 @@ export const GroupRoomView: React.FC<Props> = ({
               <div ref={chatEndRef} />
             </div>
 
-            {/* Quick Replies & Message Composer */}
+            {/* Quick Replies & Rich E2EE Composer */}
             <div className="shrink-0 border-t border-white/10 bg-[#0D1724] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => void handlePhotoFileChange(e)}
+              />
+
+              {replyingTo && (
+                <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border-l-2 border-emerald-400 bg-white/[0.06] px-3 py-1.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-emerald-300">
+                      जवाफ: {replyingTo.senderName}
+                    </div>
+                    <div className="truncate text-[11px] text-slate-300">{replyingTo.snippet}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-300 hover:text-white"
+                    aria-label="जवाफ रद्द"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
                 {QUICK_REPLIES.map((q) => (
                   <button
                     key={q}
                     type="button"
-                    disabled={sendingChat}
+                    disabled={sendingChat || mediaUploading || voiceRecording}
                     onClick={() => void handleSendChat(q, 'quick')}
                     className="shrink-0 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-emerald-500/20 disabled:opacity-50"
                   >
@@ -1724,30 +2517,78 @@ export const GroupRoomView: React.FC<Props> = ({
                   </button>
                 ))}
               </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSendChat(chatText, 'text');
-                }}
-                className="flex items-center gap-2"
-              >
-                <input
-                  type="text"
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  maxLength={400}
-                  placeholder="Group मा सन्देश लेख्नुहोस्…"
-                  className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-[#142030] px-3.5 py-2.5 text-xs text-white outline-none focus:border-emerald-400"
-                />
-                <button
-                  type="submit"
-                  disabled={!chatText.trim() || sendingChat}
-                  className="chautari-btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl disabled:opacity-40"
-                  aria-label="पठाउनुहोस्"
+
+              {voiceRecording ? (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/15 px-3 py-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-100">
+                    <span className="h-2.5 w-2.5 animate-ping rounded-full bg-rose-400" />
+                    <span>रेकर्ड हुँदैछ… {formatVoiceDuration(voiceRecSeconds)}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void stopVoiceRecording(false)}
+                      className="flex h-9 items-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-semibold text-slate-200 hover:bg-white/20"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      रद्द
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void stopVoiceRecording(true)}
+                      className="flex h-9 items-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      पठाउनुहोस्
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSendChat(chatText, 'text');
+                  }}
+                  className="flex items-center gap-1.5"
                 >
-                  <Send className="h-4 w-4" />
-                </button>
-              </form>
+                  <button
+                    type="button"
+                    disabled={mediaUploading || sendingChat}
+                    onClick={() => photoInputRef.current?.click()}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+                    title="फोटो पठाउनुहोस्"
+                    aria-label="फोटो पठाउनुहोस्"
+                  >
+                    <ImageIcon className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mediaUploading || sendingChat}
+                    onClick={() => void startVoiceRecording()}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/5 text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-40"
+                    title="आवाज नोट रेकर्ड गर्नुहोस्"
+                    aria-label="आवाज नोट रेकर्ड गर्नुहोस्"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                  <input
+                    type="text"
+                    value={chatText}
+                    onChange={(e) => setChatText(e.target.value)}
+                    maxLength={400}
+                    placeholder={mediaUploading ? 'सुरक्षित मिडिया पठाइँदैछ…' : 'Group मा सन्देश लेख्नुहोस्…'}
+                    className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-[#142030] px-3.5 py-2.5 text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!chatText.trim() || sendingChat || mediaUploading}
+                    className="chautari-btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl disabled:opacity-40"
+                    aria-label="पठाउनुहोस्"
+                  >
+                    <Send className="h-4 w-4" />
+                  </button>
+                </form>
+              )}
             </div>
           </>
         )}
@@ -1765,7 +2606,7 @@ export const GroupRoomView: React.FC<Props> = ({
             <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  {isHost ? 'सदस्य र साथी व्यवस्थापन' : 'Group सदस्यहरू'}
+                  {isPrivileged ? 'सदस्य र साथी व्यवस्थापन' : 'Group सदस्यहरू'}
                 </h3>
                 <p className="text-[11px] text-slate-400">
                   {members.length} सदस्य · जतिजना साथी पनि थप्न मिल्छ
@@ -1780,52 +2621,90 @@ export const GroupRoomView: React.FC<Props> = ({
               </button>
             </header>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
-              {/* Current Members & Kick */}
+              {/* Current Members, Co-Host Role & Kick */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300/80">
                   हालका सदस्य ({members.length})
                 </div>
-                {members.map((m) => (
-                  <div
-                    key={m.uid}
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                        style={{ backgroundColor: m.avatarColor || '#059669' }}
-                      >
-                        {m.displayName.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-white">
-                            {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
-                          </span>
-                          {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+                {members.map((m) => {
+                  const canKickRow = (isHost || (isCohost && m.role === 'member')) && m.uid !== currentUser.uid;
+                  return (
+                    <div
+                      key={m.uid}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                          style={{ backgroundColor: m.avatarColor || '#059669' }}
+                        >
+                          {m.displayName.slice(0, 1).toUpperCase()}
                         </div>
-                        <div className="text-[10px] text-slate-400">@{m.username}</div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-bold text-white">
+                              {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
+                            </span>
+                            {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+                            {m.role === 'cohost' && (
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                                <Shield className="h-2.5 w-2.5" /> Co-Host
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400">@{m.username}</div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isHost && m.uid !== currentUser.uid && (
+                          <button
+                            type="button"
+                            disabled={togglingRoleUid === m.uid}
+                            onClick={async () => {
+                              setTogglingRoleUid(m.uid);
+                              try {
+                                const res = await setGroupMemberCohost(groupId, m.uid, m.role !== 'cohost');
+                                setDetail(res);
+                              } catch (e) {
+                                setErr(e instanceof Error ? e.message : 'भूमिका परिवर्तन हुन सकेन।');
+                              } finally {
+                                setTogglingRoleUid(null);
+                              }
+                            }}
+                            className={`rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition disabled:opacity-50 ${
+                              m.role === 'cohost'
+                                ? 'bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/35'
+                                : 'bg-white/10 text-slate-200 hover:bg-cyan-500/20'
+                            }`}
+                          >
+                            {togglingRoleUid === m.uid
+                              ? '…'
+                              : m.role === 'cohost'
+                                ? 'Co-Host हटाउनुहोस्'
+                                : 'Co-Host बनाउनुहोस्'}
+                          </button>
+                        )}
+                        {canKickRow && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await kickGroupMember(groupId, m.uid);
+                                setDetail(res);
+                              } catch (e) {
+                                setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
+                              }
+                            }}
+                            className="flex items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
+                          >
+                            <UserMinus className="h-3.5 w-3.5" />
+                            हटाउनुहोस्
+                          </button>
+                        )}
                       </div>
                     </div>
-                    {isHost && m.uid !== currentUser.uid && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await kickGroupMember(groupId, m.uid);
-                            setDetail(res);
-                          } catch (e) {
-                            setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
-                          }
-                        }}
-                        className="flex items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
-                      >
-                        <UserMinus className="h-3.5 w-3.5" />
-                        हटाउनुहोस्
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Pending Invites */}
@@ -1845,7 +2724,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         </div>
                         <div className="text-[10px] text-amber-300">स्वीकृतिको प्रतीक्षामा</div>
                       </div>
-                      {isHost && (
+                      {isPrivileged && (
                         <button
                           type="button"
                           onClick={async () => {
@@ -1865,7 +2744,7 @@ export const GroupRoomView: React.FC<Props> = ({
               )}
 
               {/* Add / Invite Friend */}
-              {isHost && (
+              {isPrivileged && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/80">
                     नयाँ साथी बोलाउनुहोस्
@@ -1917,7 +2796,7 @@ export const GroupRoomView: React.FC<Props> = ({
       )}
 
       {/* Group Game Picker Sheet (Opened via Menu) */}
-      {showGamePicker && isHost && (
+      {showGamePicker && isPrivileged && (
         <div
           className="fixed inset-0 z-[10700] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
           onPointerDown={(e) => {
@@ -2104,6 +2983,105 @@ export const GroupRoomView: React.FC<Props> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Weekly Group Leaderboard Sheet */}
+      {showLeaderboard && (
+        <div
+          className="fixed inset-0 z-[10700] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setShowLeaderboard(false);
+          }}
+        >
+          <div className="animate-sheet-up flex max-h-[80dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-amber-400/25 bg-[#121D2B] pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:pb-4">
+            <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-amber-300" />
+                <div>
+                  <h3 className="text-sm font-bold text-white">यो हप्ताको ग्रुप च्याम्पियन</h3>
+                  <p className="text-[11px] text-slate-400">ग्रुपभित्रका खेल जित र अंकको आधारमा</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLeaderboard(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-slate-300"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5">
+              {leaderboardLoading ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  च्याम्पियन सूची लोड हुँदैछ…
+                </div>
+              ) : leaderboardEntries.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  यो हप्ता अहिलेसम्म ग्रुपमा खेल समाप्त भएको छैन।
+                </div>
+              ) : (
+                leaderboardEntries.map((entry, idx) => {
+                  const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
+                  return (
+                    <div
+                      key={entry.uid}
+                      className={`flex items-center justify-between gap-2.5 rounded-2xl border px-3 py-2.5 ${
+                        idx === 0
+                          ? 'border-amber-400/45 bg-amber-500/15'
+                          : idx === 1
+                            ? 'border-slate-300/30 bg-white/[0.06]'
+                            : 'border-white/10 bg-[#172536]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="w-6 shrink-0 text-center text-sm font-bold">{medal}</span>
+                        <div
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                          style={{ backgroundColor: entry.avatarColor || '#059669' }}
+                        >
+                          {entry.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-white">
+                            {entry.uid === currentUser.uid ? `${entry.displayName} (तपाईं)` : entry.displayName}
+                          </div>
+                          <div className="text-[11px] text-slate-300">
+                            {entry.weeklyWins} जित · {entry.weeklyGames} खेल
+                          </div>
+                        </div>
+                      </div>
+                      <div className="shrink-0 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-1 text-xs font-bold text-amber-200">
+                        {entry.weeklyPoints} अंक
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Photo Preview Modal */}
+      {photoPreviewUrl && (
+        <div
+          className="fixed inset-0 z-[10850] flex items-center justify-center bg-black/90 p-3"
+          onClick={() => setPhotoPreviewUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPhotoPreviewUrl(null)}
+            className="fixed right-4 top-[max(1rem,env(safe-area-inset-top))] z-10 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="बन्द गर्नुहोस्"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={photoPreviewUrl}
+            alt="Group photo preview"
+            className="max-h-[90dvh] max-w-full rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>,
