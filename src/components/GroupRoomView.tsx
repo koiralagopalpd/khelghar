@@ -13,6 +13,7 @@ import {
   MicOff,
   MoreVertical,
   Music2,
+  Pause,
   Play,
   Reply,
   Send,
@@ -278,6 +279,87 @@ const RemoteAudioPlayer: React.FC<{
     };
   }, [stream, onPlaybackBlocked, onPlaybackStarted]);
   return <audio ref={audioRef} autoPlay playsInline className="hidden" data-group-remote-audio="1" />;
+};
+
+const GroupVoiceNotePlayer: React.FC<{
+  src: string;
+  durationSec?: number;
+  isMe: boolean;
+}> = ({ src, durationSec, isMe }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [totalSec, setTotalSec] = useState<number>(durationSec || 0);
+
+  useEffect(() => {
+    setPlaying(false);
+    setCurrentSec(0);
+    setTotalSec(durationSec || 0);
+  }, [src, durationSec]);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const progressPct = totalSec > 0 ? Math.min(100, Math.round((currentSec / totalSec) * 100)) : 0;
+
+  return (
+    <div
+      className={`flex min-w-[190px] max-w-[250px] items-center gap-2.5 rounded-xl border px-2.5 py-2 ${
+        isMe ? 'border-white/15 bg-black/20' : 'border-white/10 bg-[#0F1B29]'
+      }`}
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        className="hidden"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setTotalSec(Math.round(d));
+        }}
+        onTimeUpdate={(e) => setCurrentSec(Math.floor(e.currentTarget.currentTime || 0))}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrentSec(0);
+        }}
+      />
+      <button
+        type="button"
+        onClick={togglePlay}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+          isMe
+            ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+            : 'bg-cyan-400 text-slate-950 hover:bg-cyan-300'
+        }`}
+        aria-label={playing ? 'आवाज रोक्नुहोस्' : 'आवाज सुन्नुहोस्'}
+      >
+        {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 translate-x-[1px] fill-current" />}
+      </button>
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+          <div
+            className={`h-full rounded-full transition-[width] duration-150 ${
+              isMe ? 'bg-emerald-300' : 'bg-cyan-300'
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div className="flex items-center justify-between text-[10px] font-medium text-white/75 tabular-nums">
+          <span>आवाज नोट</span>
+          <span>{formatVoiceDuration(playing ? currentSec : totalSec)}</span>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export const GroupRoomView: React.FC<Props> = ({
@@ -1672,8 +1754,8 @@ export const GroupRoomView: React.FC<Props> = ({
       )}
 
       {/* Top Header */}
-      <header className="chautari-topbar flex shrink-0 items-center justify-between gap-2 px-3 py-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="chautari-topbar flex shrink-0 items-center justify-between gap-2 px-3 pb-2.5 pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <button
             type="button"
             onClick={onClose}
@@ -1683,32 +1765,25 @@ export const GroupRoomView: React.FC<Props> = ({
           >
             <X className="h-5 w-5" />
           </button>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h2 className="truncate text-sm font-bold text-white sm:text-base">
               {detail?.room.name || 'Group Room'}
             </h2>
-            <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-200/80">
-              <span>
-                {members.length} सदस्य · {activeInvites.length > 0 ? `${activeInvites.length} निमन्त्रणा` : 'लाइभ चौतारी'}
+            <p className="flex items-center gap-1.5 truncate text-[11px] text-emerald-200/80">
+              <span className="truncate">
+                {members.length} सदस्य
+                {activeInvites.length > 0 ? ` · ${activeInvites.length} निमन्त्रणा` : ''}
+                {isWebCryptoSupported() ? ' · E2EE' : ''}
               </span>
-              {isWebCryptoSupported() && (
-                <span
-                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-300"
-                  title={`Group End-to-End Encrypted (Key v${detail?.room.keyVersion || 1})`}
-                >
-                  <Lock className="h-2.5 w-2.5" /> E2EE
-                </span>
-              )}
               {(hasGroupVoice || !netOnline) && (() => {
                 const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : 'offline');
                 return (
                   <span
-                    className={`inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold ${nq.textClass}`}
+                    className={`inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold ${nq.textClass}`}
                     title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
+                    <span aria-hidden="true">·</span>
                     <span>{nq.label}</span>
-                    {netOnline && rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
                   </span>
                 );
               })()}
@@ -1738,7 +1813,7 @@ export const GroupRoomView: React.FC<Props> = ({
             type="button"
             disabled={micBusy}
             onClick={() => void toggleMyMic()}
-            className={`flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition ${
+            className={`flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition ${
               myMicOn
                 ? localSpeaking
                   ? 'bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-400/40 ring-2 ring-emerald-200/70'
@@ -1747,54 +1822,14 @@ export const GroupRoomView: React.FC<Props> = ({
             }`}
           >
             {myMicOn ? <Mic className={`h-4 w-4 ${localSpeaking ? 'animate-bounce' : ''}`} /> : <MicOff className="h-4 w-4" />}
-            <span>{myMicOn ? (localSpeaking ? 'बोल्दैछु' : 'माइक ON') : 'माइक OFF'}</span>
-          </button>
-          {myMicOn && (
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setVadGateEnabled((v) => !v);
-              }}
-              title={vadGateEnabled ? 'VAD Auto-Mute सक्रिय छ (नबोल्दा हल्ला रोकिन्छ)' : 'VAD Auto-Mute बन्द छ (सधैँ खुला)'}
-              className={`flex h-10 items-center gap-1 rounded-xl border px-2 text-[10px] font-bold transition ${
-                vadGateEnabled
-                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/15 bg-white/5 text-slate-300'
-              }`}
-            >
-              <span>VAD</span>
-              <span>{vadGateEnabled ? 'ON' : 'OFF'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleOpenLeaderboard()}
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-amber-300 hover:bg-amber-500/15"
-            aria-label="यो हप्ताको ग्रुप च्याम्पियन"
-            title="यो हप्ताको ग्रुप च्याम्पियन"
-          >
-            <Trophy className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowMusicBar((v) => !v)}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
-              showMusicBar ? 'bg-orange-600/80 text-white' : 'bg-white/5 text-slate-200 hover:bg-white/10'
-            }`}
-            aria-label="संगीत खोल्नुहोस्"
-            title="संगीत"
-          >
-            <Music2 className="h-4 w-4" />
+            <span>{myMicOn ? (localSpeaking ? 'बोल्दैछु' : 'माइक ON') : 'माइक'}</span>
           </button>
 
           <div ref={groupMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowGroupMenu((v) => !v)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-slate-200 hover:bg-white/10"
+              className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-slate-200 hover:bg-white/10"
               aria-label="Group विकल्प"
               aria-expanded={showGroupMenu}
             >
@@ -1804,7 +1839,7 @@ export const GroupRoomView: React.FC<Props> = ({
               createPortal(
                 <div
                   ref={groupMenuPortalRef}
-                  className="fixed right-3 top-[4.25rem] z-[10750] w-60 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
+                  className="fixed right-3 top-[calc(4rem+env(safe-area-inset-top))] z-[10750] w-60 rounded-2xl border border-white/15 bg-[#1B2532] p-1.5 shadow-2xl"
                 >
                   <button
                     type="button"
@@ -1967,8 +2002,8 @@ export const GroupRoomView: React.FC<Props> = ({
             )}
 
             {/* Unlimited Scrollable Member Strip */}
-            <div className="shrink-0 border-b border-white/10 bg-[#0E1928] px-3 py-2.5">
-              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <div className="shrink-0 border-b border-white/10 bg-[#0E1928] px-3 py-2">
+              <div className="mx-auto flex w-full max-w-4xl items-center gap-2 overflow-x-auto pb-0.5">
                 {members.map((m) => {
                   const inRoomNow = m.uid === currentUser.uid || onlineUids.includes(m.uid);
                   const liveMicOn = inRoomNow && m.micOn;
@@ -1979,7 +2014,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   return (
                   <div
                     key={m.uid}
-                    className={`flex w-[158px] shrink-0 items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition-all ${
+                    className={`flex h-[54px] w-[154px] shrink-0 items-center justify-between gap-2 rounded-2xl border px-2.5 transition-all ${
                       isSpeaking
                         ? 'border-emerald-400 bg-emerald-500/20 shadow-md shadow-emerald-500/20'
                         : liveMicOn
@@ -2001,7 +2036,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         </div>
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#142235] ${
-                            isSpeaking ? 'bg-emerald-300 animate-ping' : inRoomNow ? 'bg-emerald-400' : 'bg-slate-500'
+                            isSpeaking ? 'bg-emerald-300' : inRoomNow ? 'bg-emerald-400' : 'bg-slate-500'
                           }`}
                         />
                       </div>
@@ -2017,7 +2052,7 @@ export const GroupRoomView: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 text-[10px] text-slate-400">
+                        <div className="truncate text-[10px] text-slate-400">
                           {isSpeaking ? (
                             <span className="font-semibold text-emerald-200">बोल्दै हुनुहुन्छ</span>
                           ) : liveMicOn ? (
@@ -2054,7 +2089,7 @@ export const GroupRoomView: React.FC<Props> = ({
                 {activeInvites.map((inv) => (
                   <div
                     key={inv.id}
-                    className="flex w-[158px] shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-2"
+                    className="flex h-[54px] w-[154px] shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-2.5"
                   >
                     <div className="min-w-0">
                       <div className="truncate text-xs font-semibold text-amber-100">
@@ -2081,11 +2116,30 @@ export const GroupRoomView: React.FC<Props> = ({
                   </div>
                 ))}
 
+                {myMicOn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setVadGateEnabled((v) => !v);
+                    }}
+                    title={vadGateEnabled ? 'VAD Auto-Mute सक्रिय छ (नबोल्दा हल्ला रोकिन्छ)' : 'VAD Auto-Mute बन्द छ'}
+                    className={`flex h-[54px] shrink-0 flex-col items-center justify-center rounded-2xl border px-3 text-[10px] font-bold transition ${
+                      vadGateEnabled
+                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                        : 'border-white/15 bg-white/5 text-slate-300'
+                    }`}
+                  >
+                    <span>VAD</span>
+                    <span className="text-[11px]">{vadGateEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+                )}
+
                 {isPrivileged && (
                   <button
                     type="button"
                     onClick={() => setShowInviteModal(true)}
-                    className="flex h-[50px] shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-dashed border-cyan-400/40 bg-cyan-500/5 px-3.5 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"
+                    className="flex h-[54px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-dashed border-cyan-400/40 bg-cyan-500/5 px-3.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"
                   >
                     <UserPlus className="h-4 w-4" /> साथी थप्नुहोस्
                   </button>
@@ -2094,7 +2148,7 @@ export const GroupRoomView: React.FC<Props> = ({
             </div>
 
             {/* Synchronized Group Music Bar */}
-            <div className={showMusicBar ? 'shrink-0 px-3 pt-2' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
+            <div className={showMusicBar ? 'mx-auto w-full max-w-4xl shrink-0 px-3 pt-2' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
               <Suspense fallback={null}>
                 <PrivateRoomMusic
                   key={groupId}
@@ -2108,6 +2162,7 @@ export const GroupRoomView: React.FC<Props> = ({
             {/* Active / Waiting Group Game Banner */}
             {activeGameRoom && (
               <div className="shrink-0 border-b border-white/10 bg-[#0B1522] px-3 py-2">
+                <div className="mx-auto w-full max-w-4xl">
                 {activeGameRoom.status === 'waiting' ? (
                   <div className="space-y-2.5 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-emerald-600/10 to-cyan-600/15 p-3">
                     <div className="flex items-start justify-between gap-2">
@@ -2263,12 +2318,13 @@ export const GroupRoomView: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
+                </div>
               </div>
             )}
 
             {/* Chat Feed with Per-Group Wallpaper */}
             <div
-              className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
               style={
                 activeGroupWallpaper
                   ? {
@@ -2279,8 +2335,9 @@ export const GroupRoomView: React.FC<Props> = ({
                   : undefined
               }
             >
+              <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col space-y-2.5">
               {detail?.messages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-300/80">
+                <div className="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-300/80">
                   <Users className="mb-2 h-7 w-7 text-slate-400" />
                   Group भित्र गफगाफ सुरु गर्नुहोस् वा माइक ON गरी Live बोल्नुहोस्।
                 </div>
@@ -2325,7 +2382,7 @@ export const GroupRoomView: React.FC<Props> = ({
                           <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
                         )}
                         {parsed.replyTo && (
-                          <div className="mb-1.5 rounded-xl border-l-2 border-emerald-300 bg-black/25 px-2 py-1 text-[11px]">
+                          <div className="mb-1.5 rounded-xl border border-white/10 bg-black/25 px-2.5 py-1 text-[11px]">
                             <div className="font-bold text-emerald-200">{parsed.replyTo.senderName}</div>
                             <div className="truncate text-slate-300/90">{parsed.replyTo.snippet}</div>
                           </div>
@@ -2364,20 +2421,13 @@ export const GroupRoomView: React.FC<Props> = ({
                           </div>
                         )}
                         {parsed.media?.kind === 'voice' && (
-                          <div className="mb-1 space-y-1">
+                          <div className="mb-1.5">
                             {mediaBlobUrls[m.id] ? (
-                              <div className="flex flex-col gap-1">
-                                <audio
-                                  controls
-                                  preload="metadata"
-                                  src={mediaBlobUrls[m.id]}
-                                  className="h-9 max-w-[225px]"
-                                />
-                                <div className="flex items-center gap-1.5 text-[10px] text-emerald-200/80">
-                                  <Mic className="h-3 w-3" />
-                                  <span>आवाज नोट · {formatVoiceDuration(parsed.media.durationSec)}</span>
-                                </div>
-                              </div>
+                              <GroupVoiceNotePlayer
+                                src={mediaBlobUrls[m.id]}
+                                durationSec={parsed.media.durationSec}
+                                isMe={isMe}
+                              />
                             ) : mediaLoadingIds[m.id] ? (
                               <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] text-slate-300">
                                 आवाज खुल्दैछ…
@@ -2400,7 +2450,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         {parsed.text && (
                           <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{parsed.text}</p>
                         )}
-                        <div className="mt-1 flex items-center justify-end gap-2 text-[9px] text-white/65">
+                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-white/65">
                           <button
                             type="button"
                             onClick={() => {
@@ -2411,24 +2461,24 @@ export const GroupRoomView: React.FC<Props> = ({
                               });
                               triggerHaptic('light');
                             }}
-                            className="rounded p-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-white/75 hover:bg-white/10 hover:text-white"
                             title="जवाफ दिनुहोस्"
                             aria-label="जवाफ दिनुहोस्"
                           >
-                            <Reply className="h-3 w-3" />
+                            <Reply className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() =>
                               setActiveReactionMsgId((cur) => (cur === m.id ? null : m.id))
                             }
-                            className="rounded p-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-white/75 hover:bg-white/10 hover:text-white"
                             title="प्रतिक्रिया"
                             aria-label="प्रतिक्रिया"
                           >
-                            <SmilePlus className="h-3 w-3" />
+                            <SmilePlus className="h-3.5 w-3.5" />
                           </button>
-                          <span>
+                          <span className="pl-0.5 tabular-nums">
                             {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
                         </div>
@@ -2441,7 +2491,7 @@ export const GroupRoomView: React.FC<Props> = ({
                               key={emoji}
                               type="button"
                               onClick={() => void handleReactMessage(m.id, emoji)}
-                              className="flex h-7 w-7 items-center justify-center rounded-full text-sm transition hover:scale-110 hover:bg-white/10"
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-sm transition hover:scale-110 hover:bg-white/10"
                             >
                               {emoji}
                             </button>
@@ -2463,7 +2513,7 @@ export const GroupRoomView: React.FC<Props> = ({
                               }`}
                             >
                               <span>{emoji}</span>
-                              <span className="text-[10px]">{info.count}</span>
+                              <span className="text-[10px] tabular-nums">{info.count}</span>
                             </button>
                           ))}
                         </div>
@@ -2473,10 +2523,12 @@ export const GroupRoomView: React.FC<Props> = ({
                 })
               )}
               <div ref={chatEndRef} />
+              </div>
             </div>
 
             {/* Quick Replies & Rich E2EE Composer */}
             <div className="shrink-0 border-t border-white/10 bg-[#0D1724] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
+              <div className="mx-auto w-full max-w-4xl">
               <input
                 ref={photoInputRef}
                 type="file"
@@ -2486,7 +2538,7 @@ export const GroupRoomView: React.FC<Props> = ({
               />
 
               {replyingTo && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border-l-2 border-emerald-400 bg-white/[0.06] px-3 py-1.5 text-xs">
+                <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-white/[0.06] px-3 py-1.5 text-xs">
                   <div className="min-w-0">
                     <div className="text-[10px] font-bold text-emerald-300">
                       जवाफ: {replyingTo.senderName}
@@ -2496,7 +2548,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setReplyingTo(null)}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-300 hover:text-white"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-300 hover:text-white"
                     aria-label="जवाफ रद्द"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -2589,6 +2641,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   </button>
                 </form>
               )}
+              </div>
             </div>
           </>
         )}
@@ -2631,7 +2684,7 @@ export const GroupRoomView: React.FC<Props> = ({
                   return (
                     <div
                       key={m.uid}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2"
+                      className="flex flex-col gap-2 rounded-2xl border border-white/10 bg-[#172536] px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <div
@@ -2640,68 +2693,70 @@ export const GroupRoomView: React.FC<Props> = ({
                         >
                           {m.displayName.slice(0, 1).toUpperCase()}
                         </div>
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-xs font-bold text-white">
                               {m.uid === currentUser.uid ? 'तपाईं' : m.displayName}
                             </span>
                             {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
                             {m.role === 'cohost' && (
-                              <span className="inline-flex items-center gap-0.5 rounded-md bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
                                 <Shield className="h-2.5 w-2.5" /> Co-Host
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-400">@{m.username}</div>
+                          <div className="truncate text-[10px] text-slate-400">@{m.username}</div>
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {isHost && m.uid !== currentUser.uid && (
-                          <button
-                            type="button"
-                            disabled={togglingRoleUid === m.uid}
-                            onClick={async () => {
-                              setTogglingRoleUid(m.uid);
-                              try {
-                                const res = await setGroupMemberCohost(groupId, m.uid, m.role !== 'cohost');
-                                setDetail(res);
-                              } catch (e) {
-                                setErr(e instanceof Error ? e.message : 'भूमिका परिवर्तन हुन सकेन।');
-                              } finally {
-                                setTogglingRoleUid(null);
-                              }
-                            }}
-                            className={`rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition disabled:opacity-50 ${
-                              m.role === 'cohost'
-                                ? 'bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/35'
-                                : 'bg-white/10 text-slate-200 hover:bg-cyan-500/20'
-                            }`}
-                          >
-                            {togglingRoleUid === m.uid
-                              ? '…'
-                              : m.role === 'cohost'
-                                ? 'Co-Host हटाउनुहोस्'
-                                : 'Co-Host बनाउनुहोस्'}
-                          </button>
-                        )}
-                        {canKickRow && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await kickGroupMember(groupId, m.uid);
-                                setDetail(res);
-                              } catch (e) {
-                                setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
-                              }
-                            }}
-                            className="flex items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
-                          >
-                            <UserMinus className="h-3.5 w-3.5" />
-                            हटाउनुहोस्
-                          </button>
-                        )}
-                      </div>
+                      {(isHost || canKickRow) && m.uid !== currentUser.uid && (
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {isHost && (
+                            <button
+                              type="button"
+                              disabled={togglingRoleUid === m.uid}
+                              onClick={async () => {
+                                setTogglingRoleUid(m.uid);
+                                try {
+                                  const res = await setGroupMemberCohost(groupId, m.uid, m.role !== 'cohost');
+                                  setDetail(res);
+                                } catch (e) {
+                                  setErr(e instanceof Error ? e.message : 'भूमिका परिवर्तन हुन सकेन।');
+                                } finally {
+                                  setTogglingRoleUid(null);
+                                }
+                              }}
+                              className={`whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                m.role === 'cohost'
+                                  ? 'bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/35'
+                                  : 'bg-white/10 text-slate-200 hover:bg-cyan-500/20'
+                              }`}
+                            >
+                              {togglingRoleUid === m.uid
+                                ? '…'
+                                : m.role === 'cohost'
+                                  ? 'Co-Host हटाउनुहोस्'
+                                  : 'Co-Host बनाउनुहोस्'}
+                            </button>
+                          )}
+                          {canKickRow && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await kickGroupMember(groupId, m.uid);
+                                  setDetail(res);
+                                } catch (e) {
+                                  setErr(e instanceof Error ? e.message : 'हटाउन सकिएन।');
+                                }
+                              }}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35"
+                            >
+                              <UserMinus className="h-3.5 w-3.5" />
+                              हटाउनुहोस्
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
