@@ -368,10 +368,18 @@ function GameShell() {
       }
     };
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; detail?: unknown } | undefined;
+      const data = event.data as { type?: string; detail?: any } | undefined;
       if (data?.type === 'khelghar:open-chat') {
         setShowSocialDrawer(true);
         window.dispatchEvent(new CustomEvent('khelghar:open-chat', { detail: data.detail }));
+      } else if (data?.type === 'khelghar:native-call-action' && data.detail) {
+        if (data.detail.action === 'accept_call' || data.detail.action === 'open_call') {
+          setShowSocialDrawer(true);
+          if (data.detail.action === 'accept_call') {
+            (window as any).__gchautariPendingCallAction = data.detail;
+          }
+        }
+        window.dispatchEvent(new CustomEvent('khelghar:native-call-action', { detail: data.detail }));
       }
     };
     window.addEventListener("khelghar:open-chat", onOpenChat);

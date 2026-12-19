@@ -46,11 +46,17 @@ import {
   MUSIC_CALL_BITRATE_BPS,
   VOICE_CALL_BITRATE_BPS,
   applyAudioSenderEncoding,
+  applyLowLatencyPlayout,
+  attachNormalizedRemoteAudio,
+  fetchCachedIceServers,
+  getAdaptiveAudioBitrateBps,
+  getCachedIceServersSync,
   getNetworkQualityDisplayNe,
   setLocalDescriptionWithOpusTuning,
   useNetworkOnlineStatus,
   useRtcNetworkQuality,
 } from "../lib/webrtcAudio";
+import { buildPeerConnectionConfig, isPolitePeer } from "../lib/rtcMesh";
 
 declare global {
   interface Window {
@@ -121,8 +127,10 @@ type Mode = "audio" | "video";
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "connected";
 type SignalType =
   | "offer"
+  | "ringing"
   | "answer"
   | "ice"
+  | "ice_batch"
   | "restart"
   | "end"
   | "reject"
@@ -202,21 +210,67 @@ function signalDedupeKey(packet: any): string {
   return `sig:${packet.callId}:${packet.signalType}:${packet.fromUid}:${packet.reason || ""}`;
 }
 
+const pendingAckSignalIds = new Set<string>();
+let pendingAckTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushCallInboxAcks() {
+  if (pendingAckTimer) {
+    clearTimeout(pendingAckTimer);
+    pendingAckTimer = null;
+  }
+  if (pendingAckSignalIds.size === 0) return;
+  const ids = Array.from(pendingAckSignalIds).slice(0, 100);
+  for (const id of ids) pendingAckSignalIds.delete(id);
+  if (callInboxSocket && callInboxSocket.readyState === WebSocket.OPEN) {
+    try {
+      callInboxSocket.send(JSON.stringify({ type: "call:ack", signalIds: ids }));
+      return;
+    } catch {}
+  }
+  const token = getCloudflareAccessToken();
+  void fetch(apiUrl("/api/call-inbox/ack"), {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ signalIds: ids }),
+  }).catch(() => {});
+}
+
+function queueCallInboxAck(signalId?: string) {
+  if (!signalId) return;
+  pendingAckSignalIds.add(String(signalId));
+  if (pendingAckSignalIds.size >= 12) {
+    flushCallInboxAcks();
+    return;
+  }
+  if (!pendingAckTimer) {
+    pendingAckTimer = setTimeout(flushCallInboxAcks, 150);
+  }
+}
+
 function dispatchCallInboxPacket(userUid: string, packet: any) {
   if (packet?.type !== "call:signal" || packet.toUid !== userUid || !packet.fromUid) return;
+  if (packet?.signalId) queueCallInboxAck(String(packet.signalId));
   if (packet.callId && endedCallIds.has(packet.callId) && packet.signalType !== "end" && packet.signalType !== "reject") {
     return;
   }
   if (!rememberSeenKey(signalDedupeKey(packet))) return;
   const listeners = callInboxSubscribers.get(packet.fromUid);
-  if (!listeners || listeners.size === 0) {
+  const wildcard = callInboxSubscribers.get("*");
+  const targets: CallInboxHandler[] = [];
+  if (listeners?.size) targets.push(...listeners);
+  if (wildcard?.size) targets.push(...wildcard);
+  if (!targets.length) {
     const now = Date.now();
     const existing = (pendingInboxPackets.get(packet.fromUid) || []).filter((item) => now - item.bufferedAt < 45000);
     existing.push({ packet, bufferedAt: now });
     pendingInboxPackets.set(packet.fromUid, existing.slice(-40));
     return;
   }
-  for (const callback of [...listeners]) {
+  for (const callback of targets) {
     callback(packet);
   }
 }
@@ -229,7 +283,10 @@ async function pollCallInbox(userUid: string, force = false) {
   callInboxBusy = true;
   try {
     const token = getCloudflareAccessToken();
-    const response = await fetch(apiUrl("/api/call-inbox/poll"), {
+    const ackIds = Array.from(pendingAckSignalIds).slice(0, 60);
+    for (const id of ackIds) pendingAckSignalIds.delete(id);
+    const ackQuery = ackIds.length ? `?ack=${encodeURIComponent(ackIds.join(","))}` : "";
+    const response = await fetch(apiUrl(`/api/call-inbox/poll${ackQuery}`), {
       credentials: "include",
       cache: "no-store",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -250,9 +307,11 @@ function stopCallInboxTransport() {
   if (callInboxFallbackTimer) clearInterval(callInboxFallbackTimer);
   if (callInboxReconnectTimer) clearTimeout(callInboxReconnectTimer);
   if (callInboxHeartbeatTimer) clearInterval(callInboxHeartbeatTimer);
+  if (pendingAckTimer) clearTimeout(pendingAckTimer);
   callInboxFallbackTimer = null;
   callInboxReconnectTimer = null;
   callInboxHeartbeatTimer = null;
+  pendingAckTimer = null;
   const socket = callInboxSocket;
   callInboxSocket = null;
   callInboxSocketUid = null;
@@ -362,15 +421,29 @@ function subscribeCallInbox(userUid: string, friendUid: string, handler: CallInb
   const listeners = callInboxSubscribers.get(friendUid) || new Set<CallInboxHandler>();
   listeners.add(handler);
   callInboxSubscribers.set(friendUid, listeners);
-  const buffered = pendingInboxPackets.get(friendUid);
-  if (buffered?.length) {
-    pendingInboxPackets.delete(friendUid);
+  if (friendUid === "*") {
     const now = Date.now();
-    for (const item of buffered) {
-      if (now - item.bufferedAt < 45000) {
-        try {
-          handler(item.packet);
-        } catch {}
+    for (const [key, list] of Array.from(pendingInboxPackets.entries())) {
+      pendingInboxPackets.delete(key);
+      for (const item of list) {
+        if (now - item.bufferedAt < 45000) {
+          try {
+            handler(item.packet);
+          } catch {}
+        }
+      }
+    }
+  } else {
+    const buffered = pendingInboxPackets.get(friendUid);
+    if (buffered?.length) {
+      pendingInboxPackets.delete(friendUid);
+      const now = Date.now();
+      for (const item of buffered) {
+        if (now - item.bufferedAt < 45000) {
+          try {
+            handler(item.packet);
+          } catch {}
+        }
       }
     }
   }
@@ -439,6 +512,7 @@ async function getCallMedia(mode: Mode): Promise<{ stream: MediaStream; videoFal
     noiseSuppression: { ideal: true },
     autoGainControl: { ideal: true },
     channelCount: { ideal: 1 },
+    sampleRate: { ideal: 48000 },
   };
   let stream: MediaStream | null = null;
   let videoFallbackAudioOnly = false;
@@ -512,14 +586,60 @@ async function getCallMedia(mode: Mode): Promise<{ stream: MediaStream; videoFal
   return { stream, videoFallbackAudioOnly };
 }
 
+function makeFallbackPeer(uid: string, name?: string): UserProfile {
+  return {
+    uid,
+    displayName: name || "साथी",
+    username: "",
+    avatarColor: "#059669",
+  } as UserProfile;
+}
+
 export const PrivateCall: React.FC<{
   currentUser: UserProfile;
-  friend: UserProfile;
+  friend?: UserProfile;
+  friends?: UserProfile[];
+  resolveFriendProfile?: (uid: string) => Promise<UserProfile | null>;
   backgroundOnly?: boolean;
   appFeatures?: AppFeatures | null;
-}> = ({ currentUser, friend, backgroundOnly = false, appFeatures }) => {
-  const chatId = [currentUser.uid, friend.uid].sort().join("_");
+}> = ({ currentUser, friend: propFriend, friends = [], resolveFriendProfile, backgroundOnly = false, appFeatures }) => {
+  const [activePeer, setActivePeer] = useState<UserProfile | null>(() => propFriend || null);
+  const friendsRef = useRef<UserProfile[]>(friends);
+  friendsRef.current = friends;
+  const activePeerRef = useRef<UserProfile | null>(activePeer);
+  activePeerRef.current = activePeer;
+  const resolveFriendProfileRef = useRef(resolveFriendProfile);
+  resolveFriendProfileRef.current = resolveFriendProfile;
+
+  const findFriendByUid = (uid: string, fallbackName?: string): UserProfile => {
+    if (activePeerRef.current?.uid === uid) return activePeerRef.current;
+    if (propFriend?.uid === uid) return propFriend;
+    const match = friendsRef.current.find((f) => f.uid === uid);
+    if (match) return match;
+    return makeFallbackPeer(uid, fallbackName);
+  };
+
+  const ensurePeerProfile = (uid: string, fallbackName?: string): UserProfile => {
+    const initial = findFriendByUid(uid, fallbackName);
+    setActivePeer(initial);
+    activePeerRef.current = initial;
+    if (!initial.username && resolveFriendProfileRef.current) {
+      void resolveFriendProfileRef.current(uid)
+        .then((prof) => {
+          if (prof && activePeerRef.current?.uid === uid) {
+            setActivePeer(prof);
+            activePeerRef.current = prof;
+          }
+        })
+        .catch(() => {});
+    }
+    return initial;
+  };
+
+  const peerForUi = activePeer || propFriend || makeFallbackPeer("", "साथी");
+  const getChatIdForUid = (peerUid: string) => [currentUser.uid, peerUid].sort().join("_");
   const [phase, setPhase] = useState<CallPhase>("idle");
+  const [outgoingRingState, setOutgoingRingState] = useState<"calling" | "ringing">("calling");
   const [mode, setMode] = useState<Mode>("audio");
   const [callerName, setCallerName] = useState("");
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -623,11 +743,12 @@ export const PrivateCall: React.FC<{
   const isImmersiveRef = useRef(false);
   isImmersiveRef.current = isImmersive;
 
-  const iceServersRef = useRef<RTCIceServer[]>([
-    { urls: "stun:stun.cloudflare.com:3478" },
-    { urls: "stun:stun.l.google.com:19302" },
-  ]);
-  const iceServersFetchedAtRef = useRef(0);
+  const iceServersRef = useRef<RTCIceServer[]>(getCachedIceServersSync().iceServers);
+  const hasTurnRelayRef = useRef<boolean>(getCachedIceServersSync().hasTurnRelay);
+  const outgoingIceBatchRef = useRef<RTCIceCandidateInit[]>([]);
+  const outgoingIceFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSettingRemoteAnswerPendingRef = useRef(false);
+  const iceServersFetchedAtRef = useRef(getCachedIceServersSync().fetchedAt);
 
   const isAndroidNative = typeof window !== "undefined" && Boolean(window.GChautariAndroid?.isAccessibilityEnabled || window.GChautariAndroid?.requestScreenShare);
   const remoteHelpEnabledByAdmin = appFeatures?.remoteHelpEnabled !== false && currentUser.remoteHelpAllowed !== false;
@@ -787,11 +908,11 @@ export const PrivateCall: React.FC<{
           connected: phase === "connected",
           expanded: !isMinimized && !inPiP,
           mode,
-          peerUid: friend.uid,
+          peerUid: activePeerRef.current?.uid || propFriend?.uid || "",
         },
       })
     );
-  }, [phase, isMinimized, inPiP, mode, friend.uid]);
+  }, [phase, isMinimized, inPiP, mode, activePeer?.uid, propFriend?.uid]);
 
   useEffect(() => {
     if (phase === "idle") return;
@@ -836,7 +957,7 @@ export const PrivateCall: React.FC<{
       !missed && !offline && !busy && !rejected && duration
         ? ` · ${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}`
         : "";
-    void sendChatMessage({ sender: currentUser, recipientUid: friend.uid, text: `${label}${time}`, inviteGameType: "CALL_LOG" }).catch(() => {});
+    void sendChatMessage({ sender: currentUser, recipientUid: call.remoteUid, text: `${label}${time}`, inviteGameType: "CALL_LOG" }).catch(() => {});
   };
 
   useEffect(() => {
@@ -916,7 +1037,9 @@ export const PrivateCall: React.FC<{
       if (active) {
         wasActiveAndroidRef.current = true;
         const activeMode = callRef.current?.mode ?? mode;
-        const peerName = callerName || friend.displayName;
+        const peerName = callerName || peerForUi.displayName;
+        const activePeerUid = callRef.current?.remoteUid || peerForUi.uid;
+        const activeChatId = activePeerUid ? getChatIdForUid(activePeerUid) : "";
         const hasVideoStage = activeMode === "video" || isScreenSharing || peerScreenSharing;
         window.GChautariAndroid?.setActiveAudioCall?.(true);
         window.GChautariAndroid?.setActiveVideoCall?.(
@@ -948,8 +1071,8 @@ export const PrivateCall: React.FC<{
             if (window.GChautariAndroid?.showIncomingCallWithContext) {
               window.GChautariAndroid.showIncomingCallWithContext(
                 callRef.current.id,
-                chatId,
-                friend.uid,
+                activeChatId,
+                activePeerUid,
                 peerName,
                 activeMode
               );
@@ -985,9 +1108,8 @@ export const PrivateCall: React.FC<{
     phase,
     preferredRoute,
     callerName,
-    friend.displayName,
-    friend.uid,
-    chatId,
+    peerForUi.displayName,
+    peerForUi.uid,
     mode,
     isMinimized,
     inPiP,
@@ -1001,12 +1123,6 @@ export const PrivateCall: React.FC<{
     try {
       window.GChautariAndroid?.reapplyAudioRoute?.();
     } catch {}
-    const t = setTimeout(() => {
-      try {
-        window.GChautariAndroid?.reapplyAudioRoute?.();
-      } catch {}
-    }, 450);
-    return () => clearTimeout(t);
   }, [phase]);
 
   useEffect(() => {
@@ -1100,7 +1216,8 @@ export const PrivateCall: React.FC<{
     reason?: string;
   }): Promise<any> => {
     const token = getCloudflareAccessToken();
-    const response = await fetch(apiUrl("/api/call-hub/" + encodeURIComponent(chatId) + "/signal"), {
+    const targetChatId = getChatIdForUid(packet.toUid);
+    const response = await fetch(apiUrl("/api/call-hub/" + encodeURIComponent(targetChatId) + "/signal"), {
       method: "POST",
       credentials: "include",
       headers: {
@@ -1112,6 +1229,23 @@ export const PrivateCall: React.FC<{
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "कल सिग्नल पठाउन सकिएन।");
     return data;
+  };
+
+  const flushOutgoingIceBatch = (callId: string, toUid: string) => {
+    if (outgoingIceFlushTimerRef.current) {
+      clearTimeout(outgoingIceFlushTimerRef.current);
+      outgoingIceFlushTimerRef.current = null;
+    }
+    if (!outgoingIceBatchRef.current.length) return;
+    const batch = outgoingIceBatchRef.current.splice(0, 25);
+    if (batch.length === 1) {
+      void signal({ type: "ice", callId, toUid, payload: batch[0] }).catch(() => {});
+    } else {
+      void signal({ type: "ice_batch", callId, toUid, payload: batch }).catch(() => {});
+    }
+    if (outgoingIceBatchRef.current.length > 0) {
+      flushOutgoingIceBatch(callId, toUid);
+    }
   };
 
   const clearTimer = () => {
@@ -1132,11 +1266,18 @@ export const PrivateCall: React.FC<{
 
   const cleanup = () => {
     const endingCallId = callRef.current?.id;
+    const endingRemoteUid = callRef.current?.remoteUid;
     markCallEnded(endingCallId);
     callCancelledRef.current = true;
     dialingRef.current = false;
     acceptingRef.current = false;
-    if (activeCallFriendUid === friend.uid) {
+    if (outgoingIceFlushTimerRef.current) {
+      clearTimeout(outgoingIceFlushTimerRef.current);
+      outgoingIceFlushTimerRef.current = null;
+    }
+    outgoingIceBatchRef.current = [];
+    isSettingRemoteAnswerPendingRef.current = false;
+    if (activeCallFriendUid && (!endingRemoteUid || activeCallFriendUid === endingRemoteUid)) {
       activeCallFriendUid = null;
       window.dispatchEvent(
         new CustomEvent("khelghar:call-state", {
@@ -1151,6 +1292,7 @@ export const PrivateCall: React.FC<{
     if (recoveryTimerRef.current) clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
     iceRestartAttemptsRef.current = 0;
+    setOutgoingRingState("calling");
 
     try {
       window.GChautariAndroid?.stopIncomingRingtone?.();
@@ -1218,13 +1360,16 @@ export const PrivateCall: React.FC<{
     setAudioInterrupted(false);
     wasMutedBeforeInterruptRef.current = false;
     if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
-    if (remoteVideoRef.current) remoteVideoRef.current.muted = false;
+    if (remoteVideoRef.current) remoteVideoRef.current.muted = true;
     setIsFrontCamera(true);
     setElapsed(0);
     setAudioNeedsTap(false);
     setShowGamePicker(false);
     setStartingGame(false);
     try {
+      if (endingCallId) {
+        navigator.serviceWorker?.controller?.postMessage({ type: "DISMISS_CALL_PUSH", callId: endingCallId });
+      }
       if (endingCallId || wasActiveAndroidRef.current) {
         wasActiveAndroidRef.current = false;
         if (window.GChautariAndroid?.setCallAudioState) {
@@ -1270,10 +1415,7 @@ export const PrivateCall: React.FC<{
 
   const makePeer = (callId: string, _callMode: Mode, remoteUid: string, isCaller: boolean) => {
     if (peerRef.current) return peerRef.current;
-    const pc = new RTCPeerConnection({
-      iceServers: iceServersRef.current,
-      iceCandidatePoolSize: 4,
-    });
+    const pc = new RTCPeerConnection(buildPeerConnectionConfig(iceServersRef.current));
     peerRef.current = pc;
     if (isCaller) {
       const dc = pc.createDataChannel("remote-control", { ordered: true });
@@ -1287,8 +1429,18 @@ export const PrivateCall: React.FC<{
     }
     pc.onicecandidate = (event) => {
       const active = callRef.current;
-      if (event.candidate && active && active.id === callId) {
-        void signal({ type: "ice", callId, toUid: remoteUid, payload: event.candidate.toJSON() }).catch(() => {});
+      if (!active || active.id !== callId) return;
+      if (!event.candidate) {
+        flushOutgoingIceBatch(callId, remoteUid);
+        return;
+      }
+      outgoingIceBatchRef.current.push(event.candidate.toJSON());
+      if (outgoingIceBatchRef.current.length >= 16) {
+        flushOutgoingIceBatch(callId, remoteUid);
+        return;
+      }
+      if (!outgoingIceFlushTimerRef.current) {
+        outgoingIceFlushTimerRef.current = setTimeout(() => flushOutgoingIceBatch(callId, remoteUid), 75);
       }
     };
     pc.ontrack = (event) => {
@@ -1296,14 +1448,12 @@ export const PrivateCall: React.FC<{
       if (!baseStream.getTracks().includes(event.track)) {
         baseStream.addTrack(event.track);
       }
+      applyLowLatencyPlayout(pc);
       const refreshRemoteStream = () => {
         if (callRef.current?.id !== callId) return;
         const nextStream = new MediaStream(baseStream.getTracks());
         remoteRef.current = nextStream;
         setRemoteStream(nextStream);
-        try {
-          window.GChautariAndroid?.reapplyAudioRoute?.();
-        } catch {}
       };
       refreshRemoteStream();
       event.track.onunmute = refreshRemoteStream;
@@ -1331,12 +1481,12 @@ export const PrivateCall: React.FC<{
         setNotice("नेटवर्क कमजोर छ — कल पुनः जडान हुँदैछ…");
         try {
           if (
-            Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
-            iceServersRef.current.length <= 2
+            !hasTurnRelayRef.current ||
+            Date.now() - iceServersFetchedAtRef.current > 10 * 3600_000
           ) {
-            await loadIceServers();
+            await loadIceServers(!hasTurnRelayRef.current);
             try {
-              pc.setConfiguration({ iceServers: iceServersRef.current, iceCandidatePoolSize: 4 });
+              pc.setConfiguration(buildPeerConnectionConfig(iceServersRef.current));
             } catch {}
           }
           if (pc.signalingState !== "stable") {
@@ -1455,11 +1605,12 @@ export const PrivateCall: React.FC<{
         return;
       }
       callCancelledRef.current = false;
-      activeCallFriendUid = friend.uid;
+      activeCallFriendUid = incoming.fromUid;
+      const incomingPeer = ensurePeerProfile(incoming.fromUid, incoming.fromName);
       const incomingMode = incoming.mode || "audio";
       window.dispatchEvent(
         new CustomEvent("khelghar:call-state", {
-          detail: { active: true, connected: false, expanded: true, mode: incomingMode, peerUid: friend.uid },
+          detail: { active: true, connected: false, expanded: true, mode: incomingMode, peerUid: incoming.fromUid },
         })
       );
       callRef.current = { id: incoming.callId, mode: incomingMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
@@ -1468,8 +1619,10 @@ export const PrivateCall: React.FC<{
       delete orphanIceRef.current[incoming.callId];
       setMode(incomingMode);
       setSpeakerOn(incomingMode === "video");
-      setCallerName(incoming.fromName || friend.displayName);
+      setCallerName(incoming.fromName || incomingPeer.displayName);
       setPhase("incoming");
+      // WhatsApp/Messenger-style immediate ringing receipt so caller upgrades from "Calling…" to "Ringing…"
+      void signal({ type: "ringing", callId: incoming.callId, toUid: incoming.fromUid, mode: incomingMode }).catch(() => {});
       clearTimer();
       const remainingRingMs = Math.max(5000, 45000 - Math.max(0, offerAgeMs));
       timeoutRef.current = setTimeout(() => {
@@ -1496,19 +1649,30 @@ export const PrivateCall: React.FC<{
 
     const active = callRef.current;
     if (!active || active.id !== incoming.callId || incoming.fromUid !== active.remoteUid) {
-      if (incoming.type === "ice" && incoming.payload && !endedCallIds.has(incoming.callId)) {
+      if ((incoming.type === "ice" || incoming.type === "ice_batch") && incoming.payload && !endedCallIds.has(incoming.callId)) {
+        const list: RTCIceCandidateInit[] =
+          incoming.type === "ice_batch" && Array.isArray(incoming.payload)
+            ? incoming.payload
+            : [incoming.payload as RTCIceCandidateInit];
         orphanIceRef.current[incoming.callId] = [
           ...(orphanIceRef.current[incoming.callId] || []),
-          incoming.payload as RTCIceCandidateInit,
-        ].slice(-30);
+          ...list,
+        ].slice(-40);
+      }
+      return;
+    }
+
+    if (incoming.type === "ringing") {
+      if (active.role === "caller") {
+        setOutgoingRingState("ringing");
       }
       return;
     }
 
     if (incoming.type === "restart" && incoming.payload && peerRef.current) {
       const pc = peerRef.current;
-      const polite = currentUser.uid < active.remoteUid;
-      const offerCollision = pc.signalingState !== "stable";
+      const polite = isPolitePeer(currentUser.uid, active.remoteUid);
+      const offerCollision = pc.signalingState !== "stable" && !isSettingRemoteAnswerPendingRef.current;
       if (!polite && offerCollision) return;
       void (async () => {
         try {
@@ -1537,6 +1701,7 @@ export const PrivateCall: React.FC<{
       })();
     } else if (incoming.type === "answer" && incoming.payload && peerRef.current) {
       if (peerRef.current.signalingState === "have-local-offer") {
+        isSettingRemoteAnswerPendingRef.current = true;
         void peerRef.current
           .setRemoteDescription(incoming.payload as RTCSessionDescriptionInit)
           .then(flushIce)
@@ -1548,12 +1713,24 @@ export const PrivateCall: React.FC<{
               setNotice("कलको जवाफ बुझ्न सकिएन।");
               cleanup();
             }
+          })
+          .finally(() => {
+            isSettingRemoteAnswerPendingRef.current = false;
           });
       }
-    } else if (incoming.type === "ice" && incoming.payload) {
-      const candidate = incoming.payload as RTCIceCandidateInit;
-      if (peerRef.current?.remoteDescription) void peerRef.current.addIceCandidate(candidate).catch(() => {});
-      else iceQueueRef.current.push(candidate);
+    } else if ((incoming.type === "ice" || incoming.type === "ice_batch") && incoming.payload) {
+      const candidates: RTCIceCandidateInit[] =
+        incoming.type === "ice_batch" && Array.isArray(incoming.payload)
+          ? incoming.payload
+          : [incoming.payload as RTCIceCandidateInit];
+      for (const candidate of candidates) {
+        if (!candidate || typeof candidate.candidate !== "string") continue;
+        if (peerRef.current?.remoteDescription) {
+          void peerRef.current.addIceCandidate(candidate).catch(() => {});
+        } else {
+          iceQueueRef.current.push(candidate);
+        }
+      }
     } else if (incoming.type === "screen_state") {
       setPeerScreenSharing(Boolean(incoming.payload?.sharing));
     } else if (incoming.type === "remote_req") {
@@ -1563,10 +1740,10 @@ export const PrivateCall: React.FC<{
       }
       refreshNativeRemotePerms();
       setLegalAgreed(false);
-      setPendingRemoteReq({ fromName: incoming.fromName || friend.displayName });
+      setPendingRemoteReq({ fromName: incoming.fromName || activePeerRef.current?.displayName || "साथी" });
     } else if (incoming.type === "remote_accept") {
       setRemoteRole("controller");
-      setNotice(`${friend.displayName} ले Remote Help स्वीकार गर्नुभयो! अब तपाईं स्क्रिनमा ट्याप/स्वाइप गर्न सक्नुहुन्छ।`);
+      setNotice(`${activePeerRef.current?.displayName || "साथी"} ले Remote Help स्वीकार गर्नुभयो! अब तपाईं स्क्रिनमा ट्याप/स्वाइप गर्न सक्नुहुन्छ।`);
     } else if (incoming.type === "remote_reject") {
       setRemoteRole("none");
       setNotice(incoming.reason === "disabled" ? "Remote Help अनुमति उपलब्ध छैन।" : "साथीले Remote Help अस्वीकार गर्नुभयो।");
@@ -1598,7 +1775,8 @@ export const PrivateCall: React.FC<{
   signalHandlerRef.current = handleSignalPacket;
 
   useEffect(() => {
-    const unsubscribe = subscribeCallInbox(currentUser.uid, friend.uid, (packet) => signalHandlerRef.current(packet));
+    const channelKey = propFriend ? propFriend.uid : "*";
+    const unsubscribe = subscribeCallInbox(currentUser.uid, channelKey, (packet) => signalHandlerRef.current(packet));
     const onNativeCallAction = (event: Event) => {
       const detail = (event as CustomEvent<{ callId?: string; peerUid?: string; action?: string; at?: number }>).detail;
       if (!detail || !detail.action) return;
@@ -1629,9 +1807,9 @@ export const PrivateCall: React.FC<{
       window.removeEventListener("khelghar:remote-help-stopped", onNativeRemoteStop);
       unsubscribe();
       cleanup();
-      if (activeCallFriendUid === friend.uid) activeCallFriendUid = null;
+      if (activeCallFriendUid && propFriend && activeCallFriendUid === propFriend.uid) activeCallFriendUid = null;
     };
-  }, [currentUser.uid, friend.uid]);
+  }, [currentUser.uid, propFriend?.uid]);
 
   // Native Android MediaProjection Screen Capture Listener
   useEffect(() => {
@@ -1816,39 +1994,45 @@ export const PrivateCall: React.FC<{
     };
   }, []);
 
+  // Permanent single-path audio routing: remoteVideoRef is ALWAYS muted (visual only),
+  // and remoteAudioRef ALWAYS owns remote audio playback so minimize/background/PiP/screen-share
+  // NEVER swaps srcObject or drops a single syllable of audio.
   useEffect(() => {
-    const showVideoStage = mode === "video" || peerScreenSharing || isScreenSharing;
-    const useAudioElement = !showVideoStage || (!inPiP && (isMinimized || pageHidden));
-    if (remoteVideoRef.current && remoteStream) {
+    if (remoteVideoRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStream) {
         remoteVideoRef.current.srcObject = remoteStream;
       }
-      remoteVideoRef.current.muted = audioInterrupted || useAudioElement;
-      void remoteVideoRef.current
-        .play()
-        .then(() => {
-          if (!useAudioElement && !audioInterrupted) setAudioNeedsTap(false);
-        })
-        .catch(() => {
-          if (!useAudioElement && !audioInterrupted) setAudioNeedsTap(true);
-        });
-    }
-    if (remoteAudioRef.current) {
-      const targetSrc = useAudioElement ? remoteStream : null;
-      if (remoteAudioRef.current.srcObject !== targetSrc) {
-        remoteAudioRef.current.srcObject = targetSrc;
-      }
-      remoteAudioRef.current.muted = audioInterrupted;
-      if (useAudioElement && remoteStream) {
-        void remoteAudioRef.current
-          .play()
-          .then(() => setAudioNeedsTap(false))
-          .catch(() => setAudioNeedsTap(true));
-      } else if (!showVideoStage) {
-        setAudioNeedsTap(false);
+      remoteVideoRef.current.muted = true;
+      if (remoteStream) {
+        const tryPlayVid = () => {
+          void remoteVideoRef.current?.play().catch(() => {});
+        };
+        tryPlayVid();
+        remoteVideoRef.current.onloadedmetadata = tryPlayVid;
+        remoteVideoRef.current.oncanplay = tryPlayVid;
+      } else {
+        remoteVideoRef.current.onloadedmetadata = null;
+        remoteVideoRef.current.oncanplay = null;
       }
     }
-  }, [remoteStream, phase, mode, isMinimized, inPiP, pageHidden, audioInterrupted, peerScreenSharing, isScreenSharing]);
+    const el = remoteAudioRef.current;
+    if (!el) return;
+    if (!remoteStream) {
+      el.onloadedmetadata = null;
+      el.oncanplay = null;
+      el.srcObject = null;
+      setAudioNeedsTap(false);
+      return;
+    }
+    const detach = attachNormalizedRemoteAudio(el, remoteStream, {
+      muted: audioInterrupted,
+      onPlaybackStarted: () => setAudioNeedsTap(false),
+      onPlaybackBlocked: () => setAudioNeedsTap(true),
+    });
+    return () => {
+      detach();
+    };
+  }, [remoteStream, phase, audioInterrupted]);
 
   useEffect(() => {
     const syncLocalVideo = () => {
@@ -1906,6 +2090,12 @@ export const PrivateCall: React.FC<{
         const level = poor ? "poor" : moderate ? "moderate" : "good";
         if (level !== lastLevel) {
           lastLevel = level;
+          const targetAudioBps = getAdaptiveAudioBitrateBps(
+            level === "moderate" ? "fair" : level,
+            VOICE_CALL_BITRATE_BPS,
+            musicPlayingRef.current
+          );
+          void applyAudioSenderEncoding(pc, targetAudioBps);
           for (const sender of pc.getSenders()) {
             if (sender.track?.kind !== "video") continue;
             try {
@@ -1990,25 +2180,22 @@ export const PrivateCall: React.FC<{
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const loadIceServers = async () => {
-    try {
-      const token = getCloudflareAccessToken();
-      const response = await fetch(apiUrl("/api/turn-credentials"), {
-        credentials: "include",
-        cache: "no-store",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!response.ok) return;
-      const data = await response.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length) {
-        iceServersRef.current = data.iceServers;
-        iceServersFetchedAtRef.current = Date.now();
-      }
-    } catch {}
+  const loadIceServers = async (forceRefresh = false) => {
+    const result = await fetchCachedIceServers(forceRefresh);
+    iceServersRef.current = result.iceServers;
+    hasTurnRelayRef.current = result.hasTurnRelay;
+    iceServersFetchedAtRef.current = result.fetchedAt;
+    if (peerRef.current && result.iceServers.length) {
+      try {
+        peerRef.current.setConfiguration(buildPeerConnectionConfig(result.iceServers));
+      } catch {}
+    }
+    return result;
   };
 
-  const startCall = async (callMode: Mode) => {
-    if (phase !== "idle" || dialingRef.current || callRef.current) return;
+  const startCall = async (callMode: Mode, targetUid?: string) => {
+    const resolvedTargetUid = targetUid || propFriend?.uid || "";
+    if (!resolvedTargetUid || phase !== "idle" || dialingRef.current || callRef.current) return;
     if (appFeatures?.callsEnabled === false) {
       setNotice("कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
       return;
@@ -2017,57 +2204,63 @@ export const PrivateCall: React.FC<{
       setNotice("भिडियो कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
       return;
     }
-    if (activeCallFriendUid && activeCallFriendUid !== friend.uid) {
+    if (activeCallFriendUid && activeCallFriendUid !== resolvedTargetUid) {
       setNotice("अर्कै साथीको कल चलिरहेको छ। पहिले त्यो कल समाप्त गर्नुहोस्।");
       return;
     }
+    const targetPeer = ensurePeerProfile(resolvedTargetUid);
+    const targetChatId = getChatIdForUid(resolvedTargetUid);
     dialingRef.current = true;
     callCancelledRef.current = false;
-    activeCallFriendUid = friend.uid;
+    activeCallFriendUid = resolvedTargetUid;
     const callId = crypto.randomUUID();
-    callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: friend.uid, startedAt: 0 };
+    callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: resolvedTargetUid, startedAt: 0 };
+    setOutgoingRingState("calling");
     setMode(callMode);
     setSpeakerOn(callMode === "video");
-    setCallerName(friend.displayName);
+    setCallerName(targetPeer.displayName);
     setPhase("outgoing");
     try {
-      window.GChautariAndroid?.reportOutgoingCallTelecom?.(callId, chatId, friend.uid, friend.displayName, callMode);
+      window.GChautariAndroid?.reportOutgoingCallTelecom?.(callId, targetChatId, resolvedTargetUid, targetPeer.displayName, callMode);
     } catch {}
     window.dispatchEvent(
       new CustomEvent("khelghar:call-state", {
-        detail: { active: true, connected: false, expanded: true, mode: callMode, peerUid: friend.uid },
+        detail: { active: true, connected: false, expanded: true, mode: callMode, peerUid: resolvedTargetUid },
       })
     );
 
     try {
-      const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
+      const [{ stream, videoFallbackAudioOnly }, iceResult] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
       if (callCancelledRef.current || callRef.current?.id !== callId) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       if (videoFallbackAudioOnly) {
         setNotice("क्यामेरा नखुलेकाले अडियो मोडमा कल सुरु हुँदैछ।");
+      } else if (!iceResult.hasTurnRelay) {
+        setNotice("TURN रिले उपलब्ध छैन — कमजोर नेटवर्कमा कल जडान हुन समय लाग्न सक्छ।");
       }
       localRef.current = stream;
       setLocalStream(stream);
-      const pc = makePeer(callId, callMode, friend.uid, true);
+      const pc = makePeer(callId, callMode, resolvedTargetUid, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
       await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
       void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
-      const delivery = await signal({ type: "offer", callId, toUid: friend.uid, mode: callMode, payload: pc.localDescription });
+      const delivery = await signal({ type: "offer", callId, toUid: resolvedTargetUid, mode: callMode, payload: pc.localDescription });
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
       if (!delivery.recipientOnline) {
-        void signal({ type: "end", callId, toUid: friend.uid, reason: "offline" }).catch(() => {});
+        void signal({ type: "end", callId, toUid: resolvedTargetUid, reason: "offline" }).catch(() => {});
         if (callRef.current) logCall(callRef.current, "साथी अफलाइन हुनुहुन्छ");
         cleanup();
         setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
         return;
       }
+      setOutgoingRingState(delivery.ringMode === "live" ? "ringing" : "calling");
       clearTimer();
       timeoutRef.current = setTimeout(() => {
         if (callRef.current?.id === callId && callRef.current.role === "caller") {
-          void signal({ type: "end", callId, toUid: friend.uid, reason: "no_answer" }).catch(() => {});
+          void signal({ type: "end", callId, toUid: resolvedTargetUid, reason: "no_answer" }).catch(() => {});
           if (callRef.current) logCall(callRef.current, "उठाइएन");
           cleanup();
           setNotice("मिस्ड कल");
@@ -2086,13 +2279,13 @@ export const PrivateCall: React.FC<{
   useEffect(() => {
     const onStartCall = (event: Event) => {
       const detail = (event as CustomEvent<{ friendUid?: string; mode?: Mode }>).detail;
-      if (detail?.friendUid === friend.uid && (detail.mode === "audio" || detail.mode === "video")) {
-        void startCall(detail.mode);
-      }
+      if (!detail?.friendUid || (detail.mode !== "audio" && detail.mode !== "video")) return;
+      if (propFriend && detail.friendUid !== propFriend.uid) return;
+      void startCall(detail.mode, detail.friendUid);
     };
     window.addEventListener("khelghar:start-call", onStartCall);
     return () => window.removeEventListener("khelghar:start-call", onStartCall);
-  }, [friend.uid, phase]);
+  }, [propFriend?.uid, phase]);
 
   const acceptCall = async () => {
     const active = callRef.current;
@@ -2350,7 +2543,7 @@ export const PrivateCall: React.FC<{
     setRemoteRole("requesting");
     try {
       await signal({ type: "remote_req", callId: active.id, toUid: active.remoteUid });
-      setNotice(`${friend.displayName} सँग Remote Help अनुरोध पठाइयो…`);
+      setNotice(`${peerForUi.displayName} सँग Remote Help अनुरोध पठाइयो…`);
     } catch (e) {
       setRemoteRole("none");
       setNotice(e instanceof Error ? e.message : "Remote Help अनुरोध पठाउन सकिएन।");
@@ -2376,7 +2569,7 @@ export const PrivateCall: React.FC<{
     triggerHaptic("success");
     const fullControl = Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.());
     try {
-      window.GChautariAndroid?.setRemoteHelpActive?.(true, pendingRemoteReq?.fromName || friend.displayName);
+      window.GChautariAndroid?.setRemoteHelpActive?.(true, pendingRemoteReq?.fromName || peerForUi.displayName);
       setPendingRemoteReq(null);
       setRemoteRole("controlled");
       await signal({ type: "remote_accept", callId: active.id, toUid: active.remoteUid });
@@ -2475,7 +2668,7 @@ export const PrivateCall: React.FC<{
       selectAudioRoute(nextRoute);
       return;
     }
-    const element = mode === "video" ? remoteVideoRef.current : remoteAudioRef.current;
+    const element = remoteAudioRef.current || remoteVideoRef.current;
     if (!element) {
       setSpeakerOn((s) => !s);
       return;
@@ -2683,7 +2876,7 @@ export const PrivateCall: React.FC<{
     setStartingGame(true);
     try {
       const res = await sendLiveGameChallenge({
-        targetUid: friend.uid,
+        targetUid: callRef.current?.remoteUid || peerForUi.uid,
         gameType,
         gameState: buildRoomInitialState(gameType, 2),
         requireInChat: false,
@@ -2692,7 +2885,7 @@ export const PrivateCall: React.FC<{
       setIsMinimized(true);
       window.dispatchEvent(
         new CustomEvent("khelghar:outgoing-challenge", {
-          detail: { room: res.room, targetUser: friend },
+          detail: { room: res.room, targetUser: peerForUi },
         })
       );
     } catch (error) {
@@ -2705,14 +2898,16 @@ export const PrivateCall: React.FC<{
   const formatTime = (seconds: number) =>
     String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   const displayMode: Mode = callRef.current?.mode ?? mode;
-  const peerLabel = phase === "incoming" ? callerName || friend.displayName : friend.displayName;
+  const peerLabel = phase === "incoming" ? callerName || peerForUi.displayName : peerForUi.displayName;
   const phaseLabel =
     phase === "incoming"
       ? displayMode === "video"
         ? "भिडियो कल आउँदैछ…"
         : "आवाज कल आउँदैछ…"
       : phase === "outgoing"
-        ? "रिंगिङ…"
+        ? outgoingRingState === "ringing"
+          ? "घण्टी बज्दैछ…"
+          : "पुकारिँदैछ…"
         : phase === "connected"
           ? formatTime(elapsed)
           : "जडान हुँदैछ…";
@@ -2800,10 +2995,10 @@ export const PrivateCall: React.FC<{
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div
                       className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-bold text-white ring-2 ring-emerald-400/50"
-                      style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                      style={{ backgroundColor: peerForUi.avatarColor || "#059669" }}
                     >
-                      {friend.avatarUrl ? (
-                        <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                      {peerForUi.avatarUrl ? (
+                        <img src={apiUrl(peerForUi.avatarUrl)} alt="" className="h-full w-full object-cover" />
                       ) : (
                         peerLabel.slice(0, 1).toUpperCase()
                       )}
@@ -2938,8 +3133,8 @@ export const PrivateCall: React.FC<{
                       <ShieldAlert className="h-4 w-4 shrink-0 text-rose-300" />
                       <span className="truncate font-semibold">
                         {remoteRole === "controlled"
-                          ? `${friend.displayName} ले तपाईंको फोन चलाउँदै हुनुहुन्छ`
-                          : `${friend.displayName} को फोन नियन्त्रण सक्रिय (स्क्रिन ट्याप/स्वाइप गर्नुहोस्)`}
+                          ? `${peerForUi.displayName} ले तपाईंको फोन चलाउँदै हुनुहुन्छ`
+                          : `${peerForUi.displayName} को फोन नियन्त्रण सक्रिय (स्क्रिन ट्याप/स्वाइप गर्नुहोस्)`}
                       </span>
                     </div>
                     <button
@@ -3019,10 +3214,10 @@ export const PrivateCall: React.FC<{
                           )}
                           <div
                             className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-white/25 text-4xl font-bold shadow-2xl"
-                            style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                            style={{ backgroundColor: peerForUi.avatarColor || "#059669" }}
                           >
-                            {friend.avatarUrl ? (
-                              <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                            {peerForUi.avatarUrl ? (
+                              <img src={apiUrl(peerForUi.avatarUrl)} alt="" className="h-full w-full object-cover" />
                             ) : (
                               peerLabel.slice(0, 1).toUpperCase()
                             )}
@@ -3091,10 +3286,10 @@ export const PrivateCall: React.FC<{
                       )}
                       <div
                         className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-300/35 text-4xl font-bold text-white shadow-2xl"
-                        style={{ backgroundColor: friend.avatarColor || "#059669" }}
+                        style={{ backgroundColor: peerForUi.avatarColor || "#059669" }}
                       >
-                        {friend.avatarUrl ? (
-                          <img src={apiUrl(friend.avatarUrl)} alt="" className="h-full w-full object-cover" />
+                        {peerForUi.avatarUrl ? (
+                          <img src={apiUrl(peerForUi.avatarUrl)} alt="" className="h-full w-full object-cover" />
                         ) : (
                           peerLabel.slice(0, 1).toUpperCase()
                         )}
@@ -3476,7 +3671,7 @@ export const PrivateCall: React.FC<{
                         </button>
                       </div>
                       <p className="mt-1 text-xs text-slate-300">
-                        {friend.displayName} सँग कुरा गर्दै खेल्न चाहेको खेल छान्नुहोस् (कल माथि सानो Bar मा चलिरहन्छ):
+                        {peerForUi.displayName} सँग कुरा गर्दै खेल्न चाहेको खेल छान्नुहोस् (कल माथि सानो Bar मा चलिरहन्छ):
                       </p>
                       <div className="mt-3.5 grid grid-cols-1 gap-2">
                         {twoPlayerGames.map((g) => (

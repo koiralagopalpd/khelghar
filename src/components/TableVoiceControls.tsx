@@ -1,18 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, MicOff, Volume2 } from 'lucide-react';
-import { apiUrl, getCloudflareAccessToken } from '../lib/cloudflareAuth';
 import { sendGameTableSignal } from '../lib/cloudflareService';
 import { triggerHaptic } from '../lib/haptics';
 import {
   GROUP_VOICE_BITRATE_BPS,
   GroupRemoteSpeechMonitor,
   LocalMicVadController,
-  applyAudioSenderEncoding,
+  attachNormalizedRemoteAudio,
   createLocalMicVadController,
+  fetchCachedIceServers,
   getNetworkQualityDisplayNe,
-  setLocalDescriptionWithOpusTuning,
   useRtcNetworkQuality,
 } from '../lib/webrtcAudio';
+import {
+  ManagedPeerEntry,
+  adaptMeshAudioBitrate,
+  buildPeerConnectionConfig,
+  closeManagedPeerEntry,
+  createManagedPeerEntry,
+  handleManagedRtcSignal,
+  syncManagedAudioTrack,
+  triggerManagedIceRestart,
+} from '../lib/rtcMesh';
 import type { GameRoom } from '../types/game';
 
 interface Props {
@@ -29,19 +38,12 @@ const RemoteTableAudio: React.FC<{
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    if (el.srcObject !== stream) el.srcObject = stream;
-    const tryPlay = () => {
-      void el
-        .play()
-        .then(() => onPlaybackStarted?.())
-        .catch(() => onPlaybackBlocked?.());
-    };
-    tryPlay();
-    el.onloadedmetadata = tryPlay;
-    el.oncanplay = tryPlay;
+    const detach = attachNormalizedRemoteAudio(el, stream, {
+      onPlaybackStarted,
+      onPlaybackBlocked,
+    });
     return () => {
-      el.onloadedmetadata = null;
-      el.oncanplay = null;
+      detach();
     };
   }, [stream, onPlaybackBlocked, onPlaybackStarted]);
 
@@ -69,20 +71,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   const localVadRef = useRef<LocalMicVadController | null>(null);
   const speechMonitorRef = useRef<GroupRemoteSpeechMonitor | null>(null);
   const wasAudioActiveRef = useRef(false);
-  const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
-  const iceFetchedAtRef = useRef(0);
-  const pcsRef = useRef<
-    Map<
-      string,
-      {
-        pc: RTCPeerConnection;
-        makingOffer: boolean;
-        ignoreOffer: boolean;
-        recoveryTimer: ReturnType<typeof setTimeout> | null;
-        restartAttempts: number;
-      }
-    >
-  >(new Map());
+  const pcsRef = useRef<Map<string, ManagedPeerEntry>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const micOnRef = useRef(false);
   micOnRef.current = micOn;
@@ -100,26 +89,14 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
 
   const activePlayerKey = activePlayerUids.join(',');
 
-  const loadIceServers = useCallback(async () => {
-    try {
-      const token = getCloudflareAccessToken();
-      const res = await fetch(apiUrl('/api/turn-credentials'), {
-        credentials: 'include',
-        cache: 'no-store',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length) {
-        iceServersRef.current = data.iceServers;
-        iceFetchedAtRef.current = Date.now();
-        for (const entry of pcsRef.current.values()) {
-          try {
-            entry.pc.setConfiguration({ iceServers: data.iceServers });
-          } catch {}
-        }
-      }
-    } catch {}
+  const loadIceServers = useCallback(async (forceRefresh = false) => {
+    const result = await fetchCachedIceServers(forceRefresh);
+    for (const entry of pcsRef.current.values()) {
+      try {
+        entry.pc.setConfiguration(buildPeerConnectionConfig(result.iceServers));
+      } catch {}
+    }
+    return result;
   }, []);
 
   useEffect(() => {
@@ -127,7 +104,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   }, [room.id, loadIceServers]);
 
   const sendSignal = useCallback(
-    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'bye', payload?: unknown) => {
+    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye', payload?: unknown) => {
       sendGameTableSignal(room.id, {
         type: 'room:rtc-signal',
         toUid,
@@ -141,14 +118,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   const closePeer = useCallback((peerUid: string) => {
     const entry = pcsRef.current.get(peerUid);
     if (entry) {
-      if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
-      try {
-        entry.pc.onnegotiationneeded = null;
-        entry.pc.onicecandidate = null;
-        entry.pc.oniceconnectionstatechange = null;
-        entry.pc.ontrack = null;
-        entry.pc.close();
-      } catch {}
+      closeManagedPeerEntry(entry);
       pcsRef.current.delete(peerUid);
     }
     pendingIceRef.current.delete(peerUid);
@@ -160,124 +130,22 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     });
   }, []);
 
-  const syncLocalTracks = useCallback((pc: RTCPeerConnection, stream: MediaStream | null) => {
-    const senders = pc.getSenders();
-    const audioSenders = senders.filter((s) => s.track?.kind === 'audio' || s.track === null);
-    if (stream) {
-      const track = stream.getAudioTracks()[0] || null;
-      if (!track) return;
-      if (audioSenders.length > 0) {
-        void audioSenders[0]
-          .replaceTrack(track)
-          .then(() => applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS))
-          .catch(() => {});
-      } else {
-        pc.addTrack(track, stream);
-        void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-      }
-    } else {
-      for (const sender of senders) {
-        if (sender.track && sender.track.kind === 'audio') {
-          try {
-            pc.removeTrack(sender);
-          } catch {}
-        }
-      }
-      if (pc.getTransceivers().length === 0) {
-        try {
-          pc.addTransceiver('audio', { direction: 'recvonly' });
-        } catch {}
-      }
-    }
-  }, []);
-
   const ensurePeer = useCallback(
     (peerUid: string) => {
       const existing = pcsRef.current.get(peerUid);
       if (existing) return existing;
-
-      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
-      const entry = {
-        pc,
-        makingOffer: false,
-        ignoreOffer: false,
-        recoveryTimer: null as ReturnType<typeof setTimeout> | null,
-        restartAttempts: 0,
-      };
+      const entry = createManagedPeerEntry({
+        peerUid,
+        localStream: localStreamRef.current,
+        sendSignal,
+        onRemoteStream: (uid, stream) => setRemoteStreams((prev) => ({ ...prev, [uid]: stream })),
+        getEntry: (uid) => pcsRef.current.get(uid),
+        bitrateBps: GROUP_VOICE_BITRATE_BPS,
+      });
       pcsRef.current.set(peerUid, entry);
-      syncLocalTracks(pc, localStreamRef.current);
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate) sendSignal(peerUid, 'ice', e.candidate.toJSON());
-      };
-
-      pc.ontrack = (e) => {
-        const base = e.streams?.[0] || new MediaStream([e.track]);
-        if (!base.getTracks().includes(e.track)) base.addTrack(e.track);
-        const refresh = () => {
-          setRemoteStreams((prev) => ({ ...prev, [peerUid]: new MediaStream(base.getTracks()) }));
-          try {
-            (window as unknown as { GChautariAndroid?: { reapplyAudioRoute?: () => void } }).GChautariAndroid?.reapplyAudioRoute?.();
-          } catch {}
-        };
-        refresh();
-        e.track.onunmute = refresh;
-        e.track.onended = refresh;
-      };
-
-      pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          if (entry.recoveryTimer) {
-            clearTimeout(entry.recoveryTimer);
-            entry.recoveryTimer = null;
-          }
-          entry.restartAttempts = 0;
-          return;
-        }
-        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
-          if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
-          const delay = pc.iceConnectionState === 'failed' ? 300 : 5000;
-          entry.recoveryTimer = setTimeout(async () => {
-            entry.recoveryTimer = null;
-            if (pcsRef.current.get(peerUid) !== entry || entry.restartAttempts >= 3) return;
-            entry.restartAttempts += 1;
-            try {
-              if (Date.now() - iceFetchedAtRef.current > 12 * 3600_000 || iceServersRef.current.length <= 1) {
-                await loadIceServers();
-              }
-              entry.makingOffer = true;
-              const offer = await pc.createOffer({ iceRestart: true });
-              await setLocalDescriptionWithOpusTuning(pc, offer, {
-                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-              });
-              void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-              sendSignal(peerUid, 'offer', pc.localDescription);
-            } catch {
-            } finally {
-              entry.makingOffer = false;
-            }
-          }, delay);
-        }
-      };
-
-      pc.onnegotiationneeded = async () => {
-        try {
-          entry.makingOffer = true;
-          const offer = await pc.createOffer();
-          await setLocalDescriptionWithOpusTuning(pc, offer, {
-            maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-          });
-          void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-          sendSignal(peerUid, 'offer', pc.localDescription);
-        } catch {
-        } finally {
-          entry.makingOffer = false;
-        }
-      };
-
       return entry;
     },
-    [loadIceServers, sendSignal, syncLocalTracks]
+    [sendSignal]
   );
 
   // Listen to player-only table RTC & mic-state events dispatched from subscribeRoom
@@ -303,44 +171,20 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
           return;
         }
         const entry = ensurePeer(fromUid);
-        const pc = entry.pc;
-        const polite = myUid > fromUid;
-        try {
-          if (sig === 'offer' && detail.payload) {
-            const collision = entry.makingOffer || pc.signalingState !== 'stable';
-            entry.ignoreOffer = !polite && collision;
-            if (entry.ignoreOffer) return;
-            await pc.setRemoteDescription(new RTCSessionDescription(detail.payload));
-            syncLocalTracks(pc, localStreamRef.current);
-            const answer = await pc.createAnswer();
-            await setLocalDescriptionWithOpusTuning(pc, answer, {
-              maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-            });
-            void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-            sendSignal(fromUid, 'answer', pc.localDescription);
-            const queued = pendingIceRef.current.get(fromUid) || [];
-            pendingIceRef.current.delete(fromUid);
-            for (const cand of queued) await pc.addIceCandidate(cand).catch(() => {});
-          } else if (sig === 'answer' && detail.payload) {
-            await pc.setRemoteDescription(new RTCSessionDescription(detail.payload));
-            const queued = pendingIceRef.current.get(fromUid) || [];
-            pendingIceRef.current.delete(fromUid);
-            for (const cand of queued) await pc.addIceCandidate(cand).catch(() => {});
-          } else if (sig === 'ice' && detail.payload && !entry.ignoreOffer) {
-            if (pc.remoteDescription) {
-              await pc.addIceCandidate(detail.payload).catch(() => {});
-            } else {
-              const list = pendingIceRef.current.get(fromUid) || [];
-              list.push(detail.payload);
-              pendingIceRef.current.set(fromUid, list);
-            }
-          }
-        } catch {}
+        await handleManagedRtcSignal({
+          myUid,
+          entry,
+          signalType: sig,
+          payload: detail.payload,
+          pendingIceMap: pendingIceRef.current,
+          sendSignal,
+          bitrateBps: GROUP_VOICE_BITRATE_BPS,
+        });
       }
     };
     window.addEventListener('khelghar:table-rtc', onRtcEvent as EventListener);
     return () => window.removeEventListener('khelghar:table-rtc', onRtcEvent as EventListener);
-  }, [room.id, myUid, activePlayerKey, activePlayerUids, closePeer, ensurePeer, sendSignal, syncLocalTracks]);
+  }, [room.id, myUid, activePlayerKey, activePlayerUids, closePeer, ensurePeer, sendSignal]);
 
   // Synchronize peer connections ONLY with active players
   useEffect(() => {
@@ -352,10 +196,10 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     for (const uid of activePlayerUids) {
       if (micOn || peerMicOn[uid]) {
         const entry = ensurePeer(uid);
-        syncLocalTracks(entry.pc, micOn ? localStreamRef.current : null);
+        syncManagedAudioTrack(entry, micOn ? localStreamRef.current : null, GROUP_VOICE_BITRATE_BPS, true);
       }
     }
-  }, [activePlayerKey, activePlayerUids, micOn, peerMicOn, ensurePeer, closePeer, syncLocalTracks]);
+  }, [activePlayerKey, activePlayerUids, micOn, peerMicOn, ensurePeer, closePeer]);
 
   // Monitor remote speaking
   useEffect(() => {
@@ -379,6 +223,11 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   );
 
   useEffect(() => {
+    if (!hasAudio) return;
+    adaptMeshAudioBitrate(pcsRef.current.values(), rtcQuality, GROUP_VOICE_BITRATE_BPS);
+  }, [hasAudio, rtcQuality]);
+
+  useEffect(() => {
     const onBackOnline = () => {
       void loadIceServers();
       for (const [peerUid, entry] of pcsRef.current.entries()) {
@@ -386,26 +235,44 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
           entry.pc.iceConnectionState !== 'connected' &&
           entry.pc.iceConnectionState !== 'completed'
         ) {
-          void (async () => {
-            try {
-              entry.makingOffer = true;
-              const offer = await entry.pc.createOffer({ iceRestart: true });
-              await setLocalDescriptionWithOpusTuning(entry.pc, offer, {
-                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-              });
-              void applyAudioSenderEncoding(entry.pc, GROUP_VOICE_BITRATE_BPS);
-              sendSignal(peerUid, 'offer', entry.pc.localDescription);
-            } catch {
-            } finally {
-              entry.makingOffer = false;
-            }
-          })();
+          void triggerManagedIceRestart(
+            entry,
+            sendSignal,
+            () => GROUP_VOICE_BITRATE_BPS,
+            () => pcsRef.current.get(peerUid) === entry
+          );
+        }
+      }
+    };
+    const onVisibilityResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      localVadRef.current?.resume();
+      speechMonitorRef.current?.resume();
+      document.querySelectorAll<HTMLAudioElement>('audio[data-table-remote-audio="1"]').forEach((el) => {
+        void el.play().catch(() => {});
+      });
+      for (const [peerUid, entry] of pcsRef.current.entries()) {
+        if (
+          entry.pc.iceConnectionState === 'disconnected' ||
+          entry.pc.iceConnectionState === 'failed'
+        ) {
+          void triggerManagedIceRestart(
+            entry,
+            sendSignal,
+            () => GROUP_VOICE_BITRATE_BPS,
+            () => pcsRef.current.get(peerUid) === entry
+          );
         }
       }
     };
     window.addEventListener('online', onBackOnline);
-    return () => window.removeEventListener('online', onBackOnline);
+    document.addEventListener('visibilitychange', onVisibilityResume);
+    return () => {
+      window.removeEventListener('online', onBackOnline);
+      document.removeEventListener('visibilitychange', onVisibilityResume);
+    };
   }, [loadIceServers, sendSignal]);
+
   useEffect(() => {
     const bridge = (window as unknown as {
       GChautariAndroid?: {
@@ -420,7 +287,6 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
       try {
         bridge.setActiveAudioCall?.(true);
         bridge.setCallAudioState?.(true, false, 'speaker');
-        bridge.reapplyAudioRoute?.();
       } catch {}
     } else if (wasAudioActiveRef.current) {
       wasAudioActiveRef.current = false;
@@ -507,8 +373,8 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         sendGameTableSignal(room.id, { type: 'room:mic-state', micOn: true });
         setMicOn(true);
         triggerHaptic('medium');
-        for (const [, entry] of pcsRef.current.entries()) {
-          syncLocalTracks(entry.pc, stream);
+        for (const entry of pcsRef.current.values()) {
+          syncManagedAudioTrack(entry, stream, GROUP_VOICE_BITRATE_BPS, true);
         }
       } else {
         localVadRef.current?.stop();
@@ -526,7 +392,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
             sendSignal(peerUid, 'bye');
             closePeer(peerUid);
           } else {
-            syncLocalTracks(entry.pc, null);
+            syncManagedAudioTrack(entry, null, GROUP_VOICE_BITRATE_BPS, true);
           }
         }
       }
@@ -596,7 +462,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
                 triggerHaptic('light');
                 setVadEnabled((v) => !v);
               }}
-              title="बोल्दा मात्र माइक खुल्ने (VAD)"
+              title="बोल्दा मात्र माइक सूचक (Opus DTX सधैँ सक्रिय)"
               className={`rounded-2xl border px-2.5 py-2 text-[10px] font-bold shadow-lg backdrop-blur-sm transition ${
                 vadEnabled
                   ? 'border-emerald-400/45 bg-[#141E2B]/95 text-emerald-200'

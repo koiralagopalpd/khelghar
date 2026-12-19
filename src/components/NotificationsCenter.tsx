@@ -64,28 +64,13 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const [notifOk, setNotifOk] = useState(true);
   const [batteryOk, setBatteryOk] = useState(true);
   const [fullScreenOk, setFullScreenOk] = useState(true);
-  const [fullScreenHandled, setFullScreenHandled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(FULLSCREEN_HANDLED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [fullScreenHandled, setFullScreenHandled] = useState<boolean>(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const unread = useMemo(() => items.filter(item => !item.readAt).length, [items]);
 
   const markFullScreenHandled = useCallback(() => {
     setFullScreenHandled(true);
-    try {
-      localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
-    } catch {}
-    try {
-      const bridge = (window as any).GChautariAndroid;
-      if (typeof bridge?.markFullScreenIntentHandled === 'function') {
-        bridge.markFullScreenIntentHandled();
-      }
-    } catch {}
   }, []);
 
   const refreshNativeHealth = useCallback(() => {
@@ -107,27 +92,14 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         const rawFullScreen = Boolean(bridge.canUseFullScreenIntent());
         setFullScreenOk(rawFullScreen);
         if (rawFullScreen) {
-          setFullScreenHandled(true);
+          setFullScreenHandled(false);
           try {
             localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
           } catch {}
         } else {
-          const bridgeHandled = typeof bridge?.isFullScreenIntentHandled === 'function'
-            ? Boolean(bridge.isFullScreenIntentHandled())
-            : false;
-          let localHandled = false;
           try {
-            localHandled = localStorage.getItem(FULLSCREEN_HANDLED_KEY) === '1';
+            localStorage.removeItem(FULLSCREEN_HANDLED_KEY);
           } catch {}
-          const resolvedHandled = bridgeHandled || localHandled;
-          setFullScreenHandled(resolvedHandled);
-          if (bridgeHandled && !localHandled) {
-            try {
-              localStorage.setItem(FULLSCREEN_HANDLED_KEY, '1');
-            } catch {}
-          } else if (localHandled && !bridgeHandled && typeof bridge?.markFullScreenIntentHandled === 'function') {
-            bridge.markFullScreenIntentHandled();
-          }
         }
       }
     } catch {}
@@ -289,8 +261,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
             bridge.requestNotificationPermission();
           }
         }
-        if (!fullScreenOk && !fullScreenHandled && typeof bridge?.openFullScreenIntentSettings === 'function') {
-          markFullScreenHandled();
+        if (!fullScreenOk && typeof bridge?.openFullScreenIntentSettings === 'function') {
           bridge.openFullScreenIntentSettings();
         } else if (!batteryOk && typeof bridge?.requestIgnoreBatteryOptimizations === 'function') {
           bridge.requestIgnoreBatteryOptimizations();
@@ -372,7 +343,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
   const missingList: string[] = [];
   if (isNativePlatform()) {
     if (!notifOk || pushState === 'denied' || pushState === 'idle') missingList.push('नोटिफिकेसन अनुमति');
-    if (!fullScreenOk && !fullScreenHandled) missingList.push('Full-Screen कल अलर्ट');
+    if (!fullScreenOk) missingList.push('Full-Screen कल अलर्ट');
     if (!batteryOk) missingList.push('Battery Unrestricted');
   } else {
     if (pushState !== 'enabled' && pushState !== 'unsupported') {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "g-chautari-shell-v4";
+const CACHE_NAME = "g-chautari-shell-v5";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
@@ -51,16 +51,19 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+async function dismissNotificationsByTag(tag) {
+  if (!tag) return;
+  const items = await self.registration.getNotifications({ tag });
+  for (const item of items) item.close();
+}
+
 self.addEventListener("message", (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "DISMISS_CHAT_PUSH" && msg.chatId) {
-    const tag = "chat-" + String(msg.chatId);
-    event.waitUntil(
-      self.registration.getNotifications({ tag }).then((items) => {
-        for (const item of items) item.close();
-      })
-    );
+    event.waitUntil(dismissNotificationsByTag("chat-" + String(msg.chatId)));
+  } else if (msg.type === "DISMISS_CALL_PUSH" && msg.callId) {
+    event.waitUntil(dismissNotificationsByTag("call-" + String(msg.callId)));
   }
 });
 
@@ -72,13 +75,34 @@ self.addEventListener("push", (event) => {
     data = { body: event.data?.text() || "तपाईंलाई नयाँ सूचना आएको छ।" };
   }
   const inner = data.data && typeof data.data === "object" ? data.data : {};
+  const msgType = String(inner.type || "");
+  const callId = inner.callId ? String(inner.callId) : "";
   const chatId = inner.chatId ? String(inner.chatId) : "";
-  const tag = data.tag || (chatId ? "chat-" + chatId : "g-chautari-notice");
+
+  if (msgType === "call_ended" || msgType === "dismiss_call_push") {
+    event.waitUntil(dismissNotificationsByTag(callId ? "call-" + callId : ""));
+    return;
+  }
+
+  if (msgType === "dismiss_chat_push") {
+    event.waitUntil(dismissNotificationsByTag(chatId ? "chat-" + chatId : ""));
+    return;
+  }
+
+  const isIncomingCall = msgType === "incoming_call" || String(data.tag || "").startsWith("call-");
+  if (isIncomingCall) {
+    const sentAt = Number(inner.sentAt || 0);
+    if (sentAt > 0 && Date.now() - sentAt > 45000) {
+      return;
+    }
+  }
+
+  const tag = data.tag || (isIncomingCall && callId ? "call-" + callId : chatId ? "chat-" + chatId : "g-chautari-notice");
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       if (clients.some((client) => client.visibilityState === "visible")) return;
-      return self.registration.showNotification(data.title || "G CHAUTARI", {
-        body: data.body || "तपाईंलाई नयाँ सूचना आएको छ।",
+      const baseOptions = {
+        body: data.body || (isIncomingCall ? "कल आउँदैछ…" : "तपाईंलाई नयाँ सूचना आएको छ।"),
         icon: "/icons/icon-192.png",
         badge: "/icons/icon-192.png",
         tag,
@@ -86,23 +110,97 @@ self.addEventListener("push", (event) => {
         data: {
           url: data.url || (chatId ? "/?openChat=" + encodeURIComponent(chatId) : "/"),
           chatId,
-          actorUid: inner.actorUid ? String(inner.actorUid) : "",
-          type: inner.type ? String(inner.type) : ""
+          callId,
+          actorUid: inner.actorUid || inner.callerUid ? String(inner.actorUid || inner.callerUid) : "",
+          callerName: inner.fromName ? String(inner.fromName) : "साथी",
+          mode: inner.mode === "video" ? "video" : "audio",
+          type: msgType
         }
-      });
+      };
+      if (isIncomingCall) {
+        baseOptions.requireInteraction = true;
+        baseOptions.vibrate = [450, 200, 450, 200, 450];
+        baseOptions.actions = [
+          { action: "accept_call", title: "उठाउनुहोस्" },
+          { action: "reject_call", title: "काट्नुहोस्" }
+        ];
+      }
+      return self.registration.showNotification(data.title || "G CHAUTARI", baseOptions);
     })
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   const nData = event.notification.data || {};
+  const action = event.action || "";
   event.notification.close();
-  const target = new URL(nData.url || "/", self.location.origin).href;
+
+  const isCall = nData.type === "incoming_call" && Boolean(nData.callId);
+
+  if (isCall && action === "reject_call") {
+    event.waitUntil(
+      (async () => {
+        const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        const existing = clients.find((client) => client.url.startsWith(self.location.origin));
+        if (existing) {
+          existing.postMessage({
+            type: "khelghar:native-call-action",
+            detail: {
+              action: "hangup_call",
+              callId: nData.callId,
+              chatId: nData.chatId || "",
+              peerUid: nData.actorUid || "",
+              rejected: true,
+              at: Date.now()
+            }
+          });
+        }
+        if (nData.chatId && nData.actorUid) {
+          try {
+            await fetch("/api/call-hub/" + encodeURIComponent(nData.chatId) + "/signal", {
+              method: "POST",
+              credentials: "include",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                type: "reject",
+                callId: nData.callId,
+                toUid: nData.actorUid,
+                reason: "rejected"
+              })
+            });
+          } catch {}
+        }
+      })()
+    );
+    return;
+  }
+
+  const targetUrlObj = new URL(nData.url || "/", self.location.origin);
+  if (isCall && action === "accept_call") {
+    targetUrlObj.searchParams.set("autoAccept", "1");
+  }
+  const target = targetUrlObj.href;
+
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       const existing = clients.find((client) => client.url.startsWith(self.location.origin));
       if (existing) {
         return existing.focus().then(() => {
+          if (isCall) {
+            existing.postMessage({
+              type: "khelghar:native-call-action",
+              detail: {
+                action: action === "accept_call" ? "accept_call" : "open_call",
+                callId: nData.callId,
+                chatId: nData.chatId || "",
+                peerUid: nData.actorUid || "",
+                callerName: nData.callerName || "साथी",
+                mode: nData.mode || "audio",
+                at: Date.now()
+              }
+            });
+            return existing;
+          }
           if (nData.chatId) {
             existing.postMessage({
               type: "khelghar:open-chat",

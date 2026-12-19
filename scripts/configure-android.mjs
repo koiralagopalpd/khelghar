@@ -31,6 +31,7 @@ const requiredPermissions = [
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />',
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />',
+  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />',
   '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
   ...(isPlayStoreBuild ? [] : ['<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />']),
   '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
@@ -142,7 +143,7 @@ const appComponents = [
     xml: `        <service
             android:name=".CallForegroundService"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera" />`,
+            android:foregroundServiceType="phoneCall|microphone|camera" />`,
   },
   {
     key: 'android:name=".GChautariMessagingService"',
@@ -233,6 +234,7 @@ for (const token of [
   'FOREGROUND_SERVICE',
   'FOREGROUND_SERVICE_MICROPHONE',
   'FOREGROUND_SERVICE_CAMERA',
+  'FOREGROUND_SERVICE_PHONE_CALL',
   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   ...(isPlayStoreBuild ? [] : ['REQUEST_INSTALL_PACKAGES']),
   'ACCESS_FINE_LOCATION',
@@ -808,11 +810,10 @@ public final class IncomingCallHelper {
         } catch (Throwable ignored) {
         }
 
-        startRinging(appCtx, cleanCallId);
-
-        // 1) App already on screen: deliver straight to in-app UI, zero duplicate notifications
+        // 1) App already on screen: deliver straight to in-app UI + ring, zero duplicate notifications
         if (MainActivity.isForegroundVisible()) {
             cancelBannerNotificationOnly(appCtx, cleanCallId);
+            startRinging(appCtx, cleanCallId);
             MainActivity.notifyIncomingCallToForeground(cleanCallId, chatId, callerUid, callerName, mode);
             return;
         }
@@ -842,74 +843,83 @@ public final class IncomingCallHelper {
         }
         boolean hasOverlay = Build.VERSION.SDK_INT >= 23 && android.provider.Settings.canDrawOverlays(appCtx);
 
-        // 2) Locked / screen off / overlay granted: launch IncomingCallActivity directly WITHOUT posting a heads-up banner on top
-        if (Build.VERSION.SDK_INT < 29 || isLockedOrOff || hasOverlay) {
+        boolean canPostNotifications = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        boolean notificationPosted = false;
+        boolean activityLaunched = false;
+
+        // 2) Always post the CallStyle full-screen notification FIRST when permitted so Android 10-15
+        //    BAL restrictions can NEVER leave the user with a looping ringtone and zero visible call UI.
+        if (canPostNotifications) {
+            PendingIntent fullScreenPi = PendingIntent.getActivity(appCtx, nid, fullScreenIntent, piFlags);
+
+            Intent acceptIntent = new Intent(appCtx, MainActivity.class);
+            acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            acceptIntent.putExtra("pendingAction", "accept_call");
+            if (!cleanCallId.isEmpty()) acceptIntent.putExtra("callId", cleanCallId);
+            if (chatId != null) acceptIntent.putExtra("chatId", chatId);
+            if (callerUid != null) acceptIntent.putExtra("peerUid", callerUid);
+            acceptIntent.putExtra("callerName", safeName);
+            acceptIntent.putExtra("mode", safeMode);
+            PendingIntent acceptPi = PendingIntent.getActivity(appCtx, nid + 1, acceptIntent, piFlags);
+
+            Intent declineIntent = new Intent(appCtx, CallActionReceiver.class);
+            declineIntent.setAction(CallActionReceiver.ACTION_DECLINE_CALL);
+            if (!cleanCallId.isEmpty()) declineIntent.putExtra("callId", cleanCallId);
+            if (chatId != null) declineIntent.putExtra("chatId", chatId);
+            if (callerUid != null) declineIntent.putExtra("peerUid", callerUid);
+            PendingIntent declinePi = PendingIntent.getBroadcast(appCtx, nid + 2, declineIntent, piFlags);
+
+            int statIcon = appCtx.getResources().getIdentifier("ic_stat_chautari", "drawable", appCtx.getPackageName());
+            if (statIcon == 0) statIcon = appCtx.getApplicationInfo().icon;
+
+            Person callerPerson = new Person.Builder()
+                .setName(safeName)
+                .setImportant(true)
+                .build();
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, CALLS_CHANNEL_ID)
+                .setSmallIcon(statIcon)
+                .setContentTitle(safeName)
+                .setContentText(callKind)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(false)
+                .setTimeoutAfter(45000L)
+                .setContentIntent(fullScreenPi)
+                .setFullScreenIntent(fullScreenPi, true)
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, acceptPi)
+                        .setIsVideo("video".equals(safeMode))
+                );
+
             try {
-                appCtx.startActivity(fullScreenIntent);
-                cancelBannerNotificationOnly(appCtx, cleanCallId);
-                return;
+                NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    manager.notify(nid, builder.build());
+                    notificationPosted = true;
+                }
             } catch (Throwable ignored) {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return;
+        // 3) On lockscreen / screen off / overlay granted, also launch IncomingCallActivity directly.
+        //    IncomingCallActivity.onResume() cancels the redundant banner notification once actually shown.
+        if (Build.VERSION.SDK_INT < 29 || isLockedOrOff || hasOverlay) {
+            try {
+                appCtx.startActivity(fullScreenIntent);
+                activityLaunched = true;
+            } catch (Throwable ignored) {
+            }
         }
 
-        PendingIntent fullScreenPi = PendingIntent.getActivity(appCtx, nid, fullScreenIntent, piFlags);
-
-        Intent acceptIntent = new Intent(appCtx, MainActivity.class);
-        acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        acceptIntent.putExtra("pendingAction", "accept_call");
-        if (!cleanCallId.isEmpty()) acceptIntent.putExtra("callId", cleanCallId);
-        if (chatId != null) acceptIntent.putExtra("chatId", chatId);
-        if (callerUid != null) acceptIntent.putExtra("peerUid", callerUid);
-        acceptIntent.putExtra("callerName", safeName);
-        acceptIntent.putExtra("mode", safeMode);
-        PendingIntent acceptPi = PendingIntent.getActivity(appCtx, nid + 1, acceptIntent, piFlags);
-
-        Intent declineIntent = new Intent(appCtx, CallActionReceiver.class);
-        declineIntent.setAction(CallActionReceiver.ACTION_DECLINE_CALL);
-        if (!cleanCallId.isEmpty()) declineIntent.putExtra("callId", cleanCallId);
-        if (chatId != null) declineIntent.putExtra("chatId", chatId);
-        if (callerUid != null) declineIntent.putExtra("peerUid", callerUid);
-        PendingIntent declinePi = PendingIntent.getBroadcast(appCtx, nid + 2, declineIntent, piFlags);
-
-        int statIcon = appCtx.getResources().getIdentifier("ic_stat_chautari", "drawable", appCtx.getPackageName());
-        if (statIcon == 0) statIcon = appCtx.getApplicationInfo().icon;
-
-        Person callerPerson = new Person.Builder()
-            .setName(safeName)
-            .setImportant(true)
-            .build();
-
-        // 3) Single native Android CallStyle notification (with FullScreenIntent for lockscreen fallback)
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, CALLS_CHANNEL_ID)
-            .setSmallIcon(statIcon)
-            .setContentTitle(safeName)
-            .setContentText(callKind)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setAutoCancel(false)
-            .setTimeoutAfter(45000L)
-            .setContentIntent(fullScreenPi)
-            .setFullScreenIntent(fullScreenPi, true)
-            .setStyle(
-                NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, acceptPi)
-                    .setIsVideo("video".equals(safeMode))
-            );
-
-        try {
-            NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) {
-                manager.notify(nid, builder.build());
-            }
-        } catch (Throwable ignored) {
+        // 4) Never start a phantom looping ringtone if neither a notification nor full-screen UI could be shown.
+        if (notificationPosted || activityLaunched) {
+            startRinging(appCtx, cleanCallId);
         }
     }
 
@@ -1810,6 +1820,9 @@ public class CallForegroundService extends Service {
                 boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
                 boolean hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
                 int fgsType = 0;
+                if (Build.VERSION.SDK_INT >= 34) {
+                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
+                }
                 if (hasMic) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 if (isVideo && hasCam) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
 
@@ -1817,18 +1830,33 @@ public class CallForegroundService extends Service {
                     try {
                         startForeground(SERVICE_NOTIFICATION_ID, notification, fgsType);
                     } catch (Throwable fgsErr) {
-                        // Android 14+ fallback: retry microphone-only if camera type is blocked during transition
-                        if (hasMic && (fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0) {
-                            startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                        } else {
-                            throw fgsErr;
+                        // Android 14+ fallbacks: phoneCall+mic, then mic-only, then phoneCall-only
+                        boolean started = false;
+                        if (hasMic) {
+                            try {
+                                startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                                started = true;
+                            } catch (Throwable ignored2) {
+                            }
                         }
+                        if (!started && Build.VERSION.SDK_INT >= 34) {
+                            try {
+                                startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
+                                started = true;
+                            } catch (Throwable ignored3) {
+                            }
+                        }
+                        if (!started) throw fgsErr;
                     }
                 } else if (Build.VERSION.SDK_INT >= 34) {
-                    running = false;
-                    stopForegroundSafely();
-                    stopSelf();
-                    return START_NOT_STICKY;
+                    try {
+                        startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
+                    } catch (Throwable ignored4) {
+                        running = false;
+                        stopForegroundSafely();
+                        stopSelf();
+                        return START_NOT_STICKY;
+                    }
                 } else {
                     startForeground(SERVICE_NOTIFICATION_ID, notification);
                 }
@@ -2044,12 +2072,11 @@ public final class CallAudioController {
                     registerCallbacksLocked(ctx);
                     requestFocusLocked();
                 }
-                applyLocked(ctx);
+                applyLocked(ctx, false);
             }
             notifyStateChanged();
-            // Re-apply after Chromium WebRTC initializes AudioTrack/AudioRecord and may reset speakerphone
-            MAIN_HANDLER.postDelayed(() -> reapply(ctx), 450L);
-            MAIN_HANDLER.postDelayed(() -> reapply(ctx), 1400L);
+            // Single gentle drift-check after Chromium WebRTC initializes AudioTrack/AudioRecord (no-ops if route already matches)
+            MAIN_HANDLER.postDelayed(() -> reapply(ctx), 650L);
         });
     }
 
@@ -2057,30 +2084,44 @@ public final class CallAudioController {
         final Context ctx = context != null ? context.getApplicationContext() : appContext;
         if (ctx == null) return;
         MAIN_HANDLER.post(() -> {
+            boolean changed = false;
             synchronized (LOCK) {
                 if (!active) return;
                 appContext = ctx;
                 if (audioManager == null) {
                     audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 }
-                applyLocked(ctx);
+                if (isRouteAlreadySyncedLocked()) {
+                    return;
+                }
+                applyLocked(ctx, false);
+                changed = true;
             }
-            notifyStateChanged();
+            if (changed) notifyStateChanged();
         });
     }
 
     public static void setRoute(Context context, String route) {
+        setRouteInternal(context, route, false);
+    }
+
+    public static void setRouteFromTelecom(Context context, String route) {
+        setRouteInternal(context, route, true);
+    }
+
+    private static void setRouteInternal(Context context, String route, boolean fromTelecom) {
         if (context == null) return;
         final Context ctx = context.getApplicationContext();
+        final String normalized = normalizeRoute(route);
         MAIN_HANDLER.post(() -> {
             synchronized (LOCK) {
                 appContext = ctx;
                 if (audioManager == null) {
                     audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 }
-                preferredRoute = normalizeRoute(route);
+                preferredRoute = normalized;
                 if (active) {
-                    applyLocked(ctx);
+                    applyLocked(ctx, fromTelecom);
                 }
             }
             notifyStateChanged();
@@ -2350,10 +2391,24 @@ public final class CallAudioController {
         }
     }
 
-    private static void applyLocked(Context ctx) {
-        if (!active || audioManager == null) return;
-        refreshAvailableDevicesLocked();
+    private static boolean isRouteAlreadySyncedLocked() {
+        if (!active || audioManager == null) return true;
+        try {
+            if (audioManager.getMode() != AudioManager.MODE_IN_COMMUNICATION) return false;
+            refreshAvailableDevicesLocked();
+            String desired = resolveDesiredRouteLocked();
+            if (Build.VERSION.SDK_INT >= 31) {
+                AudioDeviceInfo current = audioManager.getCommunicationDevice();
+                if (current == null) return false;
+                return desired.equals(routeForDeviceType(current.getType()));
+            }
+            return desired.equals(activeRoute);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
+    private static String resolveDesiredRouteLocked() {
         String desired = preferredRoute;
         if ("auto".equals(desired)) {
             if (bluetoothAvailable) desired = "bluetooth";
@@ -2364,9 +2419,26 @@ public final class CallAudioController {
         } else if ("wired".equals(desired) && !wiredAvailable) {
             desired = bluetoothAvailable ? "bluetooth" : (videoCall ? "speaker" : "earpiece");
         }
+        return desired;
+    }
+
+    private static void applyLocked(Context ctx) {
+        applyLocked(ctx, false);
+    }
+
+    private static void applyLocked(Context ctx, boolean fromTelecom) {
+        if (!active || audioManager == null) return;
+        refreshAvailableDevicesLocked();
+        String desired = resolveDesiredRouteLocked();
+
+        if (!fromTelecom) {
+            TelecomCallManager.requestAudioRoute(desired);
+        }
 
         try {
-            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (audioManager.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
         } catch (Throwable ignored) {
         }
 
@@ -3813,6 +3885,18 @@ public final class TelecomCallManager {
         }
     }
 
+    public static void requestAudioRoute(String route) {
+        if (route == null || route.trim().isEmpty() || Build.VERSION.SDK_INT < 26) return;
+        for (GChautariCallConnection conn : new ArrayList<>(ACTIVE_CONNECTIONS.values())) {
+            if (conn != null) {
+                try {
+                    conn.applyRequestedAudioRoute(route.trim().toLowerCase());
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     public static void endAllActiveCalls() {
         if (Build.VERSION.SDK_INT < 26) return;
         for (GChautariCallConnection conn : new ArrayList<>(ACTIVE_CONNECTIONS.values())) {
@@ -3921,6 +4005,19 @@ public class GChautariCallConnection extends Connection {
             TelecomCallManager.unregisterConnection(callId);
             setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
             destroy();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public void applyRequestedAudioRoute(String route) {
+        if (cleanedUp.get() || route == null) return;
+        try {
+            int targetRoute = CallAudioState.ROUTE_EARPIECE;
+            if ("speaker".equals(route)) targetRoute = CallAudioState.ROUTE_SPEAKER;
+            else if ("bluetooth".equals(route)) targetRoute = CallAudioState.ROUTE_BLUETOOTH;
+            else if ("wired".equals(route)) targetRoute = CallAudioState.ROUTE_WIRED_HEADSET;
+            setAudioRoute(targetRoute);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -4514,7 +4611,7 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public void onTelecomAudioRoute(String route) {
-                CallAudioController.setRoute(getApplicationContext(), route);
+                CallAudioController.setRouteFromTelecom(getApplicationContext(), route);
             }
         });
         CallAudioController.setListener(new CallAudioController.Listener() {
@@ -5106,13 +5203,17 @@ public class MainActivity extends BridgeActivity {
                 activeAudioCall = true;
                 activeVideoCall = isVideo;
                 CallAudioController.activate(getApplicationContext(), isVideo, preferredRoute);
-                runOnUiThread(() -> updatePictureInPictureParams());
+                runOnUiThread(() -> {
+                    try { setVolumeControlStream(AudioManager.STREAM_VOICE_CALL); } catch (Throwable ignored) {}
+                    updatePictureInPictureParams();
+                });
             } else {
                 activeAudioCall = false;
                 activeVideoCall = false;
                 edgeToEdgeVideoUi = false;
                 CallAudioController.deactivate(getApplicationContext());
                 runOnUiThread(() -> {
+                    try { setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE); } catch (Throwable ignored) {}
                     updatePictureInPictureParams();
                     applyRootWindowInsets();
                 });
@@ -5171,7 +5272,12 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setActiveAudioCall(final boolean active) {
             activeAudioCall = active;
-            runOnUiThread(() -> updatePictureInPictureParams());
+            runOnUiThread(() -> {
+                try {
+                    setVolumeControlStream(active ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE);
+                } catch (Throwable ignored) {}
+                updatePictureInPictureParams();
+            });
         }
 
         @JavascriptInterface

@@ -340,26 +340,26 @@ export class GameRoomHub {
     }
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      const allowedSignals=["offer","answer","ice","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
       if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!allowedSignals.includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
-      let recipientOnline=true;
-      if(event.signalType==="offer"){
-        if(typeof event.recipientOnline==="boolean"){
-          recipientOnline=event.recipientOnline;
-        }else{
-          // A live authenticated call-inbox WebSocket is stronger evidence than
-          // a throttled page heartbeat (Android may suspend timers on screen lock).
-          const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
-          recipientOnline=now-lastSeen<=300000;
-        }
-      }
+      let liveWsOnline=false;
       const peers=this.state.getWebSockets().filter((peer)=>{
         try{
           const att=(peer as any).deserializeAttachment() as {kind?:string}|null;
           return !att?.kind||att.kind==="call";
         }catch{return true;}
       });
+      let recipientOnline=true;
+      if(event.signalType==="offer"){
+        if(typeof event.recipientOnline==="boolean"){
+          recipientOnline=event.recipientOnline;
+        }else{
+          // Tighter 90s presence window (heartbeat is every 25s) prevents ringing dead sessions for 5 minutes.
+          const lastSeen=Number(await this.state.storage.get("callPresence:"+event.toUid)||0);
+          recipientOnline=now-lastSeen<=90000;
+        }
+      }
       const key="callInbox:"+event.toUid;
       let queue=await this.state.storage.get<any[]>(key)||[];
       queue=queue.filter(item=>{const age=now-Number(item.createdAt||0);return item.signalType==="offer"?age<45000:age<60000;});
@@ -382,19 +382,34 @@ export class GameRoomHub {
           }
         }
       }
-      if(deliveredCount>0) recipientOnline=true;
-      // Persist critical WebRTC signaling even when stale half-open DO WebSockets exist
-      // so mobile WebViews that reconnect or poll drain every answer/ICE/restart (deduped by signalId).
-      const persistCritical=["offer","answer","ice","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
+      if(deliveredCount>0){
+        liveWsOnline=true;
+        recipientOnline=true;
+      }
+      // Persist critical WebRTC signaling until ACKed or expired so transient mobile drops never lose signals.
+      const persistCritical=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
       if(deliveredCount===0||persistCritical){
         queue.push(event);
-        await this.state.storage.put(key,queue.slice(-90));
+        await this.state.storage.put(key,queue.slice(-100));
       }else if(queue.length){
-        await this.state.storage.put(key,queue.slice(-90));
+        await this.state.storage.put(key,queue.slice(-100));
       }else{
         await this.state.storage.delete(key);
       }
-      return Response.json({ok:true,recipientOnline});
+      return Response.json({ok:true,recipientOnline,liveWsOnline});
+    }
+    if (url.pathname === "/call/ack" && request.method === "POST") {
+      const body=await request.json().catch(()=>({})) as any;
+      const uid=String(body.uid||"");
+      const signalIds=Array.isArray(body.signalIds)?new Set(body.signalIds.slice(0,120).map(String)):null;
+      if(uid&&signalIds&&signalIds.size>0){
+        const key="callInbox:"+uid;
+        const queue=await this.state.storage.get<any[]>(key)||[];
+        const next=queue.filter(item=>!item?.signalId||!signalIds.has(String(item.signalId)));
+        if(next.length) await this.state.storage.put(key,next);
+        else await this.state.storage.delete(key);
+      }
+      return Response.json({ok:true});
     }
     if (url.pathname === "/call/clear-call" && request.method === "POST") {
       const body=await request.json().catch(()=>({})) as any;
@@ -410,14 +425,22 @@ export class GameRoomHub {
       return Response.json({ok:true});
     }
     if (url.pathname === "/call/poll" && request.method === "GET") {
-      const uid=new URL(request.url).searchParams.get("uid")||"";
+      const reqUrl=new URL(request.url);
+      const uid=reqUrl.searchParams.get("uid")||"";
       if(!uid)return Response.json({error:"Missing uid"},{status:400});
+      const ackParam=reqUrl.searchParams.get("ack")||"";
+      const ackSet=ackParam?new Set(ackParam.split(",").filter(Boolean).slice(0,120)):null;
       const now=Date.now();
       await this.state.storage.put("callPresence:"+uid,now);
       const key="callInbox:"+uid;
-      const queue=await this.state.storage.get<any[]>(key)||[];
+      let queue=await this.state.storage.get<any[]>(key)||[];
+      if(ackSet&&ackSet.size>0){
+        queue=queue.filter(item=>!item?.signalId||!ackSet.has(String(item.signalId)));
+      }
       const events=queue.filter(item=>{const age=now-Number(item.createdAt||0);return item.signalType==="offer"?age<45000:age<60000;});
-      await this.state.storage.delete(key);
+      // Keep events in storage until client sends call:ack (or TTL expires) so mid-flight drops recover cleanly.
+      if(events.length) await this.state.storage.put(key,events.slice(-100));
+      else await this.state.storage.delete(key);
       return Response.json({events});
     }
     if (url.pathname === "/broadcast" && request.method === "POST") {
@@ -936,9 +959,11 @@ export class GameRoomHub {
       await this.state.storage.put("callPresence:"+uid, Date.now());
       const key = "callInbox:"+uid;
       const queued = await this.state.storage.get<any[]>(key) || [];
-      await this.state.storage.delete(key);
+      const fresh = queued.filter((ev) => { const age = Date.now()-Number(ev.createdAt||0); return ev.signalType==="offer"?age<45000:age<60000; });
+      if (fresh.length) await this.state.storage.put(key, fresh.slice(-100));
+      else await this.state.storage.delete(key);
       server.send(JSON.stringify({type:"call:ready",at:Date.now()}));
-      for (const event of queued) { if (Date.now()-Number(event.createdAt||0)<60_000) { try { server.send(JSON.stringify(event)); } catch {} } }
+      for (const event of fresh) { try { server.send(JSON.stringify(event)); } catch {} }
       return new Response(null,{status:101,webSocket:client} as any);
     }
     if (url.pathname === "/chat/ws" && request.headers.get("Upgrade") === "websocket") {
@@ -978,6 +1003,17 @@ export class GameRoomHub {
     const attachment=(socket as any).deserializeAttachment() as {uid?:string;kind?:string;spectator?:boolean}|null;
     if (event?.type === "call:heartbeat") {
       if (attachment?.uid) await this.state.storage.put("callPresence:"+attachment.uid, Date.now());
+      return;
+    }
+    if (event?.type === "call:ack") {
+      if (attachment?.uid && Array.isArray(event.signalIds) && event.signalIds.length) {
+        const ackSet = new Set(event.signalIds.slice(0, 120).map(String));
+        const key = "callInbox:"+attachment.uid;
+        const queue = await this.state.storage.get<any[]>(key) || [];
+        const next = queue.filter((item) => !item?.signalId || !ackSet.has(String(item.signalId)));
+        if (next.length) await this.state.storage.put(key, next);
+        else await this.state.storage.delete(key);
+      }
       return;
     }
     if (attachment?.kind === "presence") {
@@ -1022,18 +1058,22 @@ export class GameRoomHub {
       if (event?.type === "group:rtc-signal") {
         const toUid = String(event.toUid || "").trim();
         const signalType = String(event.signalType || "");
-        if (!toUid || toUid.length > 128 || toUid === attachment.uid || !["offer","answer","ice","bye"].includes(signalType)) return;
+        if (!toUid || toUid.length > 128 || toUid === attachment.uid || !["offer","answer","ice","ice_batch","bye"].includes(signalType)) return;
         const p = event.payload;
         if (signalType === "offer" || signalType === "answer") {
           if (!p || typeof p !== "object" || typeof p.sdp !== "string" || !p.sdp.length || p.sdp.length > 48000) return;
         } else if (signalType === "ice") {
           if (!p || typeof p !== "object" || typeof p.candidate !== "string" || p.candidate.length > 4000) return;
+        } else if (signalType === "ice_batch") {
+          if (!Array.isArray(p) || p.length === 0 || p.length > 30) return;
         }
         const sanitizedPayload = signalType === "bye"
           ? null
           : signalType === "ice"
             ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
-            : { type: signalType, sdp: p.sdp };
+            : signalType === "ice_batch"
+              ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
+              : { type: signalType, sdp: p.sdp };
         const packet = JSON.stringify({
           type: "group:rtc-signal",
           fromUid: attachment.uid,
@@ -1136,18 +1176,22 @@ export class GameRoomHub {
       if (roomNow?.status !== "playing") return;
       const toUid = String(event.toUid || "").trim();
       const signalType = String(event.signalType || "");
-      if (!toUid || toUid.length > 128 || toUid === attachment.uid || !roomNow?.playerUids?.includes(toUid) || forfeitedSet.has(toUid) || !["offer","answer","ice","bye"].includes(signalType)) return;
+      if (!toUid || toUid.length > 128 || toUid === attachment.uid || !roomNow?.playerUids?.includes(toUid) || forfeitedSet.has(toUid) || !["offer","answer","ice","ice_batch","bye"].includes(signalType)) return;
       const p = event.payload;
       if (signalType === "offer" || signalType === "answer") {
         if (!p || typeof p !== "object" || typeof p.sdp !== "string" || !p.sdp.length || p.sdp.length > 48000) return;
       } else if (signalType === "ice") {
         if (!p || typeof p !== "object" || typeof p.candidate !== "string" || p.candidate.length > 4000) return;
+      } else if (signalType === "ice_batch") {
+        if (!Array.isArray(p) || p.length === 0 || p.length > 30) return;
       }
       const sanitizedPayload = signalType === "bye"
         ? null
         : signalType === "ice"
           ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
-          : { type: signalType, sdp: p.sdp };
+          : signalType === "ice_batch"
+            ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
+            : { type: signalType, sdp: p.sdp };
       const packet = JSON.stringify({
         type: "room:rtc-signal",
         fromUid: attachment.uid,

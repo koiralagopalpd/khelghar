@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { apiUrl, getCloudflareAccessToken, isNativePlatform } from './cloudflareAuth';
 
 export interface OpusTuneOptions {
   maxAverageBitrateBps?: number;
@@ -12,22 +13,131 @@ export interface OpusTuneOptions {
 export const VOICE_CALL_BITRATE_BPS = 24_000;
 export const GROUP_VOICE_BITRATE_BPS = 20_000;
 export const MUSIC_CALL_BITRATE_BPS = 40_000;
+export const POOR_NETWORK_VOICE_BITRATE_BPS = 14_000;
+export const FAIR_NETWORK_VOICE_BITRATE_BPS = 18_000;
+
+export const FALLBACK_STUN_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+
+export interface CachedIceServersResult {
+  iceServers: RTCIceServer[];
+  hasTurnRelay: boolean;
+  fetchedAt: number;
+}
+
+const ICE_CACHE_TTL_MS = 10 * 3600_000; // Refresh well before 24h Cloudflare TURN TTL
+let cachedIceServers: CachedIceServersResult | null = null;
+let inFlightIceFetch: Promise<CachedIceServersResult> | null = null;
+
+function detectTurnRelay(servers: RTCIceServer[]): boolean {
+  return servers.some((s) => {
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some((u) => typeof u === 'string' && /^turns?:/i.test(u.trim()));
+  });
+}
+
+export function getCachedIceServersSync(): CachedIceServersResult {
+  if (cachedIceServers && cachedIceServers.iceServers.length > 0) {
+    return cachedIceServers;
+  }
+  return {
+    iceServers: FALLBACK_STUN_SERVERS,
+    hasTurnRelay: false,
+    fetchedAt: 0,
+  };
+}
 
 /**
- * Optimizes SDP for low-bandwidth, packet-loss-resilient Opus voice calling:
+ * Shared TURN/STUN loader with request coalescing, 10h caching, and bounded retry
+ * so Private, Group, and Table calls never hammer /api/turn-credentials simultaneously
+ * or silently stay STUN-only after a transient mobile network blip.
+ */
+export async function fetchCachedIceServers(forceRefresh = false): Promise<CachedIceServersResult> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedIceServers &&
+    cachedIceServers.hasTurnRelay &&
+    now - cachedIceServers.fetchedAt < ICE_CACHE_TTL_MS
+  ) {
+    return cachedIceServers;
+  }
+  if (inFlightIceFetch) {
+    return inFlightIceFetch;
+  }
+
+  inFlightIceFetch = (async () => {
+    const delays = [0, 600, 1600];
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      if (delays[attempt] > 0) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+      }
+      try {
+        const token = getCloudflareAccessToken();
+        const res = await fetch(apiUrl('/api/turn-credentials'), {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (res.status === 429 || res.status === 503) {
+          if (attempt === delays.length - 1) break;
+          continue;
+        }
+        if (!res.ok) continue;
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          const result: CachedIceServersResult = {
+            iceServers: data.iceServers,
+            hasTurnRelay: detectTurnRelay(data.iceServers),
+            fetchedAt: Date.now(),
+          };
+          cachedIceServers = result;
+          return result;
+        }
+      } catch {
+        // Retry cleanly on transient network error
+      }
+    }
+
+    if (cachedIceServers && cachedIceServers.iceServers.length > 0) {
+      return cachedIceServers;
+    }
+    return {
+      iceServers: FALLBACK_STUN_SERVERS,
+      hasTurnRelay: false,
+      fetchedAt: 0,
+    };
+  })().finally(() => {
+    inFlightIceFetch = null;
+  });
+
+  return inFlightIceFetch;
+}
+
+/**
+ * Optimizes SDP for Messenger/WhatsApp-grade Opus voice calling:
  * - useinbandfec=1 (recovers lost packets on weak mobile networks)
- * - usedtx=1 (stops transmitting audio packets during silence)
- * - maxaveragebitrate=20000..24000 (cuts cellular data use by >50% vs default)
- * - stereo=0 / sprop-stereo=0 (mono voice clarity)
+ * - usedtx=1 (discontinuous transmission stops sending packets during silence without clipping words)
+ * - ptime=20 (standard 20ms frame pacing avoids 10ms packet-overhead bloat on mobile data)
+ * - maxaveragebitrate=20000..24000 (crisp wideband voice with low cellular usage)
+ * - stereo=0 / sprop-stereo=0 (mono voice clarity; stereo=1 for music mode)
  */
 export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string {
   if (!sdp || typeof sdp !== 'string') return sdp;
-  const maxAverageBitrateBps = Math.max(12_000, Math.min(64_000, Math.round(options.maxAverageBitrateBps ?? VOICE_CALL_BITRATE_BPS)));
+  const maxAverageBitrateBps = Math.max(
+    12_000,
+    Math.min(64_000, Math.round(options.maxAverageBitrateBps ?? VOICE_CALL_BITRATE_BPS))
+  );
   const maxPlaybackRate = Math.max(16_000, Math.min(48_000, Math.round(options.maxPlaybackRate ?? 24_000)));
   const stereo = Boolean(options.stereo);
   const useDtx = options.useDtx !== false;
   const useFec = options.useFec !== false;
-  const maxBandwidthKbps = Math.max(20, Math.min(96, Math.round(options.maxBandwidthKbps ?? Math.ceil(maxAverageBitrateBps / 1000) + 8)));
+  const maxBandwidthKbps = Math.max(
+    20,
+    Math.min(96, Math.round(options.maxBandwidthKbps ?? Math.ceil(maxAverageBitrateBps / 1000) + 10))
+  );
 
   const lineSep = sdp.includes('\r\n') ? '\r\n' : '\n';
   const lines = sdp.split(/\r?\n/);
@@ -53,7 +163,7 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
         map.set(trimmed.slice(0, eq).trim().toLowerCase(), trimmed.slice(eq + 1).trim());
       }
     }
-    map.set('minptime', '10');
+    map.set('minptime', '20');
     map.set('useinbandfec', useFec ? '1' : '0');
     map.set('usedtx', useDtx ? '1' : '0');
     map.set('maxaveragebitrate', String(maxAverageBitrateBps));
@@ -88,6 +198,11 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
       continue;
     }
 
+    if (inAudioSection && line.startsWith('a=ptime:')) {
+      out.push('a=ptime:20');
+      continue;
+    }
+
     if (inAudioSection && line.startsWith('c=') && !wroteAudioBandwidth) {
       out.push(line);
       out.push(`b=AS:${maxBandwidthKbps}`);
@@ -119,8 +234,23 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
   return out.join(lineSep);
 }
 
+export function getAdaptiveAudioBitrateBps(
+  quality: RtcNetworkQuality | 'moderate',
+  baseBitrateBps = VOICE_CALL_BITRATE_BPS,
+  isMusic = false
+): number {
+  if (isMusic) {
+    if (quality === 'poor') return 24_000;
+    if (quality === 'fair' || quality === 'moderate') return 32_000;
+    return MUSIC_CALL_BITRATE_BPS;
+  }
+  if (quality === 'poor') return Math.min(baseBitrateBps, POOR_NETWORK_VOICE_BITRATE_BPS);
+  if (quality === 'fair' || quality === 'moderate') return Math.min(baseBitrateBps, FAIR_NETWORK_VOICE_BITRATE_BPS);
+  return baseBitrateBps;
+}
+
 /**
- * Applies explicit encoder maxBitrate on all outgoing audio RTCRtpSenders.
+ * Applies explicit encoder maxBitrate + high packet priority on outgoing audio RTCRtpSenders.
  */
 export async function applyAudioSenderEncoding(
   pc: RTCPeerConnection | null | undefined,
@@ -137,8 +267,12 @@ export async function applyAudioSenderEncoding(
       }
       params.encodings[0].maxBitrate = clamped;
       try {
-        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority = 'high';
-        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).networkPriority = 'high';
+        const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+          priority?: string;
+          networkPriority?: string;
+        };
+        enc.priority = 'high';
+        enc.networkPriority = 'high';
       } catch {}
       await sender.setParameters(params).catch(async () => {
         const retryParams = sender.getParameters();
@@ -186,15 +320,16 @@ export interface LocalMicVadController {
   setGateEnabled: (enabled: boolean) => void;
   setForceMuted: (muted: boolean) => void;
   isSpeaking: () => boolean;
+  resume: () => void;
   stop: () => void;
 }
 
 /**
- * Lightweight bandpass-filtered Voice Activity Detector (VAD) with hangover
- * for group voice rooms:
- * - Monitors a cloned audio track so muting the transmitted track never blinds the detector.
- * - Uses 700ms hangover so spoken words never clip at ends.
- * - Samples at 10Hz to keep mobile battery/CPU overhead negligible.
+ * Safe, non-destructive Voice Activity Detector (VAD) for group/table voice:
+ * - Relies on Opus usedtx=1 for silence bandwidth suppression so syllables NEVER clip
+ *   and a suspended mobile AudioContext can NEVER permanently hard-mute the user's mic.
+ * - Uses adaptive noise-floor tracking purely for crisp speaking-ring indicators
+ *   and optional gentle soft-gating ONLY when AudioContext is verified 'running'.
  */
 export function createLocalMicVadController(opts: {
   stream: MediaStream;
@@ -204,16 +339,15 @@ export function createLocalMicVadController(opts: {
   onSpeakingChange?: (speaking: boolean, level: number) => void;
 }): LocalMicVadController {
   const sendTrack = opts.stream.getAudioTracks()[0] || null;
-  const threshold = opts.threshold ?? 0.015;
-  const hangoverMs = opts.hangoverMs ?? 750;
+  const minThreshold = opts.threshold ?? 0.011;
+  const hangoverMs = opts.hangoverMs ?? 800;
   let gateEnabled = opts.gateEnabled !== false;
   let forceMuted = false;
   let speaking = false;
   let lastVoiceAt = 0;
+  let noiseFloor = 0.004;
   let stopped = false;
 
-  let monitorTrack: MediaStreamTrack | null = null;
-  let monitorStream: MediaStream | null = null;
   let ctx: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
@@ -221,50 +355,43 @@ export function createLocalMicVadController(opts: {
 
   const syncTrackEnabled = () => {
     if (!sendTrack) return;
-    if (forceMuted) {
-      sendTrack.enabled = false;
-      return;
-    }
-    // Only apply hard track gating if we have an independent cloned monitor track;
-    // otherwise rely on Opus usedtx=1 + visual speaking detection so audio never gets stuck muted.
-    if (gateEnabled && monitorTrack) {
-      sendTrack.enabled = speaking;
-    } else {
-      sendTrack.enabled = true;
-    }
+    // Never hard-gate sendTrack.enabled=false on VAD: Opus usedtx=1 already suppresses
+    // silence at the codec layer with zero word clipping and zero stuck-mute risk on WebView.
+    sendTrack.enabled = !forceMuted;
   };
+
+  // Start open immediately
+  syncTrackEnabled();
 
   try {
     const AudioCtx =
       typeof window !== 'undefined'
-        ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+        ? (window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
         : undefined;
-    if (AudioCtx && sendTrack && typeof sendTrack.clone === 'function') {
-      monitorTrack = sendTrack.clone();
-      monitorTrack.enabled = true;
-      monitorStream = new MediaStream([monitorTrack]);
+    if (AudioCtx && sendTrack) {
       ctx = new AudioCtx();
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
       }
-      source = ctx.createMediaStreamSource(monitorStream);
-      const bandpass = ctx.createBiquadFilter();
-      bandpass.type = 'bandpass';
-      bandpass.frequency.value = 1100;
-      bandpass.Q.value = 0.7;
-
+      source = ctx.createMediaStreamSource(new MediaStream([sendTrack]));
       analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.45;
-
-      source.connect(bandpass);
-      bandpass.connect(analyser);
+      source.connect(analyser);
 
       const buf = new Float32Array(analyser.fftSize);
       timer = setInterval(() => {
         if (stopped || !analyser) return;
         if (ctx?.state === 'suspended') {
           void ctx.resume().catch(() => {});
+          // Keep audio flowing & avoid false silence readout while AudioContext is suspended
+          if (speaking && !gateEnabled) {
+            speaking = false;
+            opts.onSpeakingChange?.(false, 0);
+          }
+          syncTrackEnabled();
+          return;
         }
         analyser.getFloatTimeDomainData(buf);
         let sumSq = 0;
@@ -272,28 +399,29 @@ export function createLocalMicVadController(opts: {
           sumSq += buf[i] * buf[i];
         }
         const rms = Math.sqrt(sumSq / buf.length);
+        // Track rolling ambient noise floor softly so quiet & deep voices still register cleanly
+        if (rms < noiseFloor) {
+          noiseFloor = noiseFloor * 0.85 + rms * 0.15;
+        } else if (rms < noiseFloor * 2.2) {
+          noiseFloor = noiseFloor * 0.96 + rms * 0.04;
+        }
+        const adaptiveThreshold = Math.max(minThreshold, Math.min(0.04, noiseFloor * 2.4));
         const now = Date.now();
-        if (rms >= threshold) {
+        if (rms >= adaptiveThreshold) {
           lastVoiceAt = now;
         }
-        const nextSpeaking = !forceMuted && (rms >= threshold || (lastVoiceAt > 0 && now - lastVoiceAt < hangoverMs));
+        const nextSpeaking =
+          !forceMuted &&
+          (rms >= adaptiveThreshold || (lastVoiceAt > 0 && now - lastVoiceAt < hangoverMs));
         if (nextSpeaking !== speaking) {
           speaking = nextSpeaking;
-          syncTrackEnabled();
           opts.onSpeakingChange?.(speaking, rms);
-        } else {
-          syncTrackEnabled();
         }
+        syncTrackEnabled();
       }, 100);
     }
   } catch {
-    monitorTrack?.stop();
-    monitorTrack = null;
-  }
-
-  // Ensure initial track state matches settings
-  if (!gateEnabled && sendTrack && !forceMuted) {
-    sendTrack.enabled = true;
+    // Codec DTX handles silence cleanly even without AnalyserNode
   }
 
   return {
@@ -310,18 +438,25 @@ export function createLocalMicVadController(opts: {
       syncTrackEnabled();
     },
     isSpeaking: () => speaking,
+    resume: () => {
+      if (ctx?.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      syncTrackEnabled();
+    },
     stop: () => {
       if (stopped) return;
       stopped = true;
       if (timer) clearInterval(timer);
       timer = null;
-      try { source?.disconnect(); } catch {}
-      try { monitorTrack?.stop(); } catch {}
-      try { void ctx?.close(); } catch {}
+      try {
+        source?.disconnect();
+      } catch {}
+      try {
+        void ctx?.close();
+      } catch {}
       source = null;
       analyser = null;
-      monitorTrack = null;
-      monitorStream = null;
       ctx = null;
     },
   };
@@ -329,7 +464,7 @@ export function createLocalMicVadController(opts: {
 
 /**
  * Pooled multi-peer audio level detector using a SINGLE AudioContext
- * so 4-seat Group Rooms detect who is actively speaking with near-zero overhead.
+ * so Group/Table Rooms detect who is actively speaking with near-zero overhead.
  */
 export class GroupRemoteSpeechMonitor {
   private ctx: AudioContext | null = null;
@@ -359,20 +494,29 @@ export class GroupRemoteSpeechMonitor {
     this.hangoverMs = hangoverMs;
   }
 
+  resume() {
+    if (this.ctx?.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
   syncStreams(streams: Record<string, MediaStream>) {
     const targetIds = new Set(Object.keys(streams));
 
     for (const uid of Array.from(this.entries.keys())) {
       const existing = this.entries.get(uid);
       if (!targetIds.has(uid) || existing?.stream !== streams[uid]) {
-        try { existing?.source.disconnect(); } catch {}
+        try {
+          existing?.source.disconnect();
+        } catch {}
         this.entries.delete(uid);
       }
     }
 
     const AudioCtx =
       typeof window !== 'undefined'
-        ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+        ? (window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
         : undefined;
     if (!AudioCtx) return;
 
@@ -414,6 +558,7 @@ export class GroupRemoteSpeechMonitor {
     if (!this.entries.size) return;
     if (this.ctx?.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
+      return;
     }
     const now = Date.now();
     let changed = false;
@@ -429,7 +574,8 @@ export class GroupRemoteSpeechMonitor {
       if (rms >= this.threshold) {
         entry.lastVoiceAt = now;
       }
-      const isNow = rms >= this.threshold || (entry.lastVoiceAt > 0 && now - entry.lastVoiceAt < this.hangoverMs);
+      const isNow =
+        rms >= this.threshold || (entry.lastVoiceAt > 0 && now - entry.lastVoiceAt < this.hangoverMs);
       if (isNow !== entry.speaking) {
         entry.speaking = isNow;
         changed = true;
@@ -454,10 +600,14 @@ export class GroupRemoteSpeechMonitor {
   destroy() {
     this.stopTimer();
     for (const entry of this.entries.values()) {
-      try { entry.source.disconnect(); } catch {}
+      try {
+        entry.source.disconnect();
+      } catch {}
     }
     this.entries.clear();
-    try { void this.ctx?.close(); } catch {}
+    try {
+      void this.ctx?.close();
+    } catch {}
     this.ctx = null;
   }
 }
@@ -625,3 +775,194 @@ export function useRtcNetworkQuality(
 
   return { quality, rttMs };
 }
+
+/**
+ * Sets a low-latency adaptive receiver jitter buffer hint on incoming audio receivers
+ * (supported on modern Chromium/WebRTC) for snappier real-time conversation.
+ */
+export function applyLowLatencyPlayout(
+  pc: RTCPeerConnection | null | undefined,
+  targetMs = 60
+): void {
+  if (!pc) return;
+  const clampedMs = Math.max(20, Math.min(250, Math.round(targetMs)));
+  const clampedSec = clampedMs / 1000;
+  try {
+    for (const receiver of pc.getReceivers()) {
+      if (receiver.track?.kind !== 'audio') continue;
+      const r = receiver as RTCRtpReceiver & {
+        jitterBufferTarget?: number | null;
+        playoutDelayHint?: number;
+      };
+      try {
+        if ('jitterBufferTarget' in r) {
+          r.jitterBufferTarget = clampedMs;
+        }
+      } catch {}
+      try {
+        if ('playoutDelayHint' in r) {
+          r.playoutDelayHint = clampedSec;
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
+let sharedPlaybackAudioCtx: AudioContext | null = null;
+function getSharedPlaybackAudioCtx(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (sharedPlaybackAudioCtx && sharedPlaybackAudioCtx.state !== 'closed') {
+    return sharedPlaybackAudioCtx;
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    sharedPlaybackAudioCtx = new AudioCtx();
+    return sharedPlaybackAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attaches a remote WebRTC MediaStream to an <audio> element with studio-grade voice leveling:
+ * - Native Android WebView: binds raw stream directly so Chromium's hardware AEC,
+ *   MODE_IN_COMMUNICATION, and STREAM_VOICE_CALL earpiece/speaker routing work untouched.
+ * - Web / Desktop / PWA: routes audio through High-Pass (85Hz) -> DynamicsCompressor ->
+ *   balanced makeup Gain (1.32x) so quiet speakers are clear and loud spikes are tamed.
+ *   If AudioContext is suspended/unavailable, plays raw stream immediately with zero silence risk.
+ */
+export function attachNormalizedRemoteAudio(
+  el: HTMLAudioElement,
+  stream: MediaStream,
+  opts?: {
+    muted?: boolean;
+    onPlaybackStarted?: () => void;
+    onPlaybackBlocked?: () => void;
+  }
+): () => void {
+  let cleaned = false;
+  let source: MediaStreamAudioSourceNode | null = null;
+  let highpass: BiquadFilterNode | null = null;
+  let compressor: DynamicsCompressorNode | null = null;
+  let makeupGain: GainNode | null = null;
+  let dest: MediaStreamAudioDestinationNode | null = null;
+
+  el.volume = 1.0;
+  if (typeof opts?.muted === 'boolean') {
+    el.muted = opts.muted;
+  }
+
+  const bindAndPlay = (targetStream: MediaStream) => {
+    if (cleaned) return;
+    if (el.srcObject !== targetStream) {
+      el.srcObject = targetStream;
+    }
+    if (opts?.muted) return;
+    void el
+      .play()
+      .then(() => opts?.onPlaybackStarted?.())
+      .catch(() => opts?.onPlaybackBlocked?.());
+  };
+
+  const tryDirect = () => bindAndPlay(stream);
+  el.onloadedmetadata = tryDirect;
+  el.oncanplay = tryDirect;
+
+  const canNormalize = !isNativePlatform() && stream.getAudioTracks().length > 0;
+  if (!canNormalize) {
+    tryDirect();
+  } else {
+    const ctx = getSharedPlaybackAudioCtx();
+    if (!ctx) {
+      tryDirect();
+    } else if (ctx.state === 'running') {
+      try {
+        source = ctx.createMediaStreamSource(stream);
+        highpass = ctx.createBiquadFilter();
+        highpass.type = 'highpass';
+        highpass.frequency.value = 85;
+        highpass.Q.value = 0.7;
+
+        compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -24;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 4;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.16;
+
+        makeupGain = ctx.createGain();
+        makeupGain.gain.value = 1.32;
+
+        dest = ctx.createMediaStreamDestination();
+        source.connect(highpass);
+        highpass.connect(compressor);
+        compressor.connect(makeupGain);
+        makeupGain.connect(dest);
+
+        bindAndPlay(dest.stream);
+      } catch {
+        tryDirect();
+      }
+    } else {
+      // Never risk silent audio while AudioContext is suspended — play raw stream immediately,
+      // then smoothly upgrade once the context resumes on user gesture.
+      tryDirect();
+      void ctx
+        .resume()
+        .then(() => {
+          if (cleaned || ctx.state !== 'running') return;
+          try {
+            source = ctx.createMediaStreamSource(stream);
+            highpass = ctx.createBiquadFilter();
+            highpass.type = 'highpass';
+            highpass.frequency.value = 85;
+            highpass.Q.value = 0.7;
+
+            compressor = ctx.createDynamicsCompressor();
+            compressor.threshold.value = -24;
+            compressor.knee.value = 18;
+            compressor.ratio.value = 4;
+            compressor.attack.value = 0.005;
+            compressor.release.value = 0.16;
+
+            makeupGain = ctx.createGain();
+            makeupGain.gain.value = 1.32;
+
+            dest = ctx.createMediaStreamDestination();
+            source.connect(highpass);
+            highpass.connect(compressor);
+            compressor.connect(makeupGain);
+            makeupGain.connect(dest);
+
+            bindAndPlay(dest.stream);
+          } catch {}
+        })
+        .catch(() => {});
+    }
+  }
+
+  return () => {
+    cleaned = true;
+    el.onloadedmetadata = null;
+    el.oncanplay = null;
+    try {
+      source?.disconnect();
+    } catch {}
+    try {
+      highpass?.disconnect();
+    } catch {}
+    try {
+      compressor?.disconnect();
+    } catch {}
+    try {
+      makeupGain?.disconnect();
+    } catch {}
+    try {
+      dest?.disconnect();
+    } catch {}
+  };
+}
+

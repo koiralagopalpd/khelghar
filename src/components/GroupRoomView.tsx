@@ -77,13 +77,23 @@ import {
   GROUP_VOICE_BITRATE_BPS,
   GroupRemoteSpeechMonitor,
   LocalMicVadController,
-  applyAudioSenderEncoding,
+  attachNormalizedRemoteAudio,
   createLocalMicVadController,
+  fetchCachedIceServers,
   getNetworkQualityDisplayNe,
-  setLocalDescriptionWithOpusTuning,
   useNetworkOnlineStatus,
   useRtcNetworkQuality,
 } from '../lib/webrtcAudio';
+import {
+  ManagedPeerEntry,
+  adaptMeshAudioBitrate,
+  buildPeerConnectionConfig,
+  closeManagedPeerEntry,
+  createManagedPeerEntry,
+  handleManagedRtcSignal,
+  syncManagedAudioTrack,
+  triggerManagedIceRestart,
+} from '../lib/rtcMesh';
 import {
   AppFeatures,
   GAMES_CATALOG,
@@ -261,21 +271,12 @@ const RemoteAudioPlayer: React.FC<{
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
-    const tryPlay = () => {
-      void el
-        .play()
-        .then(() => onPlaybackStarted?.())
-        .catch(() => onPlaybackBlocked?.());
-    };
-    tryPlay();
-    el.onloadedmetadata = tryPlay;
-    el.oncanplay = tryPlay;
+    const detach = attachNormalizedRemoteAudio(el, stream, {
+      onPlaybackStarted,
+      onPlaybackBlocked,
+    });
     return () => {
-      el.onloadedmetadata = null;
-      el.oncanplay = null;
+      detach();
     };
   }, [stream, onPlaybackBlocked, onPlaybackStarted]);
   return <audio ref={audioRef} autoPlay playsInline className="hidden" data-group-remote-audio="1" />;
@@ -451,20 +452,8 @@ export const GroupRoomView: React.FC<Props> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
-  const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
-  const iceServersFetchedAtRef = useRef(0);
-  const pcsRef = useRef<
-    Map<
-      string,
-      {
-        pc: RTCPeerConnection;
-        makingOffer: boolean;
-        ignoreOffer: boolean;
-        recoveryTimer: ReturnType<typeof setTimeout> | null;
-        restartAttempts: number;
-      }
-    >
-  >(new Map());
+  const hasTurnRelayRef = useRef(true);
+  const pcsRef = useRef<Map<string, ManagedPeerEntry>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const myMicOnRef = useRef(false);
   myMicOnRef.current = myMicOn;
@@ -480,7 +469,15 @@ export const GroupRoomView: React.FC<Props> = ({
           setOnlineUids(Array.from(new Set([currentUser.uid, ...res.onlineUids])));
         }
         const me = res.members.find((m) => m.uid === currentUser.uid);
-        if (me) setMyMicOn(me.micOn);
+        if (me) {
+          // Never leave UI showing mic ON without an active local MediaStream (fixes phantom micOn after reload/crash)
+          if (me.micOn && !localStreamRef.current) {
+            setMyMicOn(false);
+            void setSocialGroupMic(groupId, false).catch(() => {});
+          } else {
+            setMyMicOn(Boolean(me.micOn && localStreamRef.current));
+          }
+        }
       } catch (e) {
         if (!silent) setErr(e instanceof Error ? e.message : 'Group Room लोड हुन सकेन।');
       } finally {
@@ -569,26 +566,15 @@ export const GroupRoomView: React.FC<Props> = ({
     return () => clearInterval(t);
   }, [detail?.invites, detail?.activeGameRoom?.id, detail?.activeGameRoom?.status, detail?.activeGameRoom?.gameState, refreshDetail]);
 
-  const loadIceServers = useCallback(async () => {
-    try {
-      const token = getCloudflareAccessToken();
-      const res = await fetch(apiUrl('/api/turn-credentials'), {
-        credentials: 'include',
-        cache: 'no-store',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length) {
-        iceServersRef.current = data.iceServers;
-        iceServersFetchedAtRef.current = Date.now();
-        for (const entry of pcsRef.current.values()) {
-          try {
-            entry.pc.setConfiguration({ iceServers: data.iceServers });
-          } catch {}
-        }
-      }
-    } catch {}
+  const loadIceServers = useCallback(async (forceRefresh = false) => {
+    const result = await fetchCachedIceServers(forceRefresh);
+    hasTurnRelayRef.current = result.hasTurnRelay;
+    for (const entry of pcsRef.current.values()) {
+      try {
+        entry.pc.setConfiguration(buildPeerConnectionConfig(result.iceServers));
+      } catch {}
+    }
+    return result;
   }, []);
 
   // Load ICE servers cleanly
@@ -686,7 +672,7 @@ export const GroupRoomView: React.FC<Props> = ({
   }, [groupId, detail?.messages, decryptedMsgs, loadMessageMedia]);
 
   const sendRtcSignal = useCallback(
-    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'bye', payload?: unknown) => {
+    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye', payload?: unknown) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({ type: 'group:rtc-signal', toUid, signalType, payload: payload ?? null }));
@@ -697,14 +683,7 @@ export const GroupRoomView: React.FC<Props> = ({
   const closePeer = useCallback((peerUid: string) => {
     const entry = pcsRef.current.get(peerUid);
     if (entry) {
-      if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
-      try {
-        entry.pc.onnegotiationneeded = null;
-        entry.pc.onicecandidate = null;
-        entry.pc.oniceconnectionstatechange = null;
-        entry.pc.ontrack = null;
-        entry.pc.close();
-      } catch {}
+      closeManagedPeerEntry(entry);
       pcsRef.current.delete(peerUid);
     }
     pendingIceRef.current.delete(peerUid);
@@ -716,131 +695,26 @@ export const GroupRoomView: React.FC<Props> = ({
     });
   }, []);
 
-  const syncLocalTracksToPeer = useCallback((pc: RTCPeerConnection, stream: MediaStream | null) => {
-    const senders = pc.getSenders();
-    const audioSenders = senders.filter((s) => s.track?.kind === 'audio' || s.track === null);
-    if (stream) {
-      const track = stream.getAudioTracks()[0] || null;
-      if (!track) return;
-      if (audioSenders.length > 0) {
-        void audioSenders[0]
-          .replaceTrack(track)
-          .then(() => applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS))
-          .catch(() => {});
-      } else {
-        pc.addTrack(track, stream);
-        void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-      }
-    } else {
-      for (const sender of senders) {
-        if (sender.track && sender.track.kind === 'audio') {
-          try {
-            pc.removeTrack(sender);
-          } catch {}
-        }
-      }
-      if (pc.getTransceivers().length === 0) {
-        try {
-          pc.addTransceiver('audio', { direction: 'recvonly' });
-        } catch {}
-      }
-    }
+  const syncLocalTracksToPeer = useCallback((entry: ManagedPeerEntry, stream: MediaStream | null) => {
+    syncManagedAudioTrack(entry, stream, GROUP_VOICE_BITRATE_BPS, true);
   }, []);
 
   const ensurePeer = useCallback(
     (peerUid: string) => {
       const existing = pcsRef.current.get(peerUid);
       if (existing) return existing;
-
-      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
-      const entry = {
-        pc,
-        makingOffer: false,
-        ignoreOffer: false,
-        recoveryTimer: null as ReturnType<typeof setTimeout> | null,
-        restartAttempts: 0,
-      };
+      const entry = createManagedPeerEntry({
+        peerUid,
+        localStream: localStreamRef.current,
+        sendSignal: sendRtcSignal,
+        onRemoteStream: (uid, stream) => setRemoteStreams((prev) => ({ ...prev, [uid]: stream })),
+        getEntry: (uid) => pcsRef.current.get(uid),
+        bitrateBps: GROUP_VOICE_BITRATE_BPS,
+      });
       pcsRef.current.set(peerUid, entry);
-
-      syncLocalTracksToPeer(pc, localStreamRef.current);
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate) sendRtcSignal(peerUid, 'ice', e.candidate.toJSON());
-      };
-
-      pc.ontrack = (e) => {
-        const baseStream = e.streams?.[0] || new MediaStream([e.track]);
-        if (!baseStream.getTracks().includes(e.track)) {
-          baseStream.addTrack(e.track);
-        }
-        const refreshStream = () => {
-          const fresh = new MediaStream(baseStream.getTracks());
-          setRemoteStreams((prev) => ({ ...prev, [peerUid]: fresh }));
-          try {
-            (window as unknown as { GChautariAndroid?: { reapplyAudioRoute?: () => void } }).GChautariAndroid?.reapplyAudioRoute?.();
-          } catch {}
-        };
-        refreshStream();
-        e.track.onunmute = refreshStream;
-        e.track.onended = refreshStream;
-      };
-
-      pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          if (entry.recoveryTimer) {
-            clearTimeout(entry.recoveryTimer);
-            entry.recoveryTimer = null;
-          }
-          entry.restartAttempts = 0;
-          return;
-        }
-        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
-          if (entry.recoveryTimer) clearTimeout(entry.recoveryTimer);
-          const delay = pc.iceConnectionState === 'failed' ? 250 : 5000;
-          entry.recoveryTimer = setTimeout(async () => {
-            entry.recoveryTimer = null;
-            if (pcsRef.current.get(peerUid) !== entry || entry.restartAttempts >= 3) return;
-            entry.restartAttempts += 1;
-            try {
-              if (
-                Date.now() - iceServersFetchedAtRef.current > 12 * 3600_000 ||
-                iceServersRef.current.length <= 1
-              ) {
-                await loadIceServers();
-              }
-              entry.makingOffer = true;
-              const offer = await pc.createOffer({ iceRestart: true });
-              await setLocalDescriptionWithOpusTuning(pc, offer, {
-                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-              });
-              void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-              sendRtcSignal(peerUid, 'offer', pc.localDescription);
-            } catch {
-            } finally {
-              entry.makingOffer = false;
-            }
-          }, delay);
-        }
-      };
-
-      pc.onnegotiationneeded = async () => {
-        try {
-          entry.makingOffer = true;
-          const offer = await pc.createOffer();
-          await setLocalDescriptionWithOpusTuning(pc, offer, {
-            maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-          });
-          void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-          sendRtcSignal(peerUid, 'offer', pc.localDescription);
-        } catch {
-        } finally {
-          entry.makingOffer = false;
-        }
-      };
-
       return entry;
     },
-    [loadIceServers, sendRtcSignal, syncLocalTracksToPeer]
+    [sendRtcSignal]
   );
 
   const hasGroupVoice = myMicOn || Object.keys(remoteStreams).length > 0;
@@ -849,6 +723,10 @@ export const GroupRoomView: React.FC<Props> = ({
     () => Array.from(pcsRef.current.values()).map((e) => e.pc),
     hasGroupVoice
   );
+  useEffect(() => {
+    if (!hasGroupVoice) return;
+    adaptMeshAudioBitrate(pcsRef.current.values(), rtcQuality, GROUP_VOICE_BITRATE_BPS);
+  }, [hasGroupVoice, rtcQuality]);
   useEffect(() => {
     const bridge = (window as unknown as {
       GChautariAndroid?: {
@@ -863,7 +741,6 @@ export const GroupRoomView: React.FC<Props> = ({
       try {
         bridge.setActiveAudioCall?.(true);
         bridge.setCallAudioState?.(true, false, 'speaker');
-        bridge.reapplyAudioRoute?.();
       } catch {}
     } else if (wasGroupAudioActiveRef.current) {
       wasGroupAudioActiveRef.current = false;
@@ -1076,45 +953,15 @@ export const GroupRoomView: React.FC<Props> = ({
                 return;
               }
               const entry = ensurePeer(fromUid);
-              const pc = entry.pc;
-              const polite = currentUser.uid > fromUid;
-              try {
-                if (sig === 'offer' && data.payload) {
-                  const offerCollision = entry.makingOffer || pc.signalingState !== 'stable';
-                  entry.ignoreOffer = !polite && offerCollision;
-                  if (entry.ignoreOffer) return;
-                  await pc.setRemoteDescription(new RTCSessionDescription(data.payload));
-                  syncLocalTracksToPeer(pc, localStreamRef.current);
-                  const answer = await pc.createAnswer();
-                  await setLocalDescriptionWithOpusTuning(pc, answer, {
-                    maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-                  });
-                  void applyAudioSenderEncoding(pc, GROUP_VOICE_BITRATE_BPS);
-                  sendRtcSignal(fromUid, 'answer', pc.localDescription);
-                  const queued = pendingIceRef.current.get(fromUid) || [];
-                  pendingIceRef.current.delete(fromUid);
-                  for (const cand of queued) {
-                    await pc.addIceCandidate(cand).catch(() => {});
-                  }
-                } else if (sig === 'answer' && data.payload) {
-                  await pc.setRemoteDescription(new RTCSessionDescription(data.payload));
-                  const queued = pendingIceRef.current.get(fromUid) || [];
-                  pendingIceRef.current.delete(fromUid);
-                  for (const cand of queued) {
-                    await pc.addIceCandidate(cand).catch(() => {});
-                  }
-                } else if (sig === 'ice' && data.payload) {
-                  if (!entry.ignoreOffer) {
-                    if (pc.remoteDescription) {
-                      await pc.addIceCandidate(data.payload).catch(() => {});
-                    } else {
-                      const list = pendingIceRef.current.get(fromUid) || [];
-                      list.push(data.payload);
-                      pendingIceRef.current.set(fromUid, list);
-                    }
-                  }
-                }
-              } catch {}
+              await handleManagedRtcSignal({
+                myUid: currentUser.uid,
+                entry,
+                signalType: sig,
+                payload: data.payload,
+                pendingIceMap: pendingIceRef.current,
+                sendSignal: sendRtcSignal,
+                bitrateBps: GROUP_VOICE_BITRATE_BPS,
+              });
             }
           } catch {}
         };
@@ -1151,27 +998,42 @@ export const GroupRoomView: React.FC<Props> = ({
           entry.pc.iceConnectionState !== 'connected' &&
           entry.pc.iceConnectionState !== 'completed'
         ) {
-          void (async () => {
-            try {
-              entry.makingOffer = true;
-              const offer = await entry.pc.createOffer({ iceRestart: true });
-              await setLocalDescriptionWithOpusTuning(entry.pc, offer, {
-                maxAverageBitrateBps: GROUP_VOICE_BITRATE_BPS,
-              });
-              void applyAudioSenderEncoding(entry.pc, GROUP_VOICE_BITRATE_BPS);
-              sendRtcSignal(peerUid, 'offer', entry.pc.localDescription);
-            } catch {
-            } finally {
-              entry.makingOffer = false;
-            }
-          })();
+          void triggerManagedIceRestart(
+            entry,
+            sendRtcSignal,
+            () => GROUP_VOICE_BITRATE_BPS,
+            () => pcsRef.current.get(peerUid) === entry
+          );
+        }
+      }
+    };
+    const onVisibilityResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      localVadRef.current?.resume();
+      remoteSpeechMonitorRef.current?.resume();
+      document.querySelectorAll<HTMLAudioElement>('audio[data-group-remote-audio="1"]').forEach((el) => {
+        void el.play().catch(() => {});
+      });
+      for (const [peerUid, entry] of pcsRef.current.entries()) {
+        if (
+          entry.pc.iceConnectionState === 'disconnected' ||
+          entry.pc.iceConnectionState === 'failed'
+        ) {
+          void triggerManagedIceRestart(
+            entry,
+            sendRtcSignal,
+            () => GROUP_VOICE_BITRATE_BPS,
+            () => pcsRef.current.get(peerUid) === entry
+          );
         }
       }
     };
     window.addEventListener('online', onBackOnline);
+    document.addEventListener('visibilitychange', onVisibilityResume);
     return () => {
       alive = false;
       window.removeEventListener('online', onBackOnline);
+      document.removeEventListener('visibilitychange', onVisibilityResume);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       try {
@@ -1179,7 +1041,7 @@ export const GroupRoomView: React.FC<Props> = ({
       } catch {}
       wsRef.current = null;
     };
-  }, [groupId, currentUser.uid, onClose, refreshDetail, loadIceServers, ensurePeer, closePeer, sendRtcSignal, syncLocalTracksToPeer]);
+  }, [groupId, currentUser.uid, onClose, refreshDetail, loadIceServers, ensurePeer, closePeer, sendRtcSignal]);
 
   // Synchronize WebRTC connections ONLY with group members currently online inside the room
   useEffect(() => {
@@ -1201,7 +1063,7 @@ export const GroupRoomView: React.FC<Props> = ({
       if (m.uid === currentUser.uid || !onlineSet.has(m.uid)) continue;
       if (myMicOn || m.micOn) {
         const entry = ensurePeer(m.uid);
-        syncLocalTracksToPeer(entry.pc, myMicOn ? localStreamRef.current : null);
+        syncLocalTracksToPeer(entry, myMicOn ? localStreamRef.current : null);
       }
     }
   }, [detail?.members, onlineUids, myMicOn, currentUser.uid, ensurePeer, closePeer, syncLocalTracksToPeer]);
@@ -1248,8 +1110,8 @@ export const GroupRoomView: React.FC<Props> = ({
         await setSocialGroupMic(groupId, true);
         setMyMicOn(true);
         triggerHaptic('medium');
-        for (const [, entry] of pcsRef.current.entries()) {
-          syncLocalTracksToPeer(entry.pc, stream);
+        for (const entry of pcsRef.current.values()) {
+          syncLocalTracksToPeer(entry, stream);
         }
       } else {
         localVadRef.current?.stop();
@@ -1268,7 +1130,7 @@ export const GroupRoomView: React.FC<Props> = ({
             sendRtcSignal(peerUid, 'bye');
             closePeer(peerUid);
           } else {
-            syncLocalTracksToPeer(entry.pc, null);
+            syncLocalTracksToPeer(entry, null);
           }
         }
       }

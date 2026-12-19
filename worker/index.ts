@@ -341,7 +341,7 @@ async function sendFcmToUser(env:Env,uid:string,payload:{title?:string;body?:str
       token,
       notification:{title:String(payload.title||"G CHAUTARI").slice(0,100),body:String(payload.body||"").slice(0,240)},
       data:dataPayload,
-      android:{priority:"HIGH",...(isCall?{ttl:"45s"}:{}),notification:{channel_id:isCall?"calls_channel":"messages_channel",tag:String(payload.tag||(isCall?"incoming_call":"message")).slice(0,80),...(isCall?{sound:"default"}:{})}}
+      android:{priority:"HIGH",...(isCall?{ttl:"45s"}:{}),notification:{channel_id:isCall?"calls_channel_v2":"messages_channel",tag:String(payload.tag||(isCall?"incoming_call":"message")).slice(0,80),...(isCall?{sound:"default"}:{})}}
      };
    const res=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(auth.projectId)+"/messages:send",{
     method:"POST",
@@ -420,8 +420,8 @@ async function dismissChatPushNotifications(env:Env,uid:string,chatId:string):Pr
   sendFcmToUser(env,uid,{data:{type:"dismiss_chat_push",chatId}})
  ]);
 }
-async function notifyIncomingCall(env:Env,uid:string,event:any,chatId:string):Promise<boolean>{return sendPushToUser(env,uid,{title:"G CHAUTARI · "+(event.mode==="video"?"भिडियो कल":"आवाज कल"),body:(event.fromName||"साथी")+" बाट कल आउँदैछ।",tag:"call-"+event.callId,url:"/?incomingCall="+encodeURIComponent(chatId)+"&callId="+encodeURIComponent(event.callId),data:{type:"incoming_call",chatId:String(chatId),callId:String(event.callId||""),mode:String(event.mode||"audio"),fromName:String(event.fromName||"साथी"),actorUid:String(event.fromUid||""),callerUid:String(event.fromUid||"")}});}
-async function notifyCallEndedFcm(env:Env,uid:string,callId:string,chatId:string,reason:string):Promise<void>{await sendFcmToUser(env,uid,{data:{type:"call_ended",callId:String(callId||""),chatId:String(chatId||""),reason:String(reason||"ended")}});}
+async function notifyIncomingCall(env:Env,uid:string,event:any,chatId:string):Promise<boolean>{return sendPushToUser(env,uid,{title:"G CHAUTARI · "+(event.mode==="video"?"भिडियो कल":"आवाज कल"),body:(event.fromName||"साथी")+" बाट कल आउँदैछ।",tag:"call-"+event.callId,url:"/?incomingCall="+encodeURIComponent(chatId)+"&callId="+encodeURIComponent(event.callId),data:{type:"incoming_call",chatId:String(chatId),callId:String(event.callId||""),mode:String(event.mode||"audio"),fromName:String(event.fromName||"साथी"),actorUid:String(event.fromUid||""),callerUid:String(event.fromUid||""),sentAt:String(Date.now())}});}
+async function notifyCallEndedFcm(env:Env,uid:string,callId:string,chatId:string,reason:string):Promise<void>{await sendPushToUser(env,uid,{tag:"call-"+String(callId||""),data:{type:"call_ended",callId:String(callId||""),chatId:String(chatId||""),reason:String(reason||"ended"),sentAt:String(Date.now())}});}
 async function sendResendOtpEmail(env:Env,toEmail:string,code:string){
  if(!env.RESEND_API_KEY)return false;
  const from=env.EMAIL_FROM||"G CHAUTARI <no-reply@khelghar.app>";
@@ -1299,7 +1299,7 @@ export default {
       // Private chat uploads are streamed to R2 at /api/private-chat; classify them
       // as uploads rather than allowing the more generous generic-write budget.
       const routeClass=(path.startsWith("/api/private-chat")||path.startsWith("/api/chat/media")||path.includes("/upload")||path==="/api/admin/wallpapers/image")?"upload":path.startsWith("/api/call-hub/")?"call":"write";
-      const limit=routeClass==="upload"?30:routeClass==="call"?180:120;
+      const limit=routeClass==="upload"?30:routeClass==="call"?300:120;
       if(await consumeApiRateLimit(env.DB,user.uid,routeClass,limit,60000))return json({error:"धेरै अनुरोध भए। कृपया एक मिनेटपछि फेरि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
       await cleanupTemporaryData(env,false);
     }
@@ -2171,8 +2171,16 @@ export default {
       return inbox.fetch("https://room.internal/call/ws?uid="+encodeURIComponent(user.uid)+"&sid="+encodeURIComponent(authCtx.sessionHash||""),{headers:{Upgrade:"websocket"}});
     }
     if(path==="/api/call-inbox/poll"&&req.method==="GET"){
+      const ack=url.searchParams.get("ack")||"";
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
-      const response=await inbox.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid));
+      const response=await inbox.fetch("https://room.internal/call/poll?uid="+encodeURIComponent(user.uid)+(ack?"&ack="+encodeURIComponent(ack.slice(0,4000)):""));
+      return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store"}});
+    }
+    if(path==="/api/call-inbox/ack"&&req.method==="POST"){
+      const body=await req.json().catch(()=>({})) as any;
+      const signalIds=Array.isArray(body?.signalIds)?body.signalIds.slice(0,120).map(String):[];
+      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
+      const response=await inbox.fetch("https://room.internal/call/ack",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({uid:user.uid,signalIds})});
       return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store"}});
     }
     if(path.startsWith("/api/call-hub/")){
@@ -2188,7 +2196,7 @@ export default {
       if(await isBlockedBetween(env.DB,user.uid,toUid))return json({error:"यो प्रयोगकर्तालाई कल गर्न मिल्दैन।"},403);
       const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
       if(!relationship)return json({error:"You can only call an accepted friend"},403);
-      const allowedSignalTypes=["offer","answer","ice","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
       if(!allowedSignalTypes.includes(type)||!/^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       if(type==="offer"){
         if(!appFeatures.callsEnabled)return json({error:"अडियो/भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
@@ -2202,6 +2210,7 @@ export default {
       if(payload&&JSON.stringify(payload).length>56000)return json({error:"Call signal too large"},413);
       if((type==="offer"||type==="answer"||type==="restart")&&(!payload||typeof payload.sdp!=="string"||payload.sdp.length>48000))return json({error:"Invalid SDP"},400);
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>4000))return json({error:"Invalid ICE candidate"},400);
+      if(type==="ice_batch"&&(!Array.isArray(payload)||payload.length===0||payload.length>30||payload.some((c:any)=>!c||typeof c.candidate!=="string"||c.candidate.length>4000)))return json({error:"Invalid ICE candidate batch"},400);
       if(type==="screen_state"&&payload?.sharing===true&&!appFeatures.screenShareEnabled)return json({error:"Screen Share सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
       if(type==="remote_req"||type==="remote_accept"||type==="remote_gesture"){
         if(!appFeatures.remoteHelpEnabled)return json({error:"Remote Help सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
@@ -2237,8 +2246,28 @@ export default {
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
-      if(type==="offer"){try{const pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);if(result.recipientOnline===false&&pushDelivered)result.recipientOnline=true;}catch{}}
-      if(type==="end"||type==="reject"){try{await notifyCallEndedFcm(env,toUid,callId,chatId,event.reason);}catch{}}
+      if(type==="offer"){
+        const liveWs=Boolean(result.liveWsOnline);
+        if(liveWs){
+          result.ringMode="live";
+          result.recipientOnline=true;
+          // Still dispatch push in background for locked/backgrounded Android WebViews without delaying caller setup!
+          const pushJob=notifyIncomingCall(env,toUid,event,chatId).catch(()=>false);
+          if(ctx?.waitUntil) ctx.waitUntil(pushJob);
+          else void pushJob;
+        }else{
+          let pushDelivered=false;
+          try{pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);}catch{}
+          result.pushDelivered=pushDelivered;
+          result.ringMode=pushDelivered?"push":(result.recipientOnline?"live":"offline");
+          result.recipientOnline=Boolean(result.recipientOnline||pushDelivered);
+        }
+      }
+      if(type==="end"||type==="reject"){
+        const dismissJob=notifyCallEndedFcm(env,toUid,callId,chatId,event.reason).catch(()=>{});
+        if(ctx?.waitUntil) ctx.waitUntil(dismissJob);
+        else void dismissJob;
+      }
       return json(result,response.status);
     }
     if(path.startsWith("/api/chat-hub/")){

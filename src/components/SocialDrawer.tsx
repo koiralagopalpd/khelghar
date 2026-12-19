@@ -739,6 +739,8 @@ export const SocialDrawer: React.FC<Props> = ({
     if (!isOpen || !currentUser) return;
     const params = new URLSearchParams(window.location.search);
     const incomingChat = params.get('incomingCall') || params.get('openChat');
+    const callIdParam = params.get('callId') || '';
+    const autoAccept = params.get('autoAccept') === '1';
     if (!incomingChat) return;
     const parts = incomingChat.split('_');
     const friendUid = parts.find((uid) => uid && uid !== currentUser.uid);
@@ -749,9 +751,22 @@ export const SocialDrawer: React.FC<Props> = ({
       .then((profile) => {
         if (live && profile) {
           setActiveFriend(profile);
+          if (autoAccept && callIdParam) {
+            const pendingDetail = {
+              action: 'accept_call',
+              callId: callIdParam,
+              chatId: incomingChat,
+              peerUid: friendUid,
+              callerName: profile.displayName || profile.username || 'साथी',
+              at: Date.now(),
+            };
+            (window as any).__gchautariPendingCallAction = pendingDetail;
+            window.dispatchEvent(new CustomEvent('khelghar:native-call-action', { detail: pendingDetail }));
+          }
           params.delete('incomingCall');
           params.delete('openChat');
           params.delete('callId');
+          params.delete('autoAccept');
           const query = params.toString();
           window.history.replaceState({}, '', window.location.pathname + (query ? '?' + query : '') + window.location.hash);
         }
@@ -1774,21 +1789,18 @@ export const SocialDrawer: React.FC<Props> = ({
 
   return (
     <>
-      {currentUser &&
-        !childMode &&
-        callableContacts.length > 0 && (
-          <Suspense fallback={null}>
-            {callableContacts.map((friend) => (
-              <PrivateCall
-                key={'global-call-' + friend.uid}
-                currentUser={currentUser}
-                friend={friend}
-                backgroundOnly
-                appFeatures={appFeatures}
-              />
-            ))}
-          </Suspense>
-        )}
+      {currentUser && !childMode && (
+        <Suspense fallback={null}>
+          <PrivateCall
+            key={'global-call-manager-' + currentUser.uid}
+            currentUser={currentUser}
+            friends={callableContacts}
+            resolveFriendProfile={getUserProfile}
+            backgroundOnly
+            appFeatures={appFeatures}
+          />
+        </Suspense>
+      )}
 
       {isOpen && (
         <div className="gchautari-social-overlay chautari-canopy-bg fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0A1420]">
