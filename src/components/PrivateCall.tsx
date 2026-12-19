@@ -44,6 +44,11 @@ import { triggerHaptic } from "../lib/haptics";
 import { buildRoomInitialState } from "../lib/gameInitialStates";
 import {
   MUSIC_CALL_BITRATE_BPS,
+  VIDEO_CALL_FAIR_BITRATE_BPS,
+  VIDEO_CALL_GOOD_BITRATE_BPS,
+  VIDEO_CALL_INITIAL_BITRATE_BPS,
+  VIDEO_CALL_MAX_SDP_KBPS,
+  VIDEO_CALL_POOR_BITRATE_BPS,
   VOICE_CALL_BITRATE_BPS,
   applyAudioSenderEncoding,
   applyLowLatencyPlayout,
@@ -522,9 +527,9 @@ async function getCallMedia(mode: Mode): Promise<{ stream: MediaStream; videoFal
         audio: audioIdeal,
         video: {
           facingMode: { ideal: "user" },
-          width: { ideal: 1280, max: 1280 },
-          height: { ideal: 720, max: 720 },
-          frameRate: { ideal: 24, max: 30 },
+          width: { ideal: 640, max: 1280 },
+          height: { ideal: 480, max: 720 },
+          frameRate: { ideal: 20, max: 24 },
         },
       },
       {
@@ -1499,6 +1504,9 @@ export const PrivateCall: React.FC<{
           await setLocalDescriptionWithOpusTuning(pc, offer, {
             maxAverageBitrateBps: targetAudioBitrate,
             stereo: musicPlayingRef.current,
+            ...(active.mode === "video" || isScreenSharingRef.current
+              ? { videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS }
+              : {}),
           });
           void applyAudioSenderEncoding(pc, targetAudioBitrate);
           await signal({
@@ -1569,8 +1577,8 @@ export const PrivateCall: React.FC<{
         const params = sender.getParameters();
         if (!params.encodings?.length) params.encodings = [{}];
         params.degradationPreference = "maintain-framerate";
-        params.encodings[0].maxBitrate = 1_200_000;
-        params.encodings[0].maxFramerate = 24;
+        params.encodings[0].maxBitrate = VIDEO_CALL_INITIAL_BITRATE_BPS;
+        params.encodings[0].maxFramerate = 20;
         void sender.setParameters(params).catch(() => {});
       } catch {}
     }
@@ -1686,6 +1694,9 @@ export const PrivateCall: React.FC<{
           await setLocalDescriptionWithOpusTuning(pc, answer, {
             maxAverageBitrateBps: targetAudioBitrate,
             stereo: musicPlayingRef.current,
+            ...(active.mode === "video" || isScreenSharingRef.current
+              ? { videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS }
+              : {}),
           });
           void applyAudioSenderEncoding(pc, targetAudioBitrate);
           await signal({
@@ -1838,8 +1849,8 @@ export const PrivateCall: React.FC<{
           const params = sender.getParameters();
           if (!params.encodings?.length) params.encodings = [{}];
           params.degradationPreference = "maintain-resolution";
-          params.encodings[0].maxBitrate = 1_500_000;
-          params.encodings[0].maxFramerate = 24;
+          params.encodings[0].maxBitrate = 650_000;
+          params.encodings[0].maxFramerate = 12;
           params.encodings[0].scaleResolutionDownBy = 1;
           void sender.setParameters(params).catch(() => {});
         } catch {}
@@ -1851,6 +1862,7 @@ export const PrivateCall: React.FC<{
           const offer = await pc.createOffer();
           await setLocalDescriptionWithOpusTuning(pc, offer, {
             maxAverageBitrateBps: musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS,
+            videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
           });
           await signal({
             type: "restart",
@@ -1873,6 +1885,7 @@ export const PrivateCall: React.FC<{
         const offer = await pc.createOffer();
         await setLocalDescriptionWithOpusTuning(pc, offer, {
           maxAverageBitrateBps: musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS,
+          videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
         });
         await signal({
           type: "restart",
@@ -1891,10 +1904,7 @@ export const PrivateCall: React.FC<{
       const detail = (evt as CustomEvent<{ sharing?: boolean; error?: string }>).detail;
       if (detail?.error) {
         setNotice(detail.error);
-        setIsScreenSharing(false);
-        try {
-          window.GChautariAndroid?.setActiveScreenShare?.(false);
-        } catch {}
+        void stopScreenShare(true);
         return;
       }
       if (detail?.sharing === false) {
@@ -1948,21 +1958,18 @@ export const PrivateCall: React.FC<{
         screenCanvasRef.current = document.createElement("canvas");
       }
       const canvas = screenCanvasRef.current;
-      const w = Math.max(240, rawWidth || 540);
-      const h = Math.max(240, rawHeight || 960);
+      const w = Math.max(240, rawWidth || 408);
+      const h = Math.max(240, rawHeight || 720);
       const existingTrack = displayStreamRef.current?.getVideoTracks()[0];
       if (canvas.width !== w || canvas.height !== h || !existingTrack || existingTrack.readyState !== "live") {
         canvas.width = w;
         canvas.height = h;
         const captureFn = (canvas as HTMLCanvasElement & { captureStream?: (fps: number) => MediaStream }).captureStream;
         if (captureFn) {
-          let stream = captureFn.call(canvas, 0);
-          let track = stream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
-          if (!track || typeof track.requestFrame !== "function") {
-            stream.getTracks().forEach((t) => t.stop());
-            stream = captureFn.call(canvas, 18);
-            track = stream.getVideoTracks()[0];
-          }
+          // Use continuous 12fps captureStream instead of captureStream(0) + requestFrame(),
+          // which silently stalls on many Android WebView builds even when requestFrame exists.
+          const stream = captureFn.call(canvas, 12);
+          const track = stream.getVideoTracks()[0];
           if (track) {
             track.contentHint = "detail";
             displayStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -2004,15 +2011,23 @@ export const PrivateCall: React.FC<{
       }
       remoteVideoRef.current.muted = true;
       if (remoteStream) {
+        let lastRetryAt = 0;
         const tryPlayVid = () => {
+          const now = Date.now();
+          if (now - lastRetryAt < 500) return;
+          lastRetryAt = now;
           void remoteVideoRef.current?.play().catch(() => {});
         };
         tryPlayVid();
         remoteVideoRef.current.onloadedmetadata = tryPlayVid;
         remoteVideoRef.current.oncanplay = tryPlayVid;
+        remoteVideoRef.current.onstalled = tryPlayVid;
+        remoteVideoRef.current.onwaiting = tryPlayVid;
       } else {
         remoteVideoRef.current.onloadedmetadata = null;
         remoteVideoRef.current.oncanplay = null;
+        remoteVideoRef.current.onstalled = null;
+        remoteVideoRef.current.onwaiting = null;
       }
     }
     const el = remoteAudioRef.current;
@@ -2070,6 +2085,12 @@ export const PrivateCall: React.FC<{
     let stopped = false;
     let busy = false;
     let lastLevel = "";
+    let lastFramesDecoded = -1;
+    let lastPacketsReceived = -1;
+    let lastPacketsLost = -1;
+    let lastFreezeCount = 0;
+    let stalledTicks = 0;
+    let lastRecoveryAt = 0;
     const timer = setInterval(async () => {
       if (stopped || busy || peerRef.current !== pc) return;
       busy = true;
@@ -2077,6 +2098,10 @@ export const PrivateCall: React.FC<{
         const stats = await pc.getStats();
         let rtt = 0;
         let loss = 0;
+        let framesDecoded = -1;
+        let freezeCount = 0;
+        let packetsReceived = -1;
+        let packetsLost = -1;
         stats.forEach((item: any) => {
           if (item.type === "candidate-pair" && item.state === "succeeded" && item.nominated) {
             rtt = Math.max(rtt, Number(item.currentRoundTripTime) || 0);
@@ -2084,9 +2109,63 @@ export const PrivateCall: React.FC<{
           if (item.type === "remote-inbound-rtp" && item.kind === "video") {
             loss = Math.max(loss, Number(item.fractionLost) || 0);
           }
+          if (item.type === "inbound-rtp" && item.kind === "video") {
+            if (typeof item.framesDecoded === "number") {
+              framesDecoded = Math.max(framesDecoded, item.framesDecoded);
+            }
+            if (typeof item.freezeCount === "number") {
+              freezeCount = Math.max(freezeCount, item.freezeCount);
+            }
+            if (typeof item.packetsReceived === "number") {
+              packetsReceived = Math.max(packetsReceived, item.packetsReceived);
+            }
+            if (typeof item.packetsLost === "number") {
+              packetsLost = Math.max(packetsLost, item.packetsLost);
+            }
+          }
         });
-        const poor = rtt > 0.45 || loss > 0.08;
-        const moderate = rtt > 0.25 || loss > 0.03;
+        if (lastPacketsReceived >= 0 && lastPacketsLost >= 0 && packetsReceived >= lastPacketsReceived) {
+          const dRec = packetsReceived - lastPacketsReceived;
+          const dLost = Math.max(0, packetsLost - lastPacketsLost);
+          if (dRec + dLost >= 10) {
+            loss = Math.max(loss, dLost / (dRec + dLost));
+          }
+        }
+        if (packetsReceived >= 0) lastPacketsReceived = packetsReceived;
+        if (packetsLost >= 0) lastPacketsLost = packetsLost;
+
+        const freezeIncreased = freezeCount > lastFreezeCount;
+        lastFreezeCount = freezeCount;
+
+        // Detect stalled/frozen incoming video stream while audio continues normally
+        const liveRemoteVideoTrack = remoteRef.current
+          ?.getVideoTracks()
+          .find((t) => t.readyState === "live" && !t.muted);
+        if (liveRemoteVideoTrack && (callRef.current?.mode === "video" || peerScreenSharing)) {
+          if (framesDecoded >= 0 && framesDecoded === lastFramesDecoded) {
+            stalledTicks += 1;
+            if (stalledTicks === 2) {
+              void remoteVideoRef.current?.play().catch(() => {});
+            } else if (
+              stalledTicks >= 4 &&
+              !isSettingRemoteAnswerPendingRef.current &&
+              Date.now() - lastRecoveryAt > 14_000
+            ) {
+              lastRecoveryAt = Date.now();
+              stalledTicks = 0;
+              void remoteVideoRef.current?.play().catch(() => {});
+              scheduleIceRecoveryRef.current?.(true);
+            }
+          } else {
+            stalledTicks = 0;
+          }
+        } else {
+          stalledTicks = 0;
+        }
+        if (framesDecoded >= 0) lastFramesDecoded = framesDecoded;
+
+        const poor = rtt > 0.42 || loss > 0.08 || freezeIncreased;
+        const moderate = rtt > 0.24 || loss > 0.03;
         const level = poor ? "poor" : moderate ? "moderate" : "good";
         if (level !== lastLevel) {
           lastLevel = level;
@@ -2103,14 +2182,18 @@ export const PrivateCall: React.FC<{
               if (!params.encodings?.length) params.encodings = [{}];
               if (isScreenSharingRef.current) {
                 params.degradationPreference = "maintain-resolution";
-                params.encodings[0].maxBitrate = poor ? 450_000 : moderate ? 900_000 : 1_500_000;
-                params.encodings[0].maxFramerate = poor ? 10 : moderate ? 16 : 24;
+                params.encodings[0].maxBitrate = poor ? 280_000 : moderate ? 550_000 : 850_000;
+                params.encodings[0].maxFramerate = poor ? 8 : moderate ? 12 : 15;
                 params.encodings[0].scaleResolutionDownBy = 1;
               } else {
                 params.degradationPreference = "maintain-framerate";
-                params.encodings[0].maxBitrate = poor ? 180_000 : moderate ? 450_000 : 1_200_000;
-                params.encodings[0].maxFramerate = poor ? 12 : moderate ? 18 : 24;
-                params.encodings[0].scaleResolutionDownBy = poor ? 3 : moderate ? 2 : 1;
+                params.encodings[0].maxBitrate = poor
+                  ? VIDEO_CALL_POOR_BITRATE_BPS
+                  : moderate
+                    ? VIDEO_CALL_FAIR_BITRATE_BPS
+                    : VIDEO_CALL_GOOD_BITRATE_BPS;
+                params.encodings[0].maxFramerate = poor ? 12 : moderate ? 16 : 24;
+                params.encodings[0].scaleResolutionDownBy = poor ? 2.5 : moderate ? 1.75 : 1;
               }
               void sender.setParameters(params).catch(() => {});
             } catch {}
@@ -2120,12 +2203,12 @@ export const PrivateCall: React.FC<{
       } finally {
         busy = false;
       }
-    }, 3000);
+    }, 2000);
     return () => {
       stopped = true;
       clearInterval(timer);
     };
-  }, [phase]);
+  }, [phase, peerScreenSharing]);
 
   useEffect(() => {
     if (phase !== "connected") return;
@@ -2244,7 +2327,10 @@ export const PrivateCall: React.FC<{
       setLocalStream(stream);
       const pc = makePeer(callId, callMode, resolvedTargetUid, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: callMode === "video" });
-      await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+      await setLocalDescriptionWithOpusTuning(pc, offer, {
+        maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+        ...(callMode === "video" ? { videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS } : {}),
+      });
       void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
       const delivery = await signal({ type: "offer", callId, toUid: resolvedTargetUid, mode: callMode, payload: pc.localDescription });
@@ -2311,7 +2397,10 @@ export const PrivateCall: React.FC<{
       await pc.setRemoteDescription(offer);
       await flushIce();
       const answer = await pc.createAnswer();
-      await setLocalDescriptionWithOpusTuning(pc, answer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+      await setLocalDescriptionWithOpusTuning(pc, answer, {
+        maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+        ...(active.mode === "video" ? { videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS } : {}),
+      });
       void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== active.id) return;
       await signal({
@@ -2438,7 +2527,10 @@ export const PrivateCall: React.FC<{
         await sender.replaceTrack(screenTrack);
         if (needsDirectionUpgrade) {
           const offer = await pc.createOffer();
-          await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+          await setLocalDescriptionWithOpusTuning(pc, offer, {
+            maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+            videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
+          });
           await signal({
             type: "restart",
             callId: active.id,
@@ -2450,7 +2542,10 @@ export const PrivateCall: React.FC<{
       } else {
         pc.addTrack(screenTrack, displayStream);
         const offer = await pc.createOffer();
-        await setLocalDescriptionWithOpusTuning(pc, offer, { maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS });
+        await setLocalDescriptionWithOpusTuning(pc, offer, {
+          maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+          videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
+        });
         await signal({
           type: "restart",
           callId: active.id,

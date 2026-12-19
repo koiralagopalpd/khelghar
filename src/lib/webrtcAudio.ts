@@ -8,6 +8,7 @@ export interface OpusTuneOptions {
   useDtx?: boolean;
   useFec?: boolean;
   maxBandwidthKbps?: number;
+  videoMaxBandwidthKbps?: number;
 }
 
 export const VOICE_CALL_BITRATE_BPS = 24_000;
@@ -15,6 +16,11 @@ export const GROUP_VOICE_BITRATE_BPS = 20_000;
 export const MUSIC_CALL_BITRATE_BPS = 40_000;
 export const POOR_NETWORK_VOICE_BITRATE_BPS = 14_000;
 export const FAIR_NETWORK_VOICE_BITRATE_BPS = 18_000;
+export const VIDEO_CALL_INITIAL_BITRATE_BPS = 520_000;
+export const VIDEO_CALL_GOOD_BITRATE_BPS = 1_100_000;
+export const VIDEO_CALL_FAIR_BITRATE_BPS = 380_000;
+export const VIDEO_CALL_POOR_BITRATE_BPS = 140_000;
+export const VIDEO_CALL_MAX_SDP_KBPS = 1150;
 
 export const FALLBACK_STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
@@ -177,17 +183,26 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
       .join(';');
   };
 
+  const videoMaxBandwidthKbps =
+    typeof options.videoMaxBandwidthKbps === 'number' && Number.isFinite(options.videoMaxBandwidthKbps)
+      ? Math.max(120, Math.min(2500, Math.round(options.videoMaxBandwidthKbps)))
+      : 0;
+
   const handledFmtp = new Set<string>();
   const out: string[] = [];
   let inAudioSection = false;
+  let inVideoSection = false;
   let wroteAudioBandwidth = false;
+  let wroteVideoBandwidth = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
     if (line.startsWith('m=')) {
       inAudioSection = line.startsWith('m=audio ');
+      inVideoSection = line.startsWith('m=video ');
       wroteAudioBandwidth = false;
+      wroteVideoBandwidth = false;
       out.push(line);
       continue;
     }
@@ -195,6 +210,12 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
     if (inAudioSection && line.startsWith('b=AS:')) {
       out.push(`b=AS:${maxBandwidthKbps}`);
       wroteAudioBandwidth = true;
+      continue;
+    }
+
+    if (inVideoSection && videoMaxBandwidthKbps > 0 && line.startsWith('b=AS:')) {
+      out.push(`b=AS:${videoMaxBandwidthKbps}`);
+      wroteVideoBandwidth = true;
       continue;
     }
 
@@ -207,6 +228,13 @@ export function tuneOpusSdp(sdp: string, options: OpusTuneOptions = {}): string 
       out.push(line);
       out.push(`b=AS:${maxBandwidthKbps}`);
       wroteAudioBandwidth = true;
+      continue;
+    }
+
+    if (inVideoSection && videoMaxBandwidthKbps > 0 && line.startsWith('c=') && !wroteVideoBandwidth) {
+      out.push(line);
+      out.push(`b=AS:${videoMaxBandwidthKbps}`);
+      wroteVideoBandwidth = true;
       continue;
     }
 
@@ -965,4 +993,3 @@ export function attachNormalizedRemoteAudio(
     } catch {}
   };
 }
-

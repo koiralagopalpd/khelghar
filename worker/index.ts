@@ -1721,7 +1721,7 @@ export default {
           const bin=atob(audioBase64);
           const bytes=new Uint8Array(bin.length);
           for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
-          const stt:any=await env.AI.run("@cf/openai/whisper",{audio:[...bytes]});
+          const stt:any=await env.AI.run("@cf/openai/whisper",{audio:Array.from(bytes)});
           text=String(stt?.text||stt?.result?.text||"").trim();
         }catch(error){
           const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,140);
@@ -3784,6 +3784,11 @@ export default {
       try{
         const raw=typeof evt.data==="string"?evt.data:new TextDecoder().decode(evt.data as ArrayBuffer);
         const msg=JSON.parse(raw);
+        if(msg.error){
+          const errDetail=String(msg.error?.message||msg.error?.status||"Gemini Live त्रुटि").slice(0,140);
+          try{server.send(JSON.stringify({type:"fallback",error:"Live voice त्रुटि: "+errDetail}));server.close();}catch{}
+          return;
+        }
         if(msg.setupComplete&&!readySent){readySent=true;server.send(JSON.stringify({type:"ready"}));}
         const content=msg?.serverContent;
         for(const part of content?.modelTurn?.parts??[]){
@@ -3793,11 +3798,26 @@ export default {
         if(content?.turnComplete)server.send(JSON.stringify({type:"turnComplete"}));
       }catch{}
     });
-    upstream.addEventListener("close",()=>{try{if(!readySent)server.send(JSON.stringify({type:"fallback",error:"Live voice जडान बन्द भयो।"}));server.close();}catch{}});
+    upstream.addEventListener("close",(evt:CloseEvent)=>{
+      const reason=String(evt?.reason||"").trim().slice(0,120);
+      const code=Number(evt?.code||0);
+      try{
+        if(!readySent){
+          const suffix=reason?` (${reason})`:code&&code!==1000&&code!==1005?` (code ${code})`:"";
+          server.send(JSON.stringify({type:"fallback",error:"Live voice जडान बन्द भयो"+suffix+"।"}));
+        }
+        server.close();
+      }catch{}
+    });
     upstream.addEventListener("error",()=>{try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
-    upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{role:"user",parts:[{text:systemInstruction}]}}}));
+    try{
+      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{role:"user",parts:[{text:systemInstruction}]}}}));
+    }catch{
+      try{server.send(JSON.stringify({type:"fallback",error:"Live voice सुरु गर्न सकिएन।"}));server.close();}catch{}
+    }
     server.addEventListener("message",(evt:MessageEvent)=>{
       try{
+        if(!readySent||upstream.readyState!==1)return;
         const msg=JSON.parse(typeof evt.data==="string"?evt.data:new TextDecoder().decode(evt.data as ArrayBuffer));
         if(msg?.type==="audio"&&typeof msg.data==="string"&&msg.data){
           upstream.send(JSON.stringify({realtimeInput:{audio:{data:msg.data,mimeType:"audio/pcm;rate=16000"}}}));

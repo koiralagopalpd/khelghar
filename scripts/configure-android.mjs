@@ -2930,7 +2930,9 @@ import java.nio.ByteBuffer;
 
 public class ScreenCaptureService extends Service {
     public interface FrameListener {
+        void onStarted(int width, int height);
         void onFrame(String base64Jpeg, int width, int height);
+        void onError(String message);
         void onStopped();
     }
 
@@ -2950,10 +2952,11 @@ public class ScreenCaptureService extends Service {
     private Handler captureHandler;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastEmitAt = 0L;
-    private int targetWidth = 540;
-    private int targetHeight = 960;
-    private int densityDpi = 320;
+    private int targetWidth = 408;
+    private int targetHeight = 720;
+    private int densityDpi = 240;
     private volatile String lastFrameB64 = null;
+    private boolean notifiedError = false;
     private Runnable keepaliveRunnable;
 
     public static void setFrameListener(FrameListener listener) {
@@ -3001,6 +3004,19 @@ public class ScreenCaptureService extends Service {
         nm.createNotificationChannel(ch);
     }
 
+    private void failAndStop(String message) {
+        notifiedError = true;
+        cleanupProjection();
+        FrameListener listener = frameListener;
+        if (listener != null) {
+            final String safeMsg = (message != null && !message.trim().isEmpty())
+                ? message.trim()
+                : "Screen share सुरु गर्न सकिएन।";
+            mainHandler.post(() -> listener.onError(safeMsg));
+        }
+        stopSelf();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
@@ -3008,6 +3024,7 @@ public class ScreenCaptureService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        notifiedError = false;
 
         Notification notification = buildNotification();
         try {
@@ -3017,12 +3034,13 @@ public class ScreenCaptureService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
         } catch (Throwable t) {
-            stopSelf();
+            String reason = t.getClass().getSimpleName();
+            failAndStop("Screen share सेवा सुरु गर्न सकिएन (" + reason + ")। कृपया फेरि प्रयास गर्नुहोस्।");
             return START_NOT_STICKY;
         }
 
         if (intent == null) {
-            stopSelf();
+            failAndStop("Screen share डेटा प्राप्त भएन।");
             return START_NOT_STICKY;
         }
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
@@ -3035,7 +3053,7 @@ public class ScreenCaptureService extends Service {
             resultData = legacy;
         }
         if (resultCode != Activity.RESULT_OK || resultData == null) {
-            stopSelf();
+            failAndStop("Screen share अनुमति अस्वीकृत गरियो।");
             return START_NOT_STICKY;
         }
 
@@ -3073,7 +3091,7 @@ public class ScreenCaptureService extends Service {
         int rawH = dm.heightPixels > 0 ? dm.heightPixels : 1920;
         densityDpi = dm.densityDpi > 0 ? dm.densityDpi : 320;
         int maxEdge = Math.max(rawW, rawH);
-        float scale = Math.min(1f, 1080f / (float) Math.max(1, maxEdge));
+        float scale = Math.min(1f, 720f / (float) Math.max(1, maxEdge));
         targetWidth = Math.max(240, Math.round(rawW * scale));
         targetHeight = Math.max(240, Math.round(rawH * scale));
         if ((targetWidth & 1) != 0) targetWidth -= 1;
@@ -3091,7 +3109,7 @@ public class ScreenCaptureService extends Service {
                 image = reader.acquireLatestImage();
                 if (image == null) return;
                 long now = System.currentTimeMillis();
-                if (now - lastEmitAt < 55L) return;
+                if (now - lastEmitAt < 90L) return;
                 lastEmitAt = now;
 
                 Image.Plane[] planes = image.getPlanes();
@@ -3145,7 +3163,7 @@ public class ScreenCaptureService extends Service {
                 }
 
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                cropped.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                cropped.compress(Bitmap.CompressFormat.JPEG, 60, baos);
                 cropped.recycle();
                 String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
                 lastFrameB64 = b64;
@@ -3204,12 +3222,12 @@ public class ScreenCaptureService extends Service {
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (mpm == null) {
-                stopSelf();
+                failAndStop("यो डिभाइसमा Screen Share उपलब्ध छैन।");
                 return;
             }
             mediaProjection = mpm.getMediaProjection(resultCode, resultData);
             if (mediaProjection == null) {
-                stopSelf();
+                failAndStop("Screen Share अनुमति सत्र सुरु हुन सकेन। फेरि प्रयास गर्नुहोस्।");
                 return;
             }
 
@@ -3229,13 +3247,20 @@ public class ScreenCaptureService extends Service {
             running = true;
             attachReaderAndVirtualDisplay();
 
+            FrameListener startedListener = frameListener;
+            if (startedListener != null) {
+                final int sw = targetWidth;
+                final int sh = targetHeight;
+                mainHandler.post(() -> startedListener.onStarted(sw, sh));
+            }
+
             keepaliveRunnable = new Runnable() {
                 @Override
                 public void run() {
                     if (!running) return;
                     long now = System.currentTimeMillis();
                     String cached = lastFrameB64;
-                    if (cached != null && now - lastEmitAt >= 480L) {
+                    if (cached != null && now - lastEmitAt >= 650L) {
                         lastEmitAt = now;
                         FrameListener listener = frameListener;
                         final int cw = targetWidth;
@@ -3245,14 +3270,15 @@ public class ScreenCaptureService extends Service {
                         }
                     }
                     if (captureHandler != null && running) {
-                        captureHandler.postDelayed(this, 500L);
+                        captureHandler.postDelayed(this, 650L);
                     }
                 }
             };
-            captureHandler.postDelayed(keepaliveRunnable, 500L);
+            captureHandler.postDelayed(keepaliveRunnable, 650L);
         } catch (Throwable t) {
             running = false;
-            stopSelf();
+            String reason = t.getClass().getSimpleName();
+            failAndStop("Screen share सुरु गर्न सकिएन (" + reason + ")। कृपया 'Entire screen' छानेर फेरि प्रयास गर्नुहोस्।");
         }
     }
 
@@ -3284,7 +3310,7 @@ public class ScreenCaptureService extends Service {
         } catch (Throwable ignored) {
         }
         FrameListener listener = frameListener;
-        if (listener != null) {
+        if (listener != null && !notifiedError) {
             mainHandler.post(listener::onStopped);
         }
         super.onDestroy();
@@ -4295,6 +4321,12 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean edgeToEdgeVideoUi = false;
     private volatile boolean activeScreenShare = false;
     private volatile boolean suppressNextPiP = false;
+    private volatile long suppressPiPUntilMs = 0L;
+    private volatile boolean launchingScreenShare = false;
+    private volatile long screenShareLaunchAtMs = 0L;
+    private volatile Intent pendingProjectionData = null;
+    private volatile int pendingProjectionCode = Activity.RESULT_CANCELED;
+    private volatile int pendingProjectionRetries = 0;
     private volatile boolean immersiveFullscreen = false;
     private ActivityResultLauncher<Intent> screenCaptureLauncher;
     private LocationManager locationManager;
@@ -4366,6 +4398,33 @@ public class MainActivity extends BridgeActivity {
         mainHandler.postDelayed(this::keepWebViewAliveIfInCall, 500L);
     }
 
+    private boolean isPiPSuppressed() {
+        return suppressNextPiP || launchingScreenShare || System.currentTimeMillis() < suppressPiPUntilMs;
+    }
+
+    private void startPendingScreenCaptureIfReady() {
+        final Intent data = pendingProjectionData;
+        final int code = pendingProjectionCode;
+        if (data == null || code != Activity.RESULT_OK) return;
+        if (!foregroundVisible && pendingProjectionRetries < 12) {
+            pendingProjectionRetries += 1;
+            mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 180L);
+            return;
+        }
+        pendingProjectionData = null;
+        pendingProjectionCode = Activity.RESULT_CANCELED;
+        pendingProjectionRetries = 0;
+        try {
+            ScreenCaptureService.startCapture(getApplicationContext(), code, data);
+        } catch (Throwable t) {
+            activeScreenShare = false;
+            suppressNextPiP = false;
+            suppressPiPUntilMs = 0L;
+            updatePictureInPictureParams();
+            dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share सुरु गर्न सकिएन (" + t.getClass().getSimpleName() + ")।");
+        }
+    }
+
     private void updatePictureInPictureParams() {
         if (Build.VERSION.SDK_INT < 26) return;
         try {
@@ -4373,7 +4432,7 @@ public class MainActivity extends BridgeActivity {
             PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
                 .setAspectRatio(new Rational(9, 16));
             if (Build.VERSION.SDK_INT >= 31) {
-                builder.setAutoEnterEnabled(activeVideoCall && !suppressNextPiP && !activeScreenShare);
+                builder.setAutoEnterEnabled(activeVideoCall && !isPiPSuppressed() && !activeScreenShare);
                 builder.setSeamlessResizeEnabled(true);
             }
             setPictureInPictureParams(builder.build());
@@ -4497,22 +4556,39 @@ public class MainActivity extends BridgeActivity {
         screenCaptureLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(),
             result -> {
+                long elapsedMs = System.currentTimeMillis() - screenShareLaunchAtMs;
+                launchingScreenShare = false;
                 suppressNextPiP = false;
-                updatePictureInPictureParams();
+                suppressPiPUntilMs = System.currentTimeMillis() + 3000L;
                 if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
                     activeScreenShare = true;
+                    pendingProjectionCode = result.getResultCode();
+                    pendingProjectionData = result.getData();
+                    pendingProjectionRetries = 0;
                     updatePictureInPictureParams();
-                    ScreenCaptureService.startCapture(getApplicationContext(), result.getResultCode(), result.getData());
-                    dispatchBooleanState("khelghar:native-screen-state", "sharing", true, null);
+                    mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 180L);
                 } else {
+                    pendingProjectionData = null;
+                    pendingProjectionCode = Activity.RESULT_CANCELED;
+                    pendingProjectionRetries = 0;
                     activeScreenShare = false;
                     updatePictureInPictureParams();
-                    dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share अनुमति अस्वीकृत गरियो।");
+                    String msg = (elapsedMs > 0 && elapsedMs < 350L)
+                        ? "Screen share संवाद सिस्टमले तुरुन्त बन्द गर्यो। कृपया फेरि थिच्नुहोस् वा अर्को एप ओवरले बन्द गर्नुहोस्।"
+                        : "Screen share अनुमति अस्वीकृत गरियो।";
+                    dispatchBooleanState("khelghar:native-screen-state", "sharing", false, msg);
                 }
             }
         );
 
         ScreenCaptureService.setFrameListener(new ScreenCaptureService.FrameListener() {
+            @Override
+            public void onStarted(int width, int height) {
+                activeScreenShare = true;
+                updatePictureInPictureParams();
+                dispatchBooleanState("khelghar:native-screen-state", "sharing", true, null);
+            }
+
             @Override
             public void onFrame(String base64Jpeg, int width, int height) {
                 try {
@@ -4536,8 +4612,16 @@ public class MainActivity extends BridgeActivity {
             }
 
             @Override
+            public void onError(String message) {
+                activeScreenShare = false;
+                updatePictureInPictureParams();
+                dispatchBooleanState("khelghar:native-screen-state", "sharing", false, message);
+            }
+
+            @Override
             public void onStopped() {
                 activeScreenShare = false;
+                updatePictureInPictureParams();
                 dispatchBooleanState("khelghar:native-screen-state", "sharing", false, null);
             }
         });
@@ -4859,10 +4943,15 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         activeInstance = this;
         foregroundVisible = true;
-        suppressNextPiP = false;
+        if (!launchingScreenShare && System.currentTimeMillis() >= suppressPiPUntilMs) {
+            suppressNextPiP = false;
+        }
         updatePictureInPictureParams();
         applyRootWindowInsets();
         syncPersistedPermissionFlags();
+        if (pendingProjectionData != null && pendingProjectionCode == Activity.RESULT_OK) {
+            mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 120L);
+        }
     }
 
     @Override
@@ -4961,7 +5050,7 @@ public class MainActivity extends BridgeActivity {
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         try {
-            if (activeVideoCall && !suppressNextPiP && !activeScreenShare && Build.VERSION.SDK_INT >= 26 &&
+            if (activeVideoCall && !isPiPSuppressed() && !activeScreenShare && Build.VERSION.SDK_INT >= 26 &&
                 getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
                 !isInPictureInPictureMode()) {
                 PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
@@ -5324,7 +5413,7 @@ public class MainActivity extends BridgeActivity {
                         PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
                             .setAspectRatio(new Rational(9, 16));
                         if (Build.VERSION.SDK_INT >= 31) {
-                            builder.setAutoEnterEnabled(activeVideoCall && !suppressNextPiP && !activeScreenShare)
+                            builder.setAutoEnterEnabled(activeVideoCall && !isPiPSuppressed() && !activeScreenShare)
                                 .setSeamlessResizeEnabled(true);
                         }
                         enterPictureInPictureMode(builder.build());
@@ -5338,14 +5427,46 @@ public class MainActivity extends BridgeActivity {
         public void requestScreenShare() {
             runOnUiThread(() -> {
                 try {
-                    if (screenCaptureLauncher == null) return;
+                    if (screenCaptureLauncher == null) {
+                        dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share तयारी भएको छैन।");
+                        return;
+                    }
+                    if (launchingScreenShare && System.currentTimeMillis() - screenShareLaunchAtMs < 3000L) {
+                        return;
+                    }
                     MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-                    if (mpm == null) return;
+                    if (mpm == null) {
+                        dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "यो डिभाइसमा Screen Share उपलब्ध छैन।");
+                        return;
+                    }
+                    launchingScreenShare = true;
+                    screenShareLaunchAtMs = System.currentTimeMillis();
                     suppressNextPiP = true;
+                    suppressPiPUntilMs = System.currentTimeMillis() + 6000L;
                     updatePictureInPictureParams();
-                    screenCaptureLauncher.launch(mpm.createScreenCaptureIntent());
+                    final Intent captureIntent = mpm.createScreenCaptureIntent();
+                    // Delay launch briefly so WindowManager commits setAutoEnterEnabled(false)
+                    // before the system MediaProjection permission dialog opens (Android 12-15 fix).
+                    mainHandler.postDelayed(() -> {
+                        if (isFinishing() || isDestroyed()) {
+                            launchingScreenShare = false;
+                            suppressNextPiP = false;
+                            return;
+                        }
+                        try {
+                            screenCaptureLauncher.launch(captureIntent);
+                        } catch (Throwable launchErr) {
+                            launchingScreenShare = false;
+                            suppressNextPiP = false;
+                            suppressPiPUntilMs = 0L;
+                            updatePictureInPictureParams();
+                            dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share संवाद खोल्न सकिएन।");
+                        }
+                    }, 140L);
                 } catch (Throwable ignored) {
+                    launchingScreenShare = false;
                     suppressNextPiP = false;
+                    suppressPiPUntilMs = 0L;
                     updatePictureInPictureParams();
                     dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share उपलब्ध छैन");
                 }
@@ -5354,6 +5475,12 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void stopScreenShare() {
+            launchingScreenShare = false;
+            pendingProjectionData = null;
+            pendingProjectionCode = Activity.RESULT_CANCELED;
+            pendingProjectionRetries = 0;
+            suppressNextPiP = false;
+            suppressPiPUntilMs = 0L;
             activeScreenShare = false;
             runOnUiThread(() -> updatePictureInPictureParams());
             ScreenCaptureService.stopCapture(getApplicationContext());

@@ -237,6 +237,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const [micActiveLevel, setMicActiveLevel] = useState(0);
   const [callSeconds, setCallSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState('');
+  const [lastTranscript, setLastTranscript] = useState('');
 
   // Fallback ephemeral push-to-talk states (used only if live WS is unavailable)
   const [fallbackRecording, setFallbackRecording] = useState(false);
@@ -253,6 +254,8 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const micMutedRef = useRef(false);
   const speakerMutedRef = useRef(false);
   const closedRef = useRef(false);
+  const livePipelineCancelledRef = useRef(false);
+  const liveReadyRef = useRef(false);
 
   const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
   const fallbackChunksRef = useRef<BlobPart[]>([]);
@@ -291,16 +294,10 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     setGSpeaking(false);
   }, []);
 
-  const cleanupAll = useCallback(() => {
-    closedRef.current = true;
-    stopQueuedOutput();
-    stopGSpeech();
-    try {
-      if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
-        fallbackRecorderRef.current.stop();
-      }
-    } catch {}
-    fallbackRecorderRef.current = null;
+  const stopLivePipelines = useCallback(() => {
+    livePipelineCancelledRef.current = true;
+    liveReadyRef.current = false;
+    setMicActiveLevel(0);
     try {
       processorRef.current?.disconnect();
     } catch {}
@@ -322,7 +319,20 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       wsRef.current?.close();
     } catch {}
     wsRef.current = null;
-  }, [stopQueuedOutput]);
+  }, []);
+
+  const cleanupAll = useCallback(() => {
+    closedRef.current = true;
+    stopQueuedOutput();
+    stopGSpeech();
+    try {
+      if (fallbackRecorderRef.current && fallbackRecorderRef.current.state !== 'inactive') {
+        fallbackRecorderRef.current.stop();
+      }
+    } catch {}
+    fallbackRecorderRef.current = null;
+    stopLivePipelines();
+  }, [stopQueuedOutput, stopLivePipelines]);
 
   useEffect(() => {
     if (!active) {
@@ -330,131 +340,33 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       return;
     }
     closedRef.current = false;
+    livePipelineCancelledRef.current = false;
+    liveReadyRef.current = false;
     setPhase('connecting');
     setVoiceError('');
+    setLastTranscript('');
     setCallSeconds(0);
     setMicMuted(false);
     setSpeakerMuted(false);
     setGSpeaking(false);
+    setMicActiveLevel(0);
 
     let wsOpenedReady = false;
-    void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
-      if (closedRef.current) return;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+    let enteredFallback = false;
 
-      ws.onmessage = (event) => {
-        if (closedRef.current) return;
-        try {
-          const msg = JSON.parse(String(event.data || '{}'));
-          if (msg.type === 'ready') {
-            wsOpenedReady = true;
-            setPhase('live');
-          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
-            schedulePcmPlayback(msg.data);
-          } else if (msg.type === 'interrupted') {
-            stopQueuedOutput();
-          } else if (msg.type === 'fallback') {
-            if (!wsOpenedReady) {
-              try { ws.close(); } catch {}
-              cleanupAll();
-              closedRef.current = false;
-              setPhase('fallback');
-              setVoiceError('');
-            } else if (msg.error) {
-              setVoiceError(String(msg.error));
-            }
-          }
-        } catch {}
-      };
-
-      ws.onerror = () => {
-        if (!wsOpenedReady && !closedRef.current) {
-          setPhase('fallback');
-        }
-      };
-
-      ws.onclose = () => {
-        if (!wsOpenedReady && !closedRef.current) {
-          setPhase('fallback');
-        }
-      };
-    });
-
-    const startAudioPipelines = async () => {
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('यो ब्राउजरमा माइक्रोफोन उपलब्ध छैन।');
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-          },
-        });
-        if (closedRef.current) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        micStreamRef.current = stream;
-
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        const inputCtx = new AudioCtx({ sampleRate: 16000 });
-        const outputCtx = new AudioCtx({ sampleRate: 24000 });
-        await inputCtx.resume().catch(() => {});
-        await outputCtx.resume().catch(() => {});
-        inputCtxRef.current = inputCtx;
-        outputCtxRef.current = outputCtx;
-
-        const gainNode = outputCtx.createGain();
-        gainNode.gain.value = speakerMutedRef.current ? 0 : 1;
-        gainNode.connect(outputCtx.destination);
-        outputGainRef.current = gainNode;
-
-        const source = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(2048, 1, 1);
-        const silentSink = inputCtx.createGain();
-        silentSink.gain.value = 0;
-
-        source.connect(processor);
-        processor.connect(silentSink);
-        silentSink.connect(inputCtx.destination);
-        processorRef.current = processor;
-
-        processor.onaudioprocess = (event) => {
-          if (closedRef.current || micMutedRef.current) {
-            setMicActiveLevel(0);
-            return;
-          }
-          const channel = event.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < channel.length; i += 8) {
-            sumSq += channel[i] * channel[i];
-          }
-          const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
-          setMicActiveLevel(Math.min(1, rms * 6));
-
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsOpenedReady) {
-            const pcm16 = downsampleTo16k(channel, inputCtx.sampleRate);
-            const b64 = int16ToBase64(pcm16);
-            try {
-              wsRef.current.send(JSON.stringify({ type: 'audio', data: b64 }));
-            } catch {}
-          }
-        };
-      } catch (err) {
-        setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
-      }
+    const enterFallback = (reason?: string) => {
+      if (closedRef.current || enteredFallback) return;
+      enteredFallback = true;
+      stopQueuedOutput();
+      stopLivePipelines();
+      setPhase('fallback');
+      setVoiceError(reason ? reason : '');
     };
-
-    void startAudioPipelines();
 
     const schedulePcmPlayback = (base64Pcm: string) => {
       const outCtx = outputCtxRef.current;
       const gain = outputGainRef.current;
-      if (!outCtx || !gain || closedRef.current) return;
+      if (!outCtx || !gain || closedRef.current || livePipelineCancelledRef.current) return;
       if (outCtx.state === 'suspended') {
         void outCtx.resume().catch(() => {});
       }
@@ -480,10 +392,146 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       src.start(startAt);
     };
 
+    void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
+      if (closedRef.current || livePipelineCancelledRef.current) return;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        if (closedRef.current || enteredFallback) return;
+        try {
+          const msg = JSON.parse(String(event.data || '{}'));
+          if (msg.type === 'ready') {
+            wsOpenedReady = true;
+            liveReadyRef.current = true;
+            setPhase('live');
+            setVoiceError('');
+          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
+            schedulePcmPlayback(msg.data);
+          } else if (msg.type === 'interrupted') {
+            stopQueuedOutput();
+          } else if (msg.type === 'fallback') {
+            enterFallback(msg.error ? String(msg.error) : 'Live आवाज उपलब्ध छैन — माइक थिचेर बोल्नुहोस्।');
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {
+        if (!closedRef.current && !enteredFallback) {
+          enterFallback(
+            wsOpenedReady
+              ? 'Live आवाज जडान टुट्यो — माइक थिचेर बोल्न सक्नुहुन्छ।'
+              : 'Live आवाज जोडिन सकेन — माइक थिचेर बोल्नुहोस्।'
+          );
+        }
+      };
+
+      ws.onclose = () => {
+        if (!closedRef.current && !enteredFallback) {
+          enterFallback(
+            wsOpenedReady
+              ? 'Live आवाज जडान बन्द भयो — माइक थिचेर फेरि बोल्न सक्नुहुन्छ।'
+              : 'Live आवाज उपलब्ध भएन — माइक थिचेर बोल्नुहोस्।'
+          );
+        }
+      };
+    });
+
+    const createCompatibleAudioContext = (preferredSampleRate: number): AudioContext => {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      try {
+        return new AudioCtx({ sampleRate: preferredSampleRate });
+      } catch {
+        return new AudioCtx();
+      }
+    };
+
+    const startAudioPipelines = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('यो ब्राउजरमा माइक्रोफोन उपलब्ध छैन।');
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+        if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        micStreamRef.current = stream;
+
+        const inputCtx = createCompatibleAudioContext(16000);
+        const outputCtx = createCompatibleAudioContext(24000);
+        await inputCtx.resume().catch(() => {});
+        await outputCtx.resume().catch(() => {});
+        if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) {
+          stream.getTracks().forEach((t) => t.stop());
+          void inputCtx.close().catch(() => {});
+          void outputCtx.close().catch(() => {});
+          return;
+        }
+        inputCtxRef.current = inputCtx;
+        outputCtxRef.current = outputCtx;
+
+        const gainNode = outputCtx.createGain();
+        gainNode.gain.value = speakerMutedRef.current ? 0 : 1;
+        gainNode.connect(outputCtx.destination);
+        outputGainRef.current = gainNode;
+
+        const source = inputCtx.createMediaStreamSource(stream);
+        const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+        const silentSink = inputCtx.createGain();
+        silentSink.gain.value = 0;
+
+        source.connect(processor);
+        processor.connect(silentSink);
+        silentSink.connect(inputCtx.destination);
+        processorRef.current = processor;
+
+        processor.onaudioprocess = (event) => {
+          if (
+            closedRef.current ||
+            livePipelineCancelledRef.current ||
+            micMutedRef.current ||
+            !liveReadyRef.current ||
+            !wsRef.current ||
+            wsRef.current.readyState !== WebSocket.OPEN
+          ) {
+            setMicActiveLevel(0);
+            return;
+          }
+          const channel = event.inputBuffer.getChannelData(0);
+          let sumSq = 0;
+          for (let i = 0; i < channel.length; i += 8) {
+            sumSq += channel[i] * channel[i];
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
+          setMicActiveLevel(Math.min(1, rms * 6));
+
+          const pcm16 = downsampleTo16k(channel, inputCtx.sampleRate);
+          const b64 = int16ToBase64(pcm16);
+          try {
+            wsRef.current.send(JSON.stringify({ type: 'audio', data: b64 }));
+          } catch {}
+        };
+      } catch (err) {
+        if (!closedRef.current && !enteredFallback) {
+          setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
+        }
+      }
+    };
+
+    void startAudioPipelines();
+
     return () => {
       cleanupAll();
     };
-  }, [active, mode, cleanupAll, stopQueuedOutput]);
+  }, [active, mode, cleanupAll, stopLivePipelines, stopQueuedOutput]);
 
   useEffect(() => {
     if (!active || phase !== 'live') return;
@@ -523,6 +571,9 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || 'आवाज पठाउन सकिएन।');
+        if (typeof data.transcript === 'string' && data.transcript.trim()) {
+          setLastTranscript(data.transcript.trim());
+        }
         if (speakerMutedRef.current || closedRef.current) return;
 
         if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
@@ -537,9 +588,21 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           };
           audio.onerror = () => {
             if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
-            setGSpeaking(false);
+            if (typeof data.reply === 'string' && data.reply.trim()) {
+              speakGText(data.reply, () => setGSpeaking(false));
+            } else {
+              setGSpeaking(false);
+            }
           };
-          await audio.play();
+          try {
+            await audio.play();
+          } catch {
+            if (typeof data.reply === 'string' && data.reply.trim()) {
+              speakGText(data.reply, () => setGSpeaking(false));
+            } else {
+              setGSpeaking(false);
+            }
+          }
         } else if (typeof data.reply === 'string' && data.reply.trim()) {
           setGSpeaking(true);
           speakGText(data.reply, () => setGSpeaking(false));
@@ -561,36 +624,54 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     }
     if (fallbackBusy) return;
     if (fallbackRecording && fallbackRecorderRef.current) {
-      fallbackRecorderRef.current.stop();
+      try {
+        fallbackRecorderRef.current.stop();
+      } catch {}
       return;
     }
+    // Ensure live pipeline is completely stopped so Android grants exclusive mic access to MediaRecorder
+    stopLivePipelines();
     setVoiceError('');
+    setLastTranscript('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) =>
-        MediaRecorder.isTypeSupported(t)
-      );
+      const mimeType =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) =>
+              MediaRecorder.isTypeSupported(t)
+            )
+          : undefined;
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       fallbackChunksRef.current = [];
       fallbackRecorderRef.current = recorder;
       recorder.ondataavailable = (e) => {
-        if (e.data.size) fallbackChunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) fallbackChunksRef.current.push(e.data);
+      };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        fallbackRecorderRef.current = null;
+        setFallbackRecording(false);
+        setVoiceError('आवाज रेकर्ड गर्न सकिएन। फेरि प्रयास गर्नुहोस्।');
       };
       recorder.onstop = () => {
         const blob = new Blob(fallbackChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         stream.getTracks().forEach((t) => t.stop());
         fallbackRecorderRef.current = null;
         setFallbackRecording(false);
-        if (blob.size > 0) void sendEphemeralAudio(blob);
+        if (blob.size > 0) {
+          void sendEphemeralAudio(blob);
+        } else {
+          setVoiceError('आवाज रेकर्ड भएन — अलिकति बेर थिचेर स्पष्ट बोल्नुहोस्।');
+        }
       };
-      recorder.start();
+      recorder.start(250);
       setFallbackRecording(true);
     } catch (err) {
       setVoiceError(err instanceof Error ? err.message : 'माइक्रोफोन अनुमति दिनुहोस्।');
     }
-  }, [gSpeaking, fallbackBusy, fallbackRecording, sendEphemeralAudio, stopQueuedOutput]);
+  }, [gSpeaking, fallbackBusy, fallbackRecording, sendEphemeralAudio, stopLivePipelines, stopQueuedOutput]);
 
   if (!active) return null;
 
@@ -613,7 +694,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
 
   const orbScale = gSpeaking
     ? 'scale-110 ring-4 ring-violet-400/50 shadow-[0_0_24px_rgba(167,139,250,0.65)]'
-    : micActiveLevel > 0.08 && !micMuted
+    : (phase === 'live' && micActiveLevel > 0.08 && !micMuted) || (phase === 'fallback' && fallbackRecording)
       ? 'scale-105 ring-4 ring-emerald-400/45 shadow-[0_0_20px_rgba(52,211,153,0.5)]'
       : 'ring-2 ring-white/15';
 
@@ -672,7 +753,11 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           ) : (
             <button
               type="button"
-              onClick={() => setMicMuted((m) => !m)}
+              onClick={() => {
+                void inputCtxRef.current?.resume().catch(() => {});
+                void outputCtxRef.current?.resume().catch(() => {});
+                setMicMuted((m) => !m);
+              }}
               className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
                 micMuted
                   ? 'border-rose-400/40 bg-rose-500/20 text-rose-200'
@@ -715,6 +800,9 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         </div>
       </div>
 
+      {lastTranscript && phase === 'fallback' && (
+        <p className="text-[11px] text-emerald-200/85 truncate">तपाईं: “{lastTranscript}”</p>
+      )}
       {voiceError && <p className="text-[11px] text-rose-300">{voiceError}</p>}
     </div>
   );
