@@ -274,6 +274,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const [callSeconds, setCallSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState('');
   const [lastTranscript, setLastTranscript] = useState('');
+  const [lastReply, setLastReply] = useState('');
 
   // Fallback ephemeral push-to-talk states (used only if live WS is unavailable)
   const [fallbackRecording, setFallbackRecording] = useState(false);
@@ -387,6 +388,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     setPhase('connecting');
     setVoiceError('');
     setLastTranscript('');
+    setLastReply('');
     setCallSeconds(0);
     setMicMuted(false);
     setSpeakerMuted(false);
@@ -634,9 +636,13 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         if (typeof data.transcript === 'string' && data.transcript.trim()) {
           setLastTranscript(data.transcript.trim());
         }
+        if (typeof data.reply === 'string' && data.reply.trim()) setLastReply(data.reply.trim());
         if (speakerMutedRef.current || closedRef.current) return;
 
-        if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
+        if (typeof data.reply === 'string' && data.reply.trim()) {
+          setGSpeaking(true);
+          speakGText(data.reply, () => setGSpeaking(false));
+        } else if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
           const playSrc = toPlayableAudioSrc(data.replyAudioBase64, data.replyAudioMimeType);
           const audio = new Audio(playSrc);
           audio.playbackRate = 1.04;
@@ -860,8 +866,17 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         </div>
       </div>
 
+      {fallbackBusy && (
+        <div className="flex items-center gap-2 text-[11px] text-cyan-100/90" role="status" aria-live="polite">
+          <span className="h-2 w-2 rounded-full bg-cyan-300 animate-pulse" />
+          आवाज बुझ्दै र जवाफ तयार गर्दैछ…
+        </div>
+      )}
       {lastTranscript && (
         <p className="text-[11px] text-emerald-200/85 truncate">तपाईं: “{lastTranscript}”</p>
+      )}
+      {lastReply && (
+        <p className="text-[11px] text-white/90">G: {lastReply}</p>
       )}
       {voiceError && <p className="text-[11px] text-rose-300">{voiceError}</p>}
     </div>
