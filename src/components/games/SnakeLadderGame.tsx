@@ -3,7 +3,7 @@ import confetti from 'canvas-confetti';
 
 type Player = { name: string; emoji: string; color: string; position: number };
 const LADDERS: Record<number, number> = { 3: 22, 8: 30, 20: 41, 28: 55, 36: 57, 51: 72, 71: 92, 80: 99 };
-const SNAKES: Record<number, number> = { 17: 4, 34: 12, 47: 26, 62: 19,  hasNope: 0,  64: 60,  87: 24, 93: 73, 98: 78 };
+const SNAKES: Record<number, number> = { 17: 4, 34: 12, 47: 26, 62: 19, 64: 60, 87: 24, 93: 73, 98: 78 };
 const PAWNS = [{ emoji: '🐯', color: '#f97316' }, { emoji: '🐼', color: '#64748b' }, { emoji: '🐵', color: '#a16207' }, { emoji: '🐰', color: '#db2777' }];
 
 function playTone(freq: number, duration = 0.13, type: OscillatorType = 'sine') {
