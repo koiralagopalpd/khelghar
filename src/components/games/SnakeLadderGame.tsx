@@ -193,6 +193,29 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
   };
 
   useEffect(() => {
+    if (!online || !room || !state.positions) return;
+    let cancelled = false;
+    const animateRemoteMove = async () => {
+      for (let seat = 0; seat < 2; seat += 1) {
+        const target = state.positions[seat] || 0;
+        let current = visualPositions[seat] || 0;
+        if (target > current && target - current <= 6) {
+          while (current < target && !cancelled) {
+            current += 1;
+            const next = current;
+            setVisualPositions((prev) => prev.map((p, index) => index === seat ? next : p));
+            await new Promise((resolve) => window.setTimeout(resolve, 165));
+          }
+        } else if (target !== current) {
+          setVisualPositions((prev) => prev.map((p, index) => index === seat ? target : p));
+        }
+      }
+    };
+    void animateRemoteMove();
+    return () => { cancelled = true; };
+  }, [online, room?.id, room?.moveCount]);
+
+  useEffect(() => {
     if (online || state.winnerSeat !== null || state.turn !== 1 || busy || rolling) return;
     const timer = window.setTimeout(() => { void makeMove(1); }, 850);
     return () => window.clearTimeout(timer);
@@ -253,10 +276,22 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
               const isLadder = Boolean(LADDERS[num]); const isSnake = Boolean(SNAKES[num]);
               const occupants = [0,1].filter(seat => state.positions[seat] === num);
               const special = num === 100;
-              return <div key={num} className={`relative flex min-w-0 items-center justify-center border border-[#8b673b]/20 ${(row + col) % 2 ? 'bg-[#f3d9a1]' : 'bg-[#fff0cb'} ${special ? 'bg-[#f6c95d]' : ''}`}>
+              const start = num === 1;
+              const tileBackground = special
+                ? 'linear-gradient(145deg,#fff3a6,#f6bd35)'
+                : start
+                  ? 'linear-gradient(145deg,#baf7d7,#63d6a4)'
+                  : isLadder
+                    ? 'linear-gradient(145deg,#e1f7c8,#b8e58e)'
+                    : isSnake
+                      ? 'linear-gradient(145deg,#ffd7d9,#f7a7b0)'
+                      : (row + col) % 2
+                        ? 'linear-gradient(145deg,#f8e5b7,#edcf91)'
+                        : 'linear-gradient(145deg,#fff6dc,#f4dfb2)';
+              return <div key={num} className="relative flex min-w-0 items-center justify-center border border-[#8b673b]/20" style={{ background: tileBackground }}>
                 <span className="absolute left-[2px] top-[1px] z-[2] text-[clamp(7px,1.7vw,11px)] font-extrabold text-[#62431d]">{num}</span>
                 {special && <span className="absolute bottom-0 right-0 text-[clamp(10px,2.4vw,16px)]">🏆</span>}
-                {isLadder && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">↗</span>}
+                {start && <span className="absolute bottom-0 right-0 text-[clamp(8px,2vw,13px)]">🚩</span>}{isLadder && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">🪜</span>}
                 {isSnake && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">🐍</span>}
                 <div className="relative z-[3] flex flex-wrap items-center justify-center gap-0.5">
                   {/* animated pawns are rendered above the board */}
