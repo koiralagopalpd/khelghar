@@ -1774,7 +1774,7 @@ export default {
       const messages=[{role:"system",content:systemPrompt},...history.map((m:any)=>({role:m.role==="assistant"?"assistant":"user",content:m.content})),{role:"user",content:text}];
       let rawAnswer="";
       try{
-        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:path==="/api/g/voice"?140:280,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
+        const result:any=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages,max_tokens:path==="/api/g/voice"?72:280,temperature:0.65,chat_template_kwargs:{enable_thinking:false}});
         const choiceContent=Array.isArray(result?.choices)?result.choices.map((choice:any)=>choice?.message?.content??choice?.delta?.content??"").join(""):"";
         const content=choiceContent||result?.response||result?.result?.response||result?.output_text||"";
         rawAnswer=typeof content==="string"?content.trim():Array.isArray(content)?content.map((part:any)=>typeof part==="string"?part:part?.text||"").join("").trim():"";
@@ -1803,18 +1803,8 @@ export default {
         await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
         await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
       }
-      let replyAudioBase64="";
-      let replyAudioMimeType="audio/wav";
-      if(path==="/api/g/voice"&&env.GEMINI_API_KEY&&cleanAnswer){
-        try{
-          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:cleanAnswer.replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").trim(),speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker chatting naturally at an upbeat everyday pace"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
-          const ttsData=await ttsRes.json().catch(()=>({})) as any;
-          const inlinePart=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-          replyAudioBase64=inlinePart?.data||"";
-          if(typeof inlinePart?.mimeType==="string"&&inlinePart.mimeType)replyAudioMimeType=inlinePart.mimeType;
-        }catch{}
-      }
-      return json({...(path==="/api/g/voice"?{transcript:text,...(replyAudioBase64?{replyAudioBase64,replyAudioMimeType}:{})}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
+      // Return text first; the client requests TTS separately so speech generation does not delay the reply.
+      return json({...(path==="/api/g/voice"?{transcript:text}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
