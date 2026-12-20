@@ -63,6 +63,13 @@ import {
   useRtcNetworkQuality,
 } from "../lib/webrtcAudio";
 import { buildPeerConnectionConfig, isPolitePeer } from "../lib/rtcMesh";
+import {
+  CloudflareSfuSession,
+  isRealtimeSfuAvailable,
+  sanitizeSfuTracksPayload,
+  sfuApiFetch,
+  type SfuTracksPayload,
+} from "../lib/cloudflareSfu";
 
 declare global {
   interface Window {
@@ -121,6 +128,7 @@ declare global {
       isNativeWebRtcSupported?: () => boolean;
       startNativeCall?: (configJson: string) => boolean;
       deliverNativeCallSignal?: (signalJson: string) => void;
+      deliverNativeSfuResponse?: (reqId: string, status: number, bodyJson: string) => void;
       endNativeCall?: (callId: string) => void;
     };
     __gchautariPendingCallAction?: {
@@ -145,6 +153,7 @@ type SignalType =
   | "end"
   | "reject"
   | "screen_state"
+  | "sfu_tracks"
   | "remote_req"
   | "remote_accept"
   | "remote_reject"
@@ -763,6 +772,11 @@ export const PrivateCall: React.FC<{
   const isSettingRemoteAnswerPendingRef = useRef(false);
   const iceServersFetchedAtRef = useRef(getCachedIceServersSync().fetchedAt);
   const nativeCallActiveRef = useRef(false);
+  const [webSfuActive, setWebSfuActive] = useState(false);
+  const webSfuSessionRef = useRef<CloudflareSfuSession | null>(null);
+  const webSfuActiveRef = useRef(false);
+  const webSfuInitRef = useRef(false);
+  const webSfuPendingRemoteRef = useRef<SfuTracksPayload | null>(null);
 
   const isNativeWebRtcAvailable = () => {
     try {
@@ -1154,6 +1168,9 @@ export const PrivateCall: React.FC<{
     try {
       window.GChautariAndroid?.reapplyAudioRoute?.();
     } catch {}
+    if (!nativeCallActiveRef.current && callRef.current?.role === "callee" && !webSfuActiveRef.current && !webSfuInitRef.current) {
+      void startWebSfuUpgrade(null);
+    }
   }, [phase]);
 
   useEffect(() => {
@@ -1362,6 +1379,14 @@ export const PrivateCall: React.FC<{
       } catch {}
       dataChannelRef.current = null;
     }
+    if (webSfuSessionRef.current) {
+      webSfuSessionRef.current.close();
+      webSfuSessionRef.current = null;
+    }
+    webSfuActiveRef.current = false;
+    webSfuInitRef.current = false;
+    webSfuPendingRemoteRef.current = null;
+    setWebSfuActive(false);
     if (peerRef.current) {
       peerRef.current.ontrack = null;
       peerRef.current.onicecandidate = null;
@@ -1457,6 +1482,155 @@ export const PrivateCall: React.FC<{
       .find((t) => t.sender?.track?.kind === "video" || t.receiver?.track?.kind === "video");
     if (byTransceiver?.sender) return byTransceiver.sender;
     return pc.getSenders().find((s) => s.track?.kind === "video") || null;
+  };
+
+  const attachRemoteTrackToStableStream = (incomingTrack: MediaStreamTrack) => {
+    if (!remoteRef.current) {
+      remoteRef.current = new MediaStream();
+    }
+    const stableStream = remoteRef.current;
+    const alreadyPresent = stableStream.getTracks().some((t) => t.id === incomingTrack.id);
+    let changed = false;
+    if (!alreadyPresent) {
+      for (const existing of stableStream.getTracks()) {
+        if (existing.kind === incomingTrack.kind && existing.readyState === "ended") {
+          stableStream.removeTrack(existing);
+        }
+      }
+      stableStream.addTrack(incomingTrack);
+      changed = true;
+    }
+    if (changed) {
+      setRemoteStream(stableStream);
+    } else {
+      setRemoteStream((prev) => (prev === stableStream ? prev : stableStream));
+    }
+    if (incomingTrack.kind === "video") {
+      incomingTrack.enabled = true;
+    }
+  };
+
+  const startWebSfuUpgrade = async (remotePayload?: SfuTracksPayload | null) => {
+    const active = callRef.current;
+    if (!active || nativeCallActiveRef.current || !localRef.current) return;
+    if (remotePayload) {
+      webSfuPendingRemoteRef.current = remotePayload;
+    }
+    if (webSfuActiveRef.current || webSfuInitRef.current) {
+      if (remotePayload && webSfuSessionRef.current?.sessionId) {
+        void webSfuSessionRef.current.subscribePeerTracks(active.remoteUid, remotePayload).catch(() => {});
+        webSfuPendingRemoteRef.current = null;
+      }
+      return;
+    }
+    webSfuInitRef.current = true;
+    const callId = active.id;
+    const oldPc = peerRef.current;
+    try {
+      const available = await isRealtimeSfuAvailable();
+      if (!available || callRef.current?.id !== callId || nativeCallActiveRef.current || !localRef.current) {
+        webSfuInitRef.current = false;
+        return;
+      }
+      const sfu = new CloudflareSfuSession(iceServersRef.current, {
+        onRemoteTrack: (_peerUid, track) => {
+          if (callRef.current?.id !== callId) return;
+          attachRemoteTrackToStableStream(track);
+          applyLowLatencyPlayout(sfu.pc);
+        },
+      });
+      webSfuSessionRef.current = sfu;
+
+      const swapToSfu = () => {
+        if (callRef.current?.id !== callId || webSfuActiveRef.current) return;
+        webSfuActiveRef.current = true;
+        webSfuInitRef.current = false;
+        peerRef.current = sfu.pc;
+        setWebSfuActive(true);
+        if (oldPc && oldPc !== sfu.pc) {
+          oldPc.ontrack = null;
+          oldPc.onicecandidate = null;
+          oldPc.oniceconnectionstatechange = null;
+          oldPc.onconnectionstatechange = null;
+          oldPc.ondatachannel = null;
+          try {
+            oldPc.close();
+          } catch {}
+        }
+        setNotice((prev) => (prev.includes("नेटवर्क") || prev.includes("पुनः जडान") ? "" : prev));
+      };
+
+      sfu.pc.oniceconnectionstatechange = () => {
+        if (callRef.current?.id !== callId) return;
+        const st = sfu.pc.iceConnectionState;
+        if (st === "connected" || st === "completed") {
+          swapToSfu();
+        } else if (st === "disconnected" && webSfuActiveRef.current) {
+          setNotice("SFU नेटवर्क कमजोर भयो — पुनः जडान हुँदैछ…");
+        } else if (st === "failed" && webSfuActiveRef.current) {
+          setNotice("SFU जडान टुट्यो — पुनः जडान प्रयास हुँदैछ…");
+          try {
+            sfu.pc.restartIce?.();
+          } catch {}
+        }
+      };
+      sfu.pc.onconnectionstatechange = () => {
+        if (callRef.current?.id !== callId) return;
+        if (sfu.pc.connectionState === "connected") {
+          swapToSfu();
+        } else if (sfu.pc.connectionState === "failed" && webSfuActiveRef.current) {
+          try {
+            sfu.pc.restartIce?.();
+          } catch {}
+        }
+      };
+
+      const published = await sfu.publishTracks(localRef.current);
+      if (!published || callRef.current?.id !== callId) {
+        sfu.close();
+        if (webSfuSessionRef.current === sfu) webSfuSessionRef.current = null;
+        webSfuInitRef.current = false;
+        return;
+      }
+
+      preferStableVideoCodec(sfu.pc);
+      const targetAudioBitrate = musicPlayingRef.current ? MUSIC_CALL_BITRATE_BPS : VOICE_CALL_BITRATE_BPS;
+      void applyAudioSenderEncoding(sfu.pc, targetAudioBitrate);
+      for (const sender of sfu.pc.getSenders()) {
+        if (sender.track?.kind !== "video") continue;
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings?.length) params.encodings = [{}];
+          params.degradationPreference = "maintain-framerate";
+          params.encodings[0].maxBitrate = VIDEO_CALL_GOOD_BITRATE_BPS;
+          params.encodings[0].maxFramerate = 24;
+          void sender.setParameters(params).catch(() => {});
+        } catch {}
+      }
+
+      await signal({
+        type: "sfu_tracks",
+        callId: active.id,
+        toUid: active.remoteUid,
+        mode: active.mode,
+        payload: published,
+      });
+
+      const pendingRemote = webSfuPendingRemoteRef.current;
+      if (pendingRemote && callRef.current?.id === callId) {
+        webSfuPendingRemoteRef.current = null;
+        await sfu.subscribePeerTracks(active.remoteUid, pendingRemote);
+      }
+      if (sfu.pc.iceConnectionState === "connected" || sfu.pc.iceConnectionState === "completed" || sfu.pc.connectionState === "connected") {
+        swapToSfu();
+      }
+    } catch {
+      if (webSfuSessionRef.current && !webSfuActiveRef.current) {
+        webSfuSessionRef.current.close();
+        webSfuSessionRef.current = null;
+      }
+      webSfuInitRef.current = false;
+    }
   };
 
   const makePeer = (callId: string, _callMode: Mode, remoteUid: string, isCaller: boolean) => {
@@ -1784,6 +1958,7 @@ export const PrivateCall: React.FC<{
         incoming.type === "ice" ||
         incoming.type === "ice_batch" ||
         incoming.type === "screen_state" ||
+        incoming.type === "sfu_tracks" ||
         incoming.type === "end" ||
         incoming.type === "reject"
       ) {
@@ -1804,6 +1979,21 @@ export const PrivateCall: React.FC<{
       if (active.role === "caller") {
         setOutgoingRingState("ringing");
       }
+      return;
+    }
+
+    if (incoming.type === "sfu_tracks" && !nativeCallActiveRef.current) {
+      const clean = sanitizeSfuTracksPayload(incoming.payload);
+      if (clean) {
+        void startWebSfuUpgrade(clean);
+      }
+      return;
+    }
+
+    if (
+      webSfuActiveRef.current &&
+      (incoming.type === "restart" || incoming.type === "answer" || incoming.type === "ice" || incoming.type === "ice_batch")
+    ) {
       return;
     }
 
@@ -2548,7 +2738,7 @@ export const PrivateCall: React.FC<{
 
     try {
       if (isNativeWebRtcAvailable()) {
-        const iceResult = await loadIceServers();
+        const [iceResult, sfuEnabled] = await Promise.all([loadIceServers(), isRealtimeSfuAvailable()]);
         if (callCancelledRef.current || callRef.current?.id !== callId) return;
         const launched = Boolean(
           window.GChautariAndroid?.startNativeCall?.(
@@ -2559,6 +2749,7 @@ export const PrivateCall: React.FC<{
               peerName: targetPeer.displayName,
               role: "caller",
               mode: callMode,
+              sfuEnabled,
               iceServers: iceResult.iceServers,
             })
           )
@@ -2640,7 +2831,7 @@ export const PrivateCall: React.FC<{
     setPhase("connecting");
     try {
       if (isNativeWebRtcAvailable()) {
-        const iceResult = await loadIceServers();
+        const [iceResult, sfuEnabled] = await Promise.all([loadIceServers(), isRealtimeSfuAvailable()]);
         if (callCancelledRef.current || callRef.current?.id !== active.id) return;
         const launched = Boolean(
           window.GChautariAndroid?.startNativeCall?.(
@@ -2651,6 +2842,7 @@ export const PrivateCall: React.FC<{
               peerName: activePeerRef.current?.displayName || callerName || "साथी",
               role: "callee",
               mode: active.mode,
+              sfuEnabled,
               offer: { type: offer.type, sdp: offer.sdp },
               iceServers: iceResult.iceServers,
             })
@@ -2832,11 +3024,29 @@ export const PrivateCall: React.FC<{
       }
     };
 
+    const onNativeSfuRequest = (evt: Event) => {
+      const data = parseEvt((evt as CustomEvent).detail);
+      if (!data || !data.reqId || !data.method || !data.path) return;
+      const method = String(data.method).toUpperCase();
+      if (method !== "GET" && method !== "POST" && method !== "PUT") return;
+      void sfuApiFetch(method, String(data.path), data.body).then((res) => {
+        try {
+          window.GChautariAndroid?.deliverNativeSfuResponse?.(
+            String(data.reqId),
+            res.status,
+            JSON.stringify(res.data ?? {})
+          );
+        } catch {}
+      });
+    };
+
     window.addEventListener("khelghar:native-call-signal", onNativeCallSignal);
     window.addEventListener("khelghar:native-call-state", onNativeCallState);
+    window.addEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
     return () => {
       window.removeEventListener("khelghar:native-call-signal", onNativeCallSignal);
       window.removeEventListener("khelghar:native-call-state", onNativeCallState);
+      window.removeEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
     };
   }, [currentUser.uid]);
 
@@ -3589,7 +3799,7 @@ export const PrivateCall: React.FC<{
                             title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : "नेटवर्क अवस्था"}
                           >
                             <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
-                            <span>{nq.label}</span>
+                            <span>{webSfuActive ? `SFU · ${nq.label}` : nq.label}</span>
                             {netOnline && rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
                           </span>
                         );

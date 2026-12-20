@@ -1687,9 +1687,11 @@ export default {
       try{
         const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
         const ttsData=await ttsRes.json().catch(()=>({})) as any;
-        const audioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
+        const inlinePart=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        const audioBase64=inlinePart?.data||"";
+        const audioMimeType=typeof inlinePart?.mimeType==="string"&&inlinePart.mimeType?inlinePart.mimeType:"audio/wav";
         if(!ttsRes.ok||!audioBase64)return json({error:"आवाज तयार पार्न सकिएन।"},502);
-        return json({audioBase64,mimeType:"audio/wav"});
+        return json({audioBase64,mimeType:audioMimeType});
       }catch{return json({error:"TTS सेवा असफल भयो।"},503);}
     }
     if((path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST"||req.method==="DELETE"))||(path==="/api/g/voice"&&req.method==="POST")){
@@ -1802,14 +1804,17 @@ export default {
         await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
       }
       let replyAudioBase64="";
+      let replyAudioMimeType="audio/wav";
       if(path==="/api/g/voice"&&env.GEMINI_API_KEY&&cleanAnswer){
         try{
           const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:cleanAnswer.replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").trim(),speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker chatting naturally at an upbeat everyday pace"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
           const ttsData=await ttsRes.json().catch(()=>({})) as any;
-          replyAudioBase64=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data||"";
+          const inlinePart=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          replyAudioBase64=inlinePart?.data||"";
+          if(typeof inlinePart?.mimeType==="string"&&inlinePart.mimeType)replyAudioMimeType=inlinePart.mimeType;
         }catch{}
       }
-      return json({...(path==="/api/g/voice"?{transcript:text,...(replyAudioBase64?{replyAudioBase64,replyAudioMimeType:"audio/wav"}:{})}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
+      return json({...(path==="/api/g/voice"?{transcript:text,...(replyAudioBase64?{replyAudioBase64,replyAudioMimeType}:{})}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
@@ -2280,7 +2285,7 @@ export default {
       if(await isBlockedBetween(env.DB,user.uid,toUid))return json({error:"यो प्रयोगकर्तालाई कल गर्न मिल्दैन।"},403);
       const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
       if(!relationship)return json({error:"You can only call an accepted friend"},403);
-      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
       if(!allowedSignalTypes.includes(type)||!/^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       if(type==="offer"){
         if(!appFeatures.callsEnabled)return json({error:"अडियो/भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
@@ -2296,6 +2301,13 @@ export default {
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>4000))return json({error:"Invalid ICE candidate"},400);
       if(type==="ice_batch"&&(!Array.isArray(payload)||payload.length===0||payload.length>30||payload.some((c:any)=>!c||typeof c.candidate!=="string"||c.candidate.length>4000)))return json({error:"Invalid ICE candidate batch"},400);
       if(type==="screen_state"&&payload?.sharing===true&&!appFeatures.screenShareEnabled)return json({error:"Screen Share सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
+      if(type==="sfu_tracks"){
+        const sid=String(payload?.sessionId||"");
+        if(!/^[A-Za-z0-9_-]{8,128}$/.test(sid)||!Array.isArray(payload?.tracks)||!payload.tracks.length||payload.tracks.length>6)return json({error:"Invalid SFU tracks"},400);
+        for(const t of payload.tracks){
+          if(!t||typeof t.trackName!=="string"||!t.trackName||t.trackName.length>120||typeof t.mid!=="string"||!t.mid||t.mid.length>64||(t.kind!=="audio"&&t.kind!=="video"))return json({error:"Invalid SFU track"},400);
+        }
+      }
       if(type==="remote_req"||type==="remote_accept"||type==="remote_gesture"){
         if(!appFeatures.remoteHelpEnabled)return json({error:"Remote Help सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         if(!user.remoteHelpAllowed)return json({error:"तपाईंको खाताका लागि Remote Help अनुमति बन्द गरिएको छ।"},403);

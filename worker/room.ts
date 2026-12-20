@@ -1058,7 +1058,7 @@ export class GameRoomHub {
       if (event?.type === "group:rtc-signal") {
         const toUid = String(event.toUid || "").trim();
         const signalType = String(event.signalType || "");
-        if (!toUid || toUid.length > 128 || toUid === attachment.uid || !["offer","answer","ice","ice_batch","bye"].includes(signalType)) return;
+        if (!toUid || toUid.length > 128 || toUid === attachment.uid || !["offer","answer","ice","ice_batch","bye","sfu_tracks"].includes(signalType)) return;
         const p = event.payload;
         if (signalType === "offer" || signalType === "answer") {
           if (!p || typeof p !== "object" || typeof p.sdp !== "string" || !p.sdp.length || p.sdp.length > 48000) return;
@@ -1066,14 +1066,24 @@ export class GameRoomHub {
           if (!p || typeof p !== "object" || typeof p.candidate !== "string" || p.candidate.length > 4000) return;
         } else if (signalType === "ice_batch") {
           if (!Array.isArray(p) || p.length === 0 || p.length > 30) return;
+        } else if (signalType === "sfu_tracks") {
+          if (!p || typeof p !== "object" || !/^[A-Za-z0-9_-]{8,128}$/.test(String(p.sessionId || "")) || !Array.isArray(p.tracks) || !p.tracks.length || p.tracks.length > 6) return;
         }
         const sanitizedPayload = signalType === "bye"
           ? null
-          : signalType === "ice"
-            ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
-            : signalType === "ice_batch"
-              ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
-              : { type: signalType, sdp: p.sdp };
+          : signalType === "sfu_tracks"
+            ? {
+                sessionId: String(p.sessionId),
+                tracks: p.tracks
+                  .filter((t: any) => t && typeof t.trackName === "string" && t.trackName.length > 0 && t.trackName.length <= 120 && typeof t.mid === "string" && t.mid.length > 0 && t.mid.length <= 64 && (t.kind === "audio" || t.kind === "video"))
+                  .map((t: any) => ({ trackName: String(t.trackName), mid: String(t.mid), kind: t.kind })),
+              }
+            : signalType === "ice"
+              ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
+              : signalType === "ice_batch"
+                ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
+                : { type: signalType, sdp: p.sdp };
+        if (signalType === "sfu_tracks" && (!sanitizedPayload || !(sanitizedPayload as any).tracks?.length)) return;
         const packet = JSON.stringify({
           type: "group:rtc-signal",
           fromUid: attachment.uid,
@@ -1176,7 +1186,7 @@ export class GameRoomHub {
       if (roomNow?.status !== "playing") return;
       const toUid = String(event.toUid || "").trim();
       const signalType = String(event.signalType || "");
-      if (!toUid || toUid.length > 128 || toUid === attachment.uid || !roomNow?.playerUids?.includes(toUid) || forfeitedSet.has(toUid) || !["offer","answer","ice","ice_batch","bye"].includes(signalType)) return;
+      if (!toUid || toUid.length > 128 || toUid === attachment.uid || !roomNow?.playerUids?.includes(toUid) || forfeitedSet.has(toUid) || !["offer","answer","ice","ice_batch","bye","sfu_tracks"].includes(signalType)) return;
       const p = event.payload;
       if (signalType === "offer" || signalType === "answer") {
         if (!p || typeof p !== "object" || typeof p.sdp !== "string" || !p.sdp.length || p.sdp.length > 48000) return;
@@ -1184,14 +1194,24 @@ export class GameRoomHub {
         if (!p || typeof p !== "object" || typeof p.candidate !== "string" || p.candidate.length > 4000) return;
       } else if (signalType === "ice_batch") {
         if (!Array.isArray(p) || p.length === 0 || p.length > 30) return;
+      } else if (signalType === "sfu_tracks") {
+        if (!p || typeof p !== "object" || !/^[A-Za-z0-9_-]{8,128}$/.test(String(p.sessionId || "")) || !Array.isArray(p.tracks) || !p.tracks.length || p.tracks.length > 6) return;
       }
       const sanitizedPayload = signalType === "bye"
         ? null
-        : signalType === "ice"
-          ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
-          : signalType === "ice_batch"
-            ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
-            : { type: signalType, sdp: p.sdp };
+        : signalType === "sfu_tracks"
+          ? {
+              sessionId: String(p.sessionId),
+              tracks: p.tracks
+                .filter((t: any) => t && typeof t.trackName === "string" && t.trackName.length > 0 && t.trackName.length <= 120 && typeof t.mid === "string" && t.mid.length > 0 && t.mid.length <= 64 && (t.kind === "audio" || t.kind === "video"))
+                .map((t: any) => ({ trackName: String(t.trackName), mid: String(t.mid), kind: t.kind })),
+            }
+          : signalType === "ice"
+            ? { candidate: p.candidate, sdpMid: typeof p.sdpMid === "string" ? p.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(p.sdpMLineIndex) ? p.sdpMLineIndex : null }
+            : signalType === "ice_batch"
+              ? p.filter((c: any) => c && typeof c === "object" && typeof c.candidate === "string" && c.candidate.length <= 4000).map((c: any) => ({ candidate: c.candidate, sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? c.sdpMLineIndex : null }))
+              : { type: signalType, sdp: p.sdp };
+      if (signalType === "sfu_tracks" && (!sanitizedPayload || !(sanitizedPayload as any).tracks?.length)) return;
       const packet = JSON.stringify({
         type: "room:rtc-signal",
         fromUid: attachment.uid,

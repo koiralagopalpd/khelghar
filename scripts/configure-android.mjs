@@ -4422,7 +4422,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -4443,6 +4446,9 @@ import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
 import org.webrtc.RendererCommon;
+import org.webrtc.RTCStats;
+import org.webrtc.RTCStatsCollectorCallback;
+import org.webrtc.RTCStatsReport;
 import org.webrtc.RtpParameters;
 import org.webrtc.RtpReceiver;
 import org.webrtc.RtpSender;
@@ -4487,6 +4493,32 @@ public class NativeCallActivity extends AppCompatActivity {
         } else {
             if (pendingSignals.size() > 80) pendingSignals.poll();
             pendingSignals.offer(signalJson);
+        }
+    }
+
+    private interface SfuCallback {
+        void onResult(int status, JSONObject data);
+    }
+
+    private static final ConcurrentHashMap<String, SfuCallback> pendingSfuCallbacks = new ConcurrentHashMap<>();
+    private static final AtomicInteger sfuReqCounter = new AtomicInteger(1);
+
+    public static void deliverSfuResponse(String reqId, int status, String bodyJson) {
+        if (reqId == null || reqId.isEmpty()) return;
+        SfuCallback cb = pendingSfuCallbacks.remove(reqId);
+        if (cb == null) return;
+        NativeCallActivity inst = activeInstance;
+        JSONObject parsed;
+        try {
+            parsed = (bodyJson != null && !bodyJson.trim().isEmpty()) ? new JSONObject(bodyJson) : new JSONObject();
+        } catch (Throwable ignored) {
+            parsed = new JSONObject();
+        }
+        final JSONObject finalData = parsed;
+        if (inst != null && !inst.isFinishing()) {
+            inst.runOnUiThread(() -> cb.onResult(status, finalData));
+        } else {
+            cb.onResult(status, finalData);
         }
     }
 
@@ -4549,6 +4581,29 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean webrtcStarted = false;
     private boolean offerApplied = false;
     private boolean inPiP = false;
+
+    // Adaptive bitrate & stall watchdog state
+    private Runnable statsRunnable = null;
+    private String lastQualityLevel = "";
+    private int goodQualityStreak = 0;
+    private long lastFramesDecoded = -1L;
+    private long lastBytesReceived = -1L;
+    private long lastPacketsReceived = -1L;
+    private long lastPacketsLost = -1L;
+    private int videoStalledTicks = 0;
+    private String liveLatencyBadge = "";
+
+    // Cloudflare Realtime SFU state (serialized mutations via sfuQueue)
+    private boolean sfuEnabled = false;
+    private boolean sfuActive = false;
+    private boolean sfuInitializing = false;
+    private String sfuSessionId = "";
+    private final List<String> sfuPublishedMids = new ArrayList<>();
+    private final List<String> sfuSubscribedKeys = new ArrayList<>();
+    private JSONArray sfuPublishedTracksJson = new JSONArray();
+    private JSONObject pendingRemoteSfuTracks = null;
+    private final ConcurrentLinkedQueue<Runnable> sfuQueue = new ConcurrentLinkedQueue<>();
+    private boolean sfuQueueBusy = false;
 
     // UI elements
     private FrameLayout rootLayout;
@@ -4678,6 +4733,7 @@ public class NativeCallActivity extends AppCompatActivity {
                 if (peerName.trim().isEmpty()) peerName = "साथी";
                 role = o.optString("role", "caller");
                 mode = "video".equals(o.optString("mode", "audio")) ? "video" : "audio";
+                sfuEnabled = o.optBoolean("sfuEnabled", false);
                 JSONObject offer = o.optJSONObject("offer");
                 if (offer != null) {
                     initialOfferType = offer.optString("type", "offer");
@@ -5291,8 +5347,30 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     private void toggleSpeaker() {
-        speakerOn = !speakerOn;
-        CallAudioController.setRoute(getApplicationContext(), speakerOn ? "speaker" : "earpiece");
+        try {
+            JSONObject st = new JSONObject(CallAudioController.getStateJson(getApplicationContext()));
+            boolean btAvail = st.optBoolean("bluetoothAvailable", false);
+            String activeRoute = st.optString("activeRoute", speakerOn ? "speaker" : "earpiece");
+            String nextRoute;
+            if (btAvail) {
+                if ("bluetooth".equals(activeRoute)) {
+                    nextRoute = "speaker";
+                } else if ("speaker".equals(activeRoute)) {
+                    nextRoute = "earpiece";
+                } else {
+                    nextRoute = "bluetooth";
+                }
+            } else {
+                nextRoute = "speaker".equals(activeRoute) ? "earpiece" : "speaker";
+            }
+            speakerOn = "speaker".equals(nextRoute);
+            CallAudioController.setRoute(getApplicationContext(), nextRoute);
+            String label = "bluetooth".equals(nextRoute) ? "Bluetooth" : ("speaker".equals(nextRoute) ? "Speaker" : "Earpiece");
+            showNotice("अडियो: " + label);
+        } catch (Throwable ignored) {
+            speakerOn = !speakerOn;
+            CallAudioController.setRoute(getApplicationContext(), speakerOn ? "speaker" : "earpiece");
+        }
         updateControlsUi();
     }
 
@@ -5392,6 +5470,7 @@ public class NativeCallActivity extends AppCompatActivity {
             screenCapturer.initialize(screenTextureHelper, getApplicationContext(), localVideoSource.getCapturerObserver());
             screenCapturer.startCapture(capW, capH, SCREEN_FPS);
             screenSharing = true;
+            if (localRenderer != null) localRenderer.setMirror(false);
             if (localVideoTrack != null) localVideoTrack.setEnabled(true);
             tuneVideoBitrate(VIDEO_GOOD_BITRATE_BPS, SCREEN_FPS);
             JSONObject payload = new JSONObject();
@@ -5467,9 +5546,511 @@ public class NativeCallActivity extends AppCompatActivity {
         TelecomCallManager.setCallActive(callId);
         emitState("connected", "");
         updateControlsUi();
+        startStatsWatchdog();
         if ("video".equals(mode)) {
             scheduleControlsAutoHide();
         }
+        if (sfuEnabled && "callee".equals(role) && !sfuActive && !sfuInitializing) {
+            startSfuUpgrade(null);
+        }
+    }
+
+    private void startStatsWatchdog() {
+        if (statsRunnable != null) mainHandler.removeCallbacks(statsRunnable);
+        statsRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (ending || peerConnection == null) return;
+                final PeerConnection pc = peerConnection;
+                try {
+                    pc.getStats(report -> mainHandler.post(() -> handleStatsReport(pc, report)));
+                } catch (Throwable ignored) {}
+                mainHandler.postDelayed(this, 2500L);
+            }
+        };
+        mainHandler.postDelayed(statsRunnable, 2000L);
+    }
+
+    private double asDouble(Object v) {
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        try {
+            return v != null ? Double.parseDouble(String.valueOf(v)) : 0.0;
+        } catch (Throwable ignored) {
+            return 0.0;
+        }
+    }
+
+    private long asLong(Object v) {
+        if (v instanceof Number) return ((Number) v).longValue();
+        try {
+            return v != null ? Long.parseLong(String.valueOf(v)) : -1L;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private void handleStatsReport(PeerConnection pc, RTCStatsReport report) {
+        if (ending || peerConnection != pc || report == null) return;
+        double rttSec = 0.0;
+        double loss = 0.0;
+        long framesDecoded = -1L;
+        long bytesReceived = -1L;
+        long packetsReceived = -1L;
+        long packetsLost = -1L;
+
+        for (RTCStats s : report.getStatsMap().values()) {
+            String type = s.getType();
+            Map<String, Object> m = s.getMembers();
+            if (m == null) continue;
+            if ("candidate-pair".equals(type)) {
+                Object state = m.get("state");
+                Object nom = m.get("nominated");
+                if ("succeeded".equals(String.valueOf(state)) && Boolean.TRUE.equals(nom)) {
+                    rttSec = Math.max(rttSec, asDouble(m.get("currentRoundTripTime")));
+                }
+            } else if ("inbound-rtp".equals(type) && "video".equals(String.valueOf(m.get("kind")))) {
+                long f = asLong(m.get("framesDecoded"));
+                long b = asLong(m.get("bytesReceived"));
+                long pr = asLong(m.get("packetsReceived"));
+                long pl = asLong(m.get("packetsLost"));
+                if (f >= 0) framesDecoded = Math.max(framesDecoded, f);
+                if (b >= 0) bytesReceived = Math.max(bytesReceived, b);
+                if (pr >= 0) packetsReceived = Math.max(packetsReceived, pr);
+                if (pl >= 0) packetsLost = Math.max(packetsLost, pl);
+            } else if ("remote-inbound-rtp".equals(type) && "video".equals(String.valueOf(m.get("kind")))) {
+                loss = Math.max(loss, asDouble(m.get("fractionLost")));
+            }
+        }
+
+        if (lastPacketsReceived >= 0 && lastPacketsLost >= 0 && packetsReceived >= lastPacketsReceived) {
+            long dRec = packetsReceived - lastPacketsReceived;
+            long dLost = Math.max(0L, packetsLost - lastPacketsLost);
+            if (dRec + dLost >= 8) {
+                loss = Math.max(loss, (double) dLost / (double) (dRec + dLost));
+            }
+        }
+        if (packetsReceived >= 0) lastPacketsReceived = packetsReceived;
+        if (packetsLost >= 0) lastPacketsLost = packetsLost;
+
+        // Adaptive video bitrate with 2-tick hysteresis on step-up
+        boolean videoActive = "video".equals(mode) || screenSharing || peerScreenSharing;
+        if (videoActive && localVideoSender != null) {
+            String nextLevel;
+            if (rttSec > 0.45 || loss > 0.08) {
+                nextLevel = "poor";
+                goodQualityStreak = 0;
+            } else if (rttSec > 0.22 || loss > 0.03) {
+                nextLevel = "fair";
+                goodQualityStreak = 0;
+            } else {
+                goodQualityStreak += 1;
+                if ("poor".equals(lastQualityLevel) || "fair".equals(lastQualityLevel)) {
+                    nextLevel = goodQualityStreak >= 2 ? "good" : lastQualityLevel;
+                } else {
+                    nextLevel = "good";
+                }
+            }
+            if (!nextLevel.equals(lastQualityLevel)) {
+                lastQualityLevel = nextLevel;
+                int targetBps = "poor".equals(nextLevel) ? VIDEO_POOR_BITRATE_BPS : ("fair".equals(nextLevel) ? VIDEO_FAIR_BITRATE_BPS : VIDEO_GOOD_BITRATE_BPS);
+                int targetFps = "poor".equals(nextLevel) ? 14 : ("fair".equals(nextLevel) ? 18 : 24);
+                tuneVideoBitrate(targetBps, screenSharing ? SCREEN_FPS : targetFps);
+            }
+        }
+
+        // Video stall watchdog (P2P only; SFU auto-heals at edge)
+        if (!sfuActive && remoteVideoTrack != null && ("video".equals(mode) || peerScreenSharing)) {
+            boolean framesStalled = framesDecoded >= 0 && framesDecoded == lastFramesDecoded;
+            boolean bytesStalled = bytesReceived >= 0 && bytesReceived == lastBytesReceived;
+            if (framesStalled && bytesStalled) {
+                videoStalledTicks += 1;
+                if (videoStalledTicks >= 3) {
+                    videoStalledTicks = 0;
+                    scheduleIceRecovery(true);
+                }
+            } else {
+                videoStalledTicks = 0;
+            }
+        }
+        if (framesDecoded >= 0) lastFramesDecoded = framesDecoded;
+        if (bytesReceived >= 0) lastBytesReceived = bytesReceived;
+
+        // Live compact quality badge in top-right
+        int rttMs = (int) Math.round(rttSec * 1000.0);
+        String prefix = sfuActive ? "SFU" : (peerScreenSharing ? "Screen" : (screenSharing ? "Sharing" : ("video".equals(mode) ? "HD" : "Voice")));
+        if (rttMs > 0) {
+            liveLatencyBadge = "poor".equals(lastQualityLevel)
+                ? (prefix + " · कमजोर")
+                : (prefix + " · " + rttMs + "ms");
+        } else {
+            liveLatencyBadge = prefix + " HD";
+        }
+        if (topBadgeText != null && !inPiP) {
+            topBadgeText.setText(liveLatencyBadge);
+        }
+    }
+
+    private void enqueueSfuTask(Runnable task) {
+        sfuQueue.offer(task);
+        drainSfuQueue();
+    }
+
+    private void drainSfuQueue() {
+        if (sfuQueueBusy || ending) return;
+        Runnable next = sfuQueue.poll();
+        if (next == null) return;
+        sfuQueueBusy = true;
+        try {
+            next.run();
+        } catch (Throwable ignored) {
+            finishSfuTask();
+        }
+    }
+
+    private void finishSfuTask() {
+        sfuQueueBusy = false;
+        mainHandler.post(this::drainSfuQueue);
+    }
+
+    private void sfuProxyRequest(String method, String subPath, JSONObject body, SfuCallback callback) {
+        String reqId = "sfu_" + sfuReqCounter.getAndIncrement() + "_" + System.currentTimeMillis();
+        pendingSfuCallbacks.put(reqId, callback);
+        mainHandler.postDelayed(() -> {
+            SfuCallback stale = pendingSfuCallbacks.remove(reqId);
+            if (stale != null) stale.onResult(0, new JSONObject());
+        }, 12000L);
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("reqId", reqId);
+            ev.put("callId", callId);
+            ev.put("method", method);
+            ev.put("path", subPath);
+            if (body != null) ev.put("body", body);
+            MainActivity.emitFromNativeCall("khelghar:native-sfu-request", ev.toString());
+        } catch (Throwable ignored) {
+            SfuCallback failed = pendingSfuCallbacks.remove(reqId);
+            if (failed != null) failed.onResult(0, new JSONObject());
+        }
+    }
+
+    private void startSfuUpgrade(final JSONObject remoteTracksMsg) {
+        if (!sfuEnabled || sfuActive || sfuInitializing || ending || factory == null) return;
+        sfuInitializing = true;
+        if (remoteTracksMsg != null) {
+            pendingRemoteSfuTracks = remoteTracksMsg;
+        }
+        sfuProxyRequest("POST", "/sessions/new", new JSONObject(), (status, data) -> {
+            String sid = data != null ? data.optString("sessionId", "") : "";
+            if (ending || status < 200 || status >= 300 || sid.isEmpty()) {
+                sfuInitializing = false;
+                return;
+            }
+            sfuSessionId = sid;
+            publishLocalTracksToSfu();
+        });
+    }
+
+    private void publishLocalTracksToSfu() {
+        if (ending || factory == null || sfuSessionId.isEmpty()) {
+            sfuInitializing = false;
+            return;
+        }
+        enqueueSfuTask(() -> {
+            final PeerConnection oldPc = peerConnection;
+            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(iceServers);
+            config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+            config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
+            config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
+            final PeerConnection sfuPc = factory.createPeerConnection(config, new PeerConnection.Observer() {
+                @Override public void onSignalingChange(PeerConnection.SignalingState s) {}
+                @Override public void onIceConnectionChange(PeerConnection.IceConnectionState s) {
+                    mainHandler.post(() -> {
+                        if (ending) return;
+                        if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
+                            markConnected();
+                        } else if (s == PeerConnection.IceConnectionState.DISCONNECTED) {
+                            showNotice("SFU नेटवर्क कमजोर भयो — पुनः जडान हुँदैछ…");
+                        } else if (s == PeerConnection.IceConnectionState.FAILED) {
+                            showNotice("SFU जडान टुट्यो — पुनः जडान प्रयास हुँदैछ…");
+                            try {
+                                if (peerConnection != null) peerConnection.restartIce();
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+                @Override public void onIceConnectionReceivingChange(boolean b) {}
+                @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {}
+                @Override public void onIceCandidate(IceCandidate c) {}
+                @Override public void onIceCandidatesRemoved(IceCandidate[] c) {}
+                @Override public void onAddStream(MediaStream s) {}
+                @Override public void onRemoveStream(MediaStream s) {}
+                @Override public void onDataChannel(DataChannel d) {}
+                @Override public void onRenegotiationNeeded() {}
+                @Override public void onAddTrack(RtpReceiver receiver, MediaStream[] streams) {
+                    if (receiver == null || receiver.track() == null) return;
+                    if (receiver.track() instanceof VideoTrack) {
+                        final VideoTrack vt = (VideoTrack) receiver.track();
+                        mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                    } else if (receiver.track() instanceof org.webrtc.AudioTrack) {
+                        try { receiver.track().setEnabled(true); } catch (Throwable ignored) {}
+                    }
+                }
+                @Override public void onTrack(RtpTransceiver transceiver) {
+                    if (transceiver == null || transceiver.getReceiver() == null || transceiver.getReceiver().track() == null) return;
+                    if (transceiver.getReceiver().track() instanceof VideoTrack) {
+                        final VideoTrack vt = (VideoTrack) transceiver.getReceiver().track();
+                        mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                    } else if (transceiver.getReceiver().track() instanceof org.webrtc.AudioTrack) {
+                        try { transceiver.getReceiver().track().setEnabled(true); } catch (Throwable ignored) {}
+                    }
+                }
+            });
+            if (sfuPc == null) {
+                sfuInitializing = false;
+                finishSfuTask();
+                return;
+            }
+            RtpTransceiver.RtpTransceiverInit sendOnly = new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY);
+            final RtpTransceiver aTx = localAudioTrack != null ? sfuPc.addTransceiver(localAudioTrack, sendOnly) : null;
+            final RtpTransceiver vTx = localVideoTrack != null ? sfuPc.addTransceiver(localVideoTrack, sendOnly) : null;
+            if (aTx == null && vTx == null) {
+                try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                sfuInitializing = false;
+                finishSfuTask();
+                return;
+            }
+
+            sfuPc.createOffer(new SimpleSdpObserver() {
+                @Override
+                public void onCreateSuccess(SessionDescription offer) {
+                    final SessionDescription tuned = new SessionDescription(offer.type, preferVp8AndCapBitrate(offer.description, 850));
+                    sfuPc.setLocalDescription(new SimpleSdpObserver() {
+                        @Override
+                        public void onSetSuccess() {
+                            try {
+                                String idPrefix = callId.substring(0, Math.min(8, callId.length()));
+                                final String aMid = aTx != null && aTx.getMid() != null ? aTx.getMid() : "";
+                                final String vMid = vTx != null && vTx.getMid() != null ? vTx.getMid() : "";
+                                final String aName = "audio-" + idPrefix + "-" + role;
+                                final String vName = "video-" + idPrefix + "-" + role;
+
+                                JSONObject sd = new JSONObject();
+                                sd.put("type", "offer");
+                                sd.put("sdp", tuned.description);
+                                JSONArray tracks = new JSONArray();
+                                if (aTx != null && !aMid.isEmpty()) {
+                                    JSONObject tA = new JSONObject();
+                                    tA.put("location", "local");
+                                    tA.put("mid", aMid);
+                                    tA.put("trackName", aName);
+                                    tracks.put(tA);
+                                }
+                                if (vTx != null && !vMid.isEmpty()) {
+                                    JSONObject tV = new JSONObject();
+                                    tV.put("location", "local");
+                                    tV.put("mid", vMid);
+                                    tV.put("trackName", vName);
+                                    tracks.put(tV);
+                                }
+                                if (tracks.length() == 0) {
+                                    mainHandler.post(() -> {
+                                        try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                        sfuInitializing = false;
+                                        finishSfuTask();
+                                    });
+                                    return;
+                                }
+
+                                JSONObject body = new JSONObject();
+                                body.put("sessionDescription", sd);
+                                body.put("tracks", tracks);
+
+                                sfuProxyRequest("POST", "/sessions/" + sfuSessionId + "/tracks/new", body, (st, resp) -> {
+                                    JSONObject ans = resp != null ? resp.optJSONObject("sessionDescription") : null;
+                                    if (ending || st < 200 || st >= 300 || ans == null || ans.optString("sdp", "").isEmpty()) {
+                                        mainHandler.post(() -> {
+                                            try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                            sfuInitializing = false;
+                                            finishSfuTask();
+                                        });
+                                        return;
+                                    }
+                                    SessionDescription remoteAns = new SessionDescription(SessionDescription.Type.ANSWER, ans.optString("sdp"));
+                                    sfuPc.setRemoteDescription(new SimpleSdpObserver() {
+                                        @Override
+                                        public void onSetSuccess() {
+                                            mainHandler.post(() -> {
+                                                if (ending) {
+                                                    try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                                    sfuInitializing = false;
+                                                    finishSfuTask();
+                                                    return;
+                                                }
+                                                sfuActive = true;
+                                                sfuInitializing = false;
+                                                peerConnection = sfuPc;
+                                                localAudioSender = aTx != null ? aTx.getSender() : null;
+                                                localVideoSender = vTx != null ? vTx.getSender() : null;
+                                                tuneAudioBitrate(AUDIO_BITRATE_BPS);
+                                                if (localVideoSender != null) {
+                                                    tuneVideoBitrate(VIDEO_GOOD_BITRATE_BPS, 24);
+                                                }
+                                                if (oldPc != null && oldPc != sfuPc) {
+                                                    try { oldPc.close(); oldPc.dispose(); } catch (Throwable ignored) {}
+                                                }
+                                                try {
+                                                    sfuPublishedMids.clear();
+                                                    sfuPublishedTracksJson = new JSONArray();
+                                                    if (aTx != null && !aMid.isEmpty()) {
+                                                        sfuPublishedMids.add(aMid);
+                                                        JSONObject mA = new JSONObject();
+                                                        mA.put("trackName", aName); mA.put("mid", aMid); mA.put("kind", "audio");
+                                                        sfuPublishedTracksJson.put(mA);
+                                                    }
+                                                    if (vTx != null && !vMid.isEmpty()) {
+                                                        sfuPublishedMids.add(vMid);
+                                                        JSONObject mV = new JSONObject();
+                                                        mV.put("trackName", vName); mV.put("mid", vMid); mV.put("kind", "video");
+                                                        sfuPublishedTracksJson.put(mV);
+                                                    }
+                                                    JSONObject sig = new JSONObject();
+                                                    sig.put("sessionId", sfuSessionId);
+                                                    sig.put("tracks", sfuPublishedTracksJson);
+                                                    emitSignal("sfu_tracks", sig, "");
+                                                } catch (Throwable ignored) {}
+                                                if (topBadgeText != null && !inPiP) topBadgeText.setText("SFU HD");
+                                                showNotice("Cloudflare SFU मोड सक्रिय भयो।");
+                                                finishSfuTask();
+                                                if (pendingRemoteSfuTracks != null) {
+                                                    JSONObject rem = pendingRemoteSfuTracks;
+                                                    pendingRemoteSfuTracks = null;
+                                                    subscribeToRemoteSfuTracks(rem);
+                                                }
+                                            });
+                                        }
+                                        @Override
+                                        public void onSetFailure(String e) {
+                                            mainHandler.post(() -> {
+                                                try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                                sfuInitializing = false;
+                                                finishSfuTask();
+                                            });
+                                        }
+                                    }, remoteAns);
+                                });
+                            } catch (Throwable ignored) {
+                                mainHandler.post(() -> {
+                                    try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                    sfuInitializing = false;
+                                    finishSfuTask();
+                                });
+                            }
+                        }
+                        @Override
+                        public void onSetFailure(String e) {
+                            mainHandler.post(() -> {
+                                try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                sfuInitializing = false;
+                                finishSfuTask();
+                            });
+                        }
+                    }, tuned);
+                }
+                @Override
+                public void onCreateFailure(String e) {
+                    mainHandler.post(() -> {
+                        try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                        sfuInitializing = false;
+                        finishSfuTask();
+                    });
+                }
+            }, new MediaConstraints());
+        });
+    }
+
+    private void subscribeToRemoteSfuTracks(final JSONObject payload) {
+        if (ending || payload == null) return;
+        if (!sfuActive) {
+            pendingRemoteSfuTracks = payload;
+            if (!sfuInitializing && sfuEnabled) {
+                startSfuUpgrade(payload);
+            }
+            return;
+        }
+        final String remoteSid = payload.optString("sessionId", "");
+        final JSONArray remoteTracks = payload.optJSONArray("tracks");
+        if (remoteSid.isEmpty() || remoteSid.equals(sfuSessionId) || remoteTracks == null || remoteTracks.length() == 0) return;
+
+        enqueueSfuTask(() -> {
+            try {
+                JSONArray reqTracks = new JSONArray();
+                final List<String> addedKeys = new ArrayList<>();
+                for (int i = 0; i < remoteTracks.length(); i++) {
+                    JSONObject t = remoteTracks.optJSONObject(i);
+                    if (t == null) continue;
+                    String tn = t.optString("trackName", "");
+                    if (tn.isEmpty()) continue;
+                    String key = remoteSid + ":" + tn;
+                    if (sfuSubscribedKeys.contains(key)) continue;
+                    JSONObject req = new JSONObject();
+                    req.put("location", "remote");
+                    req.put("sessionId", remoteSid);
+                    req.put("trackName", tn);
+                    reqTracks.put(req);
+                    addedKeys.add(key);
+                }
+                if (reqTracks.length() == 0) {
+                    finishSfuTask();
+                    return;
+                }
+                JSONObject body = new JSONObject();
+                body.put("tracks", reqTracks);
+                sfuProxyRequest("POST", "/sessions/" + sfuSessionId + "/tracks/new", body, (st, resp) -> {
+                    if (ending || st < 200 || st >= 300 || resp == null) {
+                        finishSfuTask();
+                        return;
+                    }
+                    sfuSubscribedKeys.addAll(addedKeys);
+                    boolean needsReneg = resp.optBoolean("requiresImmediateRenegotiation", false);
+                    JSONObject offerSd = resp.optJSONObject("sessionDescription");
+                    if (needsReneg && offerSd != null && peerConnection != null) {
+                        SessionDescription remoteOffer = new SessionDescription(SessionDescription.Type.OFFER, offerSd.optString("sdp", ""));
+                        peerConnection.setRemoteDescription(new SimpleSdpObserver() {
+                            @Override
+                            public void onSetSuccess() {
+                                peerConnection.createAnswer(new SimpleSdpObserver() {
+                                    @Override
+                                    public void onCreateSuccess(SessionDescription ans) {
+                                        peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                                            @Override
+                                            public void onSetSuccess() {
+                                                try {
+                                                    JSONObject renegBody = new JSONObject();
+                                                    JSONObject sd = new JSONObject();
+                                                    sd.put("type", "answer");
+                                                    sd.put("sdp", ans.description);
+                                                    renegBody.put("sessionDescription", sd);
+                                                    sfuProxyRequest("PUT", "/sessions/" + sfuSessionId + "/renegotiate", renegBody, (s2, r2) -> finishSfuTask());
+                                                } catch (Throwable ignored) {
+                                                    finishSfuTask();
+                                                }
+                                            }
+                                            @Override public void onSetFailure(String e) { finishSfuTask(); }
+                                        }, ans);
+                                    }
+                                    @Override public void onCreateFailure(String e) { finishSfuTask(); }
+                                }, new MediaConstraints());
+                            }
+                            @Override public void onSetFailure(String e) { finishSfuTask(); }
+                        }, remoteOffer);
+                    } else {
+                        finishSfuTask();
+                    }
+                });
+            } catch (Throwable ignored) {
+                finishSfuTask();
+            }
+        });
     }
 
     private void scheduleIceRecovery(boolean immediate) {
@@ -5631,6 +6212,17 @@ public class NativeCallActivity extends AppCompatActivity {
                 peerScreenSharing = p != null && p.optBoolean("sharing", false);
                 updateControlsUi();
                 updatePipParams();
+                return;
+            }
+            if ("sfu_tracks".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                if (p != null && sfuEnabled) {
+                    subscribeToRemoteSfuTracks(p);
+                }
+                return;
+            }
+            if (sfuActive) {
+                // Already upgraded to Cloudflare Realtime SFU — ignore legacy P2P SDP/ICE
                 return;
             }
             if ("offer".equals(type) || "restart".equals(type)) {
@@ -5820,9 +6412,28 @@ public class NativeCallActivity extends AppCompatActivity {
         if (timerRunnable != null) mainHandler.removeCallbacks(timerRunnable);
         if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
+        if (statsRunnable != null) mainHandler.removeCallbacks(statsRunnable);
         if (outgoingIceFlushRunnable != null) mainHandler.removeCallbacks(outgoingIceFlushRunnable);
         if (hideNoticeRunnable != null) mainHandler.removeCallbacks(hideNoticeRunnable);
         if (controlsHideRunnable != null) mainHandler.removeCallbacks(controlsHideRunnable);
+        if (!sfuSessionId.isEmpty() && !sfuPublishedMids.isEmpty()) {
+            try {
+                JSONArray closeArr = new JSONArray();
+                for (String mid : sfuPublishedMids) {
+                    JSONObject mo = new JSONObject();
+                    mo.put("mid", mid);
+                    closeArr.put(mo);
+                }
+                JSONObject closeBody = new JSONObject();
+                closeBody.put("tracks", closeArr);
+                closeBody.put("force", true);
+                sfuProxyRequest("PUT", "/sessions/" + sfuSessionId + "/tracks/close", closeBody, (s, r) -> {});
+            } catch (Throwable ignored) {}
+        }
+        sfuPublishedMids.clear();
+        sfuSubscribedKeys.clear();
+        sfuQueue.clear();
+        pendingSfuCallbacks.clear();
 
         try { stopScreenCapturerOnly(); } catch (Throwable ignored) {}
         try { stopCameraCaptureInternal(); } catch (Throwable ignored) {}
@@ -7589,6 +8200,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void deliverNativeCallSignal(final String signalJson) {
             NativeCallActivity.deliverSignal(signalJson);
+        }
+
+        @JavascriptInterface
+        public void deliverNativeSfuResponse(final String reqId, final int status, final String bodyJson) {
+            NativeCallActivity.deliverSfuResponse(reqId, status, bodyJson);
         }
 
         @JavascriptInterface

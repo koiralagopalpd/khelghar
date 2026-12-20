@@ -22,6 +22,11 @@ import {
   syncManagedAudioTrack,
   triggerManagedIceRestart,
 } from '../lib/rtcMesh';
+import {
+  CloudflareSfuSession,
+  isRealtimeSfuAvailable,
+  sanitizeSfuTracksPayload,
+} from '../lib/cloudflareSfu';
 import type { GameRoom } from '../types/game';
 
 interface Props {
@@ -73,6 +78,9 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   const wasAudioActiveRef = useRef(false);
   const pcsRef = useRef<Map<string, ManagedPeerEntry>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const sfuSessionRef = useRef<CloudflareSfuSession | null>(null);
+  const sfuEnabledRef = useRef(false);
+  const sfuPeersRef = useRef<Set<string>>(new Set());
   const micOnRef = useRef(false);
   micOnRef.current = micOn;
 
@@ -101,10 +109,17 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
 
   useEffect(() => {
     void loadIceServers();
+    void isRealtimeSfuAvailable().then((ok) => {
+      sfuEnabledRef.current = ok;
+    });
   }, [room.id, loadIceServers]);
 
   const sendSignal = useCallback(
-    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye', payload?: unknown) => {
+    (
+      toUid: string,
+      signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye' | 'sfu_tracks',
+      payload?: unknown
+    ) => {
       sendGameTableSignal(room.id, {
         type: 'room:rtc-signal',
         toUid,
@@ -114,6 +129,18 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     },
     [room.id]
   );
+
+  const ensureSfuSession = useCallback(async () => {
+    if (sfuSessionRef.current) return sfuSessionRef.current;
+    const ice = await fetchCachedIceServers();
+    const sfu = new CloudflareSfuSession(ice.iceServers, {
+      onRemoteTrack: (peerUid, _track, stream) => {
+        setRemoteStreams((prev) => ({ ...prev, [peerUid]: new MediaStream(stream.getTracks()) }));
+      },
+    });
+    sfuSessionRef.current = sfu;
+    return sfu;
+  }, []);
 
   const closePeer = useCallback((peerUid: string) => {
     const entry = pcsRef.current.get(peerUid);
@@ -158,6 +185,9 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
       if (detail.type === 'room:mic-state') {
         const senderUid = String(detail.uid || '');
         if (!allowedSet.has(senderUid)) return;
+        if (detail.micOn && sfuSessionRef.current?.getPublishedPayload()) {
+          sendSignal(senderUid, 'sfu_tracks', sfuSessionRef.current.getPublishedPayload());
+        }
         setPeerMicOn((prev) => ({ ...prev, [senderUid]: Boolean(detail.micOn) }));
         return;
       }
@@ -167,9 +197,27 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         if (!fromUid || fromUid === myUid || !allowedSet.has(fromUid)) return;
         const sig = String(detail.signalType || '');
         if (sig === 'bye') {
+          sfuPeersRef.current.delete(fromUid);
           closePeer(fromUid);
           return;
         }
+        if (sig === 'sfu_tracks') {
+          const parsed = sanitizeSfuTracksPayload(detail.payload);
+          if (!parsed) return;
+          try {
+            const sfu = await ensureSfuSession();
+            await sfu.subscribePeerTracks(fromUid, parsed);
+            sfuPeersRef.current.add(fromUid);
+            if (pcsRef.current.has(fromUid)) {
+              closePeer(fromUid);
+            }
+            if (sfu.getPublishedPayload()) {
+              sendSignal(fromUid, 'sfu_tracks', sfu.getPublishedPayload());
+            }
+          } catch {}
+          return;
+        }
+        if (sfuPeersRef.current.has(fromUid)) return;
         const entry = ensurePeer(fromUid);
         await handleManagedRtcSignal({
           myUid,
@@ -184,16 +232,21 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     };
     window.addEventListener('khelghar:table-rtc', onRtcEvent as EventListener);
     return () => window.removeEventListener('khelghar:table-rtc', onRtcEvent as EventListener);
-  }, [room.id, myUid, activePlayerKey, activePlayerUids, closePeer, ensurePeer, sendSignal]);
+  }, [room.id, myUid, activePlayerKey, activePlayerUids, closePeer, ensurePeer, ensureSfuSession, sendSignal]);
 
   // Synchronize peer connections ONLY with active players
   useEffect(() => {
     const allowedSet = new Set(activePlayerUids);
     for (const existingUid of Array.from(pcsRef.current.keys())) {
-      const keep = allowedSet.has(existingUid) && (micOn || Boolean(peerMicOn[existingUid]));
+      const keep =
+        allowedSet.has(existingUid) &&
+        !sfuPeersRef.current.has(existingUid) &&
+        (micOn || Boolean(peerMicOn[existingUid]));
       if (!keep) closePeer(existingUid);
     }
     for (const uid of activePlayerUids) {
+      if (sfuPeersRef.current.has(uid)) continue;
+      if (sfuEnabledRef.current && sfuSessionRef.current?.getPublishedPayload()) continue;
       if (micOn || peerMicOn[uid]) {
         const entry = ensurePeer(uid);
         syncManagedAudioTrack(entry, micOn ? localStreamRef.current : null, GROUP_VOICE_BITRATE_BPS, true);
@@ -218,7 +271,11 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
 
   const hasAudio = micOn || Object.keys(remoteStreams).length > 0;
   const { quality: rtcQuality, rttMs: rtcRttMs } = useRtcNetworkQuality(
-    () => Array.from(pcsRef.current.values()).map((e) => e.pc),
+    () => {
+      const list = Array.from(pcsRef.current.values()).map((e) => e.pc);
+      if (sfuSessionRef.current?.pc) list.push(sfuSessionRef.current.pc);
+      return list;
+    },
     hasAudio
   );
 
@@ -321,6 +378,11 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
       for (const peerUid of Array.from(pcsRef.current.keys())) {
         closePeer(peerUid);
       }
+      if (sfuSessionRef.current) {
+        sfuSessionRef.current.close();
+        sfuSessionRef.current = null;
+      }
+      sfuPeersRef.current.clear();
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((t) => t.stop());
         localStreamRef.current = null;
@@ -373,13 +435,33 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         sendGameTableSignal(room.id, { type: 'room:mic-state', micOn: true });
         setMicOn(true);
         triggerHaptic('medium');
-        for (const entry of pcsRef.current.values()) {
-          syncManagedAudioTrack(entry, stream, GROUP_VOICE_BITRATE_BPS, true);
+        let sfuPublished = false;
+        if (sfuEnabledRef.current) {
+          try {
+            const sfu = await ensureSfuSession();
+            const published = await sfu.publishTracks(stream);
+            if (published) {
+              sfuPublished = true;
+              for (const uid of activePlayerUids) {
+                sendSignal(uid, 'sfu_tracks', published);
+              }
+            }
+          } catch {
+            sfuPublished = false;
+          }
+        }
+        if (!sfuPublished) {
+          for (const entry of pcsRef.current.values()) {
+            syncManagedAudioTrack(entry, stream, GROUP_VOICE_BITRATE_BPS, true);
+          }
         }
       } else {
         localVadRef.current?.stop();
         localVadRef.current = null;
         setLocalSpeaking(false);
+        if (sfuSessionRef.current) {
+          void sfuSessionRef.current.unpublishTrackKind('audio').catch(() => {});
+        }
         if (localStreamRef.current) {
           localStreamRef.current.getTracks().forEach((t) => t.stop());
           localStreamRef.current = null;

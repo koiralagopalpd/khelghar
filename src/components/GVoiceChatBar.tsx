@@ -16,6 +16,43 @@ export function cleanTextForSpeech(text: string): string {
     .trim();
 }
 
+function toPlayableAudioSrc(base64Data: string, rawMimeType?: string): string {
+  const rawMime = typeof rawMimeType === 'string' && rawMimeType ? rawMimeType : 'audio/wav';
+  if (!/^audio\/(l16|pcm)/i.test(rawMime)) {
+    return `data:${rawMime};base64,${base64Data}`;
+  }
+  const rateMatch = rawMime.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, Number(rateMatch[1]))) : 24000;
+  const bin = atob(base64Data);
+  const pcmLen = bin.length;
+  const wav = new ArrayBuffer(44 + pcmLen);
+  const view = new DataView(wav);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcmLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcmLen, true);
+  const bytes = new Uint8Array(wav, 44);
+  for (let i = 0; i < pcmLen; i++) bytes[i] = bin.charCodeAt(i);
+  let outBin = '';
+  const full = new Uint8Array(wav);
+  for (let i = 0; i < full.length; i += 0x8000) {
+    outBin += String.fromCharCode(...full.subarray(i, i + 0x8000));
+  }
+  return `data:audio/wav;base64,${btoa(outBin)}`;
+}
+
 const ttsAudioCache = new Map<string, string>();
 let activeTtsAudio: HTMLAudioElement | null = null;
 let activeTtsAbort: AbortController | null = null;
@@ -127,8 +164,7 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
       if (seq !== ttsSessionSeq) return;
       const data = await res.json().catch(() => ({}));
       if (res.ok && typeof data?.audioBase64 === 'string' && data.audioBase64) {
-        const mime = typeof data.mimeType === 'string' ? data.mimeType : 'audio/wav';
-        const src = `data:${mime};base64,${data.audioBase64}`;
+        const src = toPlayableAudioSrc(data.audioBase64, data.mimeType);
         if (ttsAudioCache.size >= 30) {
           const oldest = ttsAudioCache.keys().next().value;
           if (oldest) ttsAudioCache.delete(oldest);
@@ -402,7 +438,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       if (!closedRef.current && !enteredFallback && !wsOpenedReady) {
         enterFallback('Live आवाज जोडिन समय लाग्यो — माइक थिचेर बोल्नुहोस्।');
       }
-    }, 6000);
+    }, 9500);
 
     void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
       if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) return;
@@ -514,6 +550,9 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         processorRef.current = processor;
 
         processor.onaudioprocess = (event) => {
+          if (inputCtx.state === 'suspended') {
+            void inputCtx.resume().catch(() => {});
+          }
           if (
             closedRef.current ||
             livePipelineCancelledRef.current ||
@@ -601,8 +640,8 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         if (speakerMutedRef.current || closedRef.current) return;
 
         if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
-          const mime = typeof data.replyAudioMimeType === 'string' ? data.replyAudioMimeType : 'audio/wav';
-          const audio = new Audio(`data:${mime};base64,${data.replyAudioBase64}`);
+          const playSrc = toPlayableAudioSrc(data.replyAudioBase64, data.replyAudioMimeType);
+          const audio = new Audio(playSrc);
           audio.playbackRate = 1.04;
           fallbackAudioRef.current = audio;
           setGSpeaking(true);

@@ -95,6 +95,11 @@ import {
   triggerManagedIceRestart,
 } from '../lib/rtcMesh';
 import {
+  CloudflareSfuSession,
+  isRealtimeSfuAvailable,
+  sanitizeSfuTracksPayload,
+} from '../lib/cloudflareSfu';
+import {
   AppFeatures,
   GAMES_CATALOG,
   GameRoom,
@@ -452,6 +457,9 @@ export const GroupRoomView: React.FC<Props> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const sfuSessionRef = useRef<CloudflareSfuSession | null>(null);
+  const sfuEnabledRef = useRef(false);
+  const sfuPeersRef = useRef<Set<string>>(new Set());
   const hasTurnRelayRef = useRef(true);
   const pcsRef = useRef<Map<string, ManagedPeerEntry>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
@@ -577,10 +585,13 @@ export const GroupRoomView: React.FC<Props> = ({
     return result;
   }, []);
 
-  // Load ICE servers cleanly
+  // Load ICE servers & SFU availability cleanly
   useEffect(() => {
     if (!groupId) return;
     void loadIceServers();
+    void isRealtimeSfuAvailable().then((ok) => {
+      sfuEnabledRef.current = ok;
+    });
   }, [groupId, loadIceServers]);
 
   // Decrypt incoming or loaded E2EE group messages
@@ -672,12 +683,46 @@ export const GroupRoomView: React.FC<Props> = ({
   }, [groupId, detail?.messages, decryptedMsgs, loadMessageMedia]);
 
   const sendRtcSignal = useCallback(
-    (toUid: string, signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye', payload?: unknown) => {
+    (
+      toUid: string,
+      signalType: 'offer' | 'answer' | 'ice' | 'ice_batch' | 'bye' | 'sfu_tracks',
+      payload?: unknown
+    ) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({ type: 'group:rtc-signal', toUid, signalType, payload: payload ?? null }));
     },
     []
+  );
+
+  const ensureSfuSession = useCallback(async () => {
+    if (sfuSessionRef.current) return sfuSessionRef.current;
+    const ice = await fetchCachedIceServers();
+    const sfu = new CloudflareSfuSession(ice.iceServers, {
+      onRemoteTrack: (peerUid, _track, stream) => {
+        setRemoteStreams((prev) => ({ ...prev, [peerUid]: new MediaStream(stream.getTracks()) }));
+      },
+    });
+    sfuSessionRef.current = sfu;
+    return sfu;
+  }, []);
+
+  const broadcastSfuTracks = useCallback(
+    (targetUids?: string[]) => {
+      const published = sfuSessionRef.current?.getPublishedPayload();
+      if (!published) return;
+      const targets =
+        targetUids ||
+        (detail?.members || [])
+          .filter((m) => m.uid !== currentUser.uid && onlineUids.includes(m.uid))
+          .map((m) => m.uid);
+      for (const uid of targets) {
+        if (uid && uid !== currentUser.uid) {
+          sendRtcSignal(uid, 'sfu_tracks', published);
+        }
+      }
+    },
+    [detail?.members, onlineUids, currentUser.uid, sendRtcSignal]
   );
 
   const closePeer = useCallback((peerUid: string) => {
@@ -720,7 +765,11 @@ export const GroupRoomView: React.FC<Props> = ({
   const hasGroupVoice = myMicOn || Object.keys(remoteStreams).length > 0;
   const { online: netOnline, reconnectingBanner: netReconnecting } = useNetworkOnlineStatus();
   const { quality: rtcQuality, rttMs: rtcRttMs } = useRtcNetworkQuality(
-    () => Array.from(pcsRef.current.values()).map((e) => e.pc),
+    () => {
+      const list = Array.from(pcsRef.current.values()).map((e) => e.pc);
+      if (sfuSessionRef.current?.pc) list.push(sfuSessionRef.current.pc);
+      return list;
+    },
     hasGroupVoice
   );
   useEffect(() => {
@@ -813,6 +862,11 @@ export const GroupRoomView: React.FC<Props> = ({
       for (const peerUid of Array.from(pcsRef.current.keys())) {
         closePeer(peerUid);
       }
+      if (sfuSessionRef.current) {
+        sfuSessionRef.current.close();
+        sfuSessionRef.current = null;
+      }
+      sfuPeersRef.current.clear();
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((t) => t.stop());
         localStreamRef.current = null;
@@ -931,6 +985,9 @@ export const GroupRoomView: React.FC<Props> = ({
               return;
             }
             if (data.type === 'group:mic-state') {
+              if (data.uid && data.uid !== currentUser.uid && data.micOn && sfuSessionRef.current?.getPublishedPayload()) {
+                sendRtcSignal(String(data.uid), 'sfu_tracks', sfuSessionRef.current.getPublishedPayload());
+              }
               setDetail((prev) => {
                 if (!prev) return prev;
                 if (Array.isArray(data.members)) {
@@ -949,9 +1006,30 @@ export const GroupRoomView: React.FC<Props> = ({
               const fromUid = String(data.fromUid);
               const sig = String(data.signalType || '');
               if (sig === 'bye') {
+                sfuPeersRef.current.delete(fromUid);
                 closePeer(fromUid);
                 return;
               }
+              if (sig === 'sfu_tracks') {
+                const parsed = sanitizeSfuTracksPayload(data.payload);
+                if (!parsed) return;
+                try {
+                  const sfu = await ensureSfuSession();
+                  await sfu.subscribePeerTracks(fromUid, parsed);
+                  sfuPeersRef.current.add(fromUid);
+                  // Close any fallback P2P mesh connection to this peer since SFU is now live
+                  if (pcsRef.current.has(fromUid)) {
+                    closePeer(fromUid);
+                  }
+                  if (sfu.getPublishedPayload()) {
+                    sendRtcSignal(fromUid, 'sfu_tracks', sfu.getPublishedPayload());
+                  }
+                } catch {
+                  // Leave P2P mesh fallback available on SFU failure
+                }
+                return;
+              }
+              if (sfuPeersRef.current.has(fromUid)) return;
               const entry = ensurePeer(fromUid);
               await handleManagedRtcSignal({
                 myUid: currentUser.uid,
@@ -1055,12 +1133,17 @@ export const GroupRoomView: React.FC<Props> = ({
 
     for (const existingUid of Array.from(pcsRef.current.keys())) {
       const m = members.find((x) => x.uid === existingUid);
-      const shouldKeep = peerIds.has(existingUid) && (myMicOn || Boolean(m?.micOn));
+      const shouldKeep =
+        peerIds.has(existingUid) &&
+        !sfuPeersRef.current.has(existingUid) &&
+        (myMicOn || Boolean(m?.micOn));
       if (!shouldKeep) closePeer(existingUid);
     }
 
     for (const m of members) {
       if (m.uid === currentUser.uid || !onlineSet.has(m.uid)) continue;
+      if (sfuPeersRef.current.has(m.uid)) continue;
+      if (sfuEnabledRef.current && sfuSessionRef.current?.getPublishedPayload()) continue;
       if (myMicOn || m.micOn) {
         const entry = ensurePeer(m.uid);
         syncLocalTracksToPeer(entry, myMicOn ? localStreamRef.current : null);
@@ -1110,13 +1193,31 @@ export const GroupRoomView: React.FC<Props> = ({
         await setSocialGroupMic(groupId, true);
         setMyMicOn(true);
         triggerHaptic('medium');
-        for (const entry of pcsRef.current.values()) {
-          syncLocalTracksToPeer(entry, stream);
+        let sfuPublished = false;
+        if (sfuEnabledRef.current) {
+          try {
+            const sfu = await ensureSfuSession();
+            const published = await sfu.publishTracks(stream);
+            if (published) {
+              sfuPublished = true;
+              broadcastSfuTracks();
+            }
+          } catch {
+            sfuPublished = false;
+          }
+        }
+        if (!sfuPublished) {
+          for (const entry of pcsRef.current.values()) {
+            syncLocalTracksToPeer(entry, stream);
+          }
         }
       } else {
         localVadRef.current?.stop();
         localVadRef.current = null;
         setLocalSpeaking(false);
+        if (sfuSessionRef.current) {
+          void sfuSessionRef.current.unpublishTrackKind('audio').catch(() => {});
+        }
         if (localStreamRef.current) {
           localStreamRef.current.getTracks().forEach((t) => t.stop());
           localStreamRef.current = null;
