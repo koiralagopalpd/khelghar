@@ -2976,7 +2976,7 @@ export const SocialDrawer: React.FC<Props> = ({
                           )}
                           <button
                             type="button"
-                            disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
+                            disabled={!gProfileComplete || (childMode && childGameLocked)}
                             onClick={() => {
                               if (selectedGame) {
                                 onStartAiGame(selectedGame);
@@ -2995,7 +2995,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 <button
                                   key={game.id}
                                   type="button"
-                                  disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
+                                  disabled={!gProfileComplete || (childMode && childGameLocked)}
                                   onClick={() => {
                                     onStartAiGame(game.id);
                                     onClose();
@@ -3304,7 +3304,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     {suggestedGame && (
                                       <button
                                         type="button"
-                                        disabled={hasUnresolvedRoom || !gProfileComplete || (childMode && childGameLocked)}
+                                        disabled={!gProfileComplete || (childMode && childGameLocked)}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           onStartAiGame(suggestedGame.id);
