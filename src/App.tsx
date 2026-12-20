@@ -2324,7 +2324,7 @@ function GameShell() {
                 onSendInGameChat={handleSendInGameChat}
               />
             )}
-            {activeGame === 'snake_ladder' && <SnakeLadderGame onExit={handleExitGame} />}
+            {activeGame === 'snake_ladder' && (\n              <SnakeLadderGame mode={playMode} room={activeRoom} currentUser={profile} onExit={handleExitGame} />\n            )}
             {activeGame === 'bagh_chal' && (
               <BaghChalGame
                 mode={playMode}
