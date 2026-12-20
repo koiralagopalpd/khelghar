@@ -3,7 +3,6 @@ import confetti from 'canvas-confetti';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { submitRoomMove } from '../../lib/cloudflareService';
 
-type PlayerState = { position: number };
 type SnakeLadderState = {
   positions: number[];
   turn: number;
@@ -64,6 +63,11 @@ function playCue(kind: 'dice' | 'ladder' | 'snake' | 'win') {
 export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onExit }) => {
   const online = mode === 'online' && Boolean(room);
   const [localState, setLocalState] = useState<SnakeLadderState>(initialState);
+  const [visualPositions, setVisualPositions] = useState<number[]>([0, 0]);
+  const [rolling, setRolling] = useState(false);
+  const [diceFace, setDiceFace] = useState(1);
+  const [moment, setMoment] = useState<'ladder' | 'snake' | 'winner' | null>(null);
+  const rollLock = React.useRef(false);
   const [soundOn, setSoundOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showRules, setShowRules] = useState(false);
@@ -120,27 +124,51 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
     }
   };
 
-  const makeMove = async (seat: number, forcedDice?: number) => {
-    if (busy || state.winnerSeat !== null || state.turn !== seat) return;
+  const makeMove = async (seat: number) => {
+    if (rollLock.current || state.winnerSeat !== null || state.turn !== seat) return;
+    rollLock.current = true;
     setBusy(true);
-    const value = forcedDice ?? (1 + Math.floor(Math.random() * 6));
+    setMoment(null);
+    setRolling(true);
+    for (let i = 0; i < 9; i += 1) {
+      setDiceFace(1 + Math.floor(Math.random() * 6));
+      await new Promise((resolve) => window.setTimeout(resolve, 75));
+    }
+    const value = 1 + Math.floor(Math.random() * 6);
+    setDiceFace(value);
+    setRolling(false);
     if (soundOn) playCue('dice');
     const oldPosition = state.positions[seat] || 0;
-    let position = oldPosition + value;
-    let event = `${playerNames[seat]} ले ${value} फाल्नुभयो।`;
-    if (position > 100) {
-      position = oldPosition;
+    const target = oldPosition + value;
+    let position = target > 100 ? oldPosition : target;
+    let event = playerNames[seat] + ' ले ' + value + ' फाल्नुभयो।';
+    let special: 'ladder' | 'snake' | null = null;
+    if (target > 100) {
       event += ' १०० पुग्न ठ्याक्कै चाहिन्छ।';
-    } else if (LADDERS[position]) {
-      const from = position;
-      position = LADDERS[from];
-      event = `🎉 ${playerNames[seat]} ${from} बाट सिँढी चढेर ${position} पुग्नुभयो!`;
-      if (soundOn) playCue('ladder');
-    } else if (SNAKES[position]) {
-      const from = position;
-      position = SNAKES[from];
-      event = `🐍 ${playerNames[seat]} ${from} बाट सर्पले ${position} मा झार्‍यो!`;
-      if (soundOn) playCue('snake');
+    } else {
+      for (let step = oldPosition + 1; step <= position; step += 1) {
+        setVisualPositions((prev) => prev.map((p, index) => index === seat ? step : p));
+        await new Promise((resolve) => window.setTimeout(resolve, 175));
+      }
+      if (LADDERS[position]) {
+        const from = position;
+        position = LADDERS[from];
+        special = 'ladder';
+        event = '🎉 ' + playerNames[seat] + ' सिँढी चढेर ' + position + ' पुग्नुभयो!';
+        if (soundOn) playCue('ladder');
+        await new Promise((resolve) => window.setTimeout(resolve, 180));
+        setVisualPositions((prev) => prev.map((p, index) => index === seat ? position : p));
+        await new Promise((resolve) => window.setTimeout(resolve, 550));
+      } else if (SNAKES[position]) {
+        const from = position;
+        position = SNAKES[from];
+        special = 'snake';
+        event = '🐍 ' + playerNames[seat] + ' लाई सर्पले ' + position + ' मा झार्‍यो!';
+        if (soundOn) playCue('snake');
+        await new Promise((resolve) => window.setTimeout(resolve, 180));
+        setVisualPositions((prev) => prev.map((p, index) => index === seat ? position : p));
+        await new Promise((resolve) => window.setTimeout(resolve, 550));
+      }
     }
     const positions = [...state.positions];
     positions[seat] = position;
@@ -150,17 +178,25 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
       turn: won ? seat : (seat + 1) % playerCount,
       dice: value,
       winnerSeat: won ? seat : null,
-      lastEvent: won ? `🏆 ${playerNames[seat]} विजेता!` : event,
+      lastEvent: won ? '🏆 ' + playerNames[seat] + ' विजेता!' : event,
     };
-    await new Promise((resolve) => window.setTimeout(resolve, 220));
+    setVisualPositions(positions);
     await commit(next);
+    rollLock.current = false;
+    if (won) {
+      setMoment('winner');
+      confetti({ particleCount: 220, spread: 110, origin: { y: 0.58 } });
+      if (soundOn) playCue('win');
+    } else if (special) {
+      setMoment(special);
+    }
   };
 
   useEffect(() => {
-    if (online || state.winnerSeat !== null || state.turn !== 1 || busy) return;
+    if (online || state.winnerSeat !== null || state.turn !== 1 || busy || rolling) return;
     const timer = window.setTimeout(() => { void makeMove(1); }, 850);
     return () => window.clearTimeout(timer);
-  }, [online, state, busy]);
+  }, [online, state, busy, rolling]);
 
   useEffect(() => {
     setCelebrated(false);
@@ -168,7 +204,11 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
 
   const reset = () => {
     setLocalState(initialState());
+    setVisualPositions([0, 0]);
     setBusy(false);
+    setRolling(false);
+    setMoment(null);
+    rollLock.current = false;
     setCelebrated(false);
   };
 
@@ -184,6 +224,7 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
 
   return (
     <div className="fixed inset-0 z-[120] flex flex-col overflow-hidden text-white" style={{ background: 'radial-gradient(ellipse at 50% 0%,#285d4a 0%,#102d2b 62%,#091b22 100%)', paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+      <style>{'@keyframes slDiceSpin{0%{transform:rotate(0) scale(1)}25%{transform:rotate(100deg) scale(1.15)}50%{transform:rotate(210deg) scale(.9)}75%{transform:rotate(310deg) scale(1.12)}100%{transform:rotate(360deg) scale(1)}}.sl-dice-roll{animation:slDiceSpin .68s ease-in-out}'}</style>
       <header className="flex shrink-0 items-center justify-between px-3 py-2">
         <button onClick={onExit} className="rounded-full bg-white/10 px-3 py-2 text-sm font-bold">‹ बाहिर</button>
         <div className="text-center"><div className="text-lg font-black">🐍 सर्प र सिँढी</div><div className="text-[10px] text-emerald-100">चौतारीको रमाइलो यात्रा</div></div>
@@ -200,7 +241,7 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
             const active = state.turn === seat && state.winnerSeat === null;
             return <div key={seat} className={`flex flex-1 items-center gap-2 rounded-xl border p-2 ${active ? 'border-amber-300 bg-amber-300/15 shadow-lg shadow-amber-300/10' : 'border-white/10 bg-white/5'}`}>
               <span className="flex h-10 w-10 items-center justify-center rounded-full text-2xl" style={{ background: pawn.color }}>{pawn.icon}</span>
-              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-black">{playerNames[seat]}</span><span className="text-[10px] text-emerald-100">{seat === 1 && !online ? 'G कम्प्युटर' : online ? (seat === mySeat ? 'तपाईं' : 'अनलाइन साथी') : 'खेलाडी'} · {state.positions[seat]}/100</span></span>
+              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-black">{playerNames[seat]}</span><span className="text-[10px] text-emerald-100">{seat === 1 && !online ? 'G कम्प्युटर' : online ? (seat === mySeat ? 'तपाईं' : 'अनलाइन साथी') : 'खेलाडी'} · {visualPositions[seat]}/100</span></span>
               {active && <span className="text-[10px] font-black text-amber-200">पालो</span>}
             </div>;
           })}
@@ -218,7 +259,7 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
                 {isLadder && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">↗</span>}
                 {isSnake && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">🐍</span>}
                 <div className="relative z-[3] flex flex-wrap items-center justify-center gap-0.5">
-                  {occupants.map(seat => <span key={seat} className="flex h-[clamp(15px,4vw,25px)] w-[clamp(15px,4vw,25px)] items-center justify-center rounded-full border-2 text-[clamp(10px,2.7vw,19px)] shadow-md" style={{ background: PAWNS[seat].color, borderColor: PAWNS[seat].ring }}>{PAWNS[seat].icon}</span>)}
+                  {/* animated pawns are rendered above the board */}
                 </div>
               </div>;
             })}
@@ -238,11 +279,19 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
               <circle cx={a.x-.65} cy={a.y-.35} r=".3" fill="white"/><circle cx={a.x+.65} cy={a.y-.35} r=".3" fill="white"/>
             </g>)}
           </svg>
+          {visualPositions.map((position, seat) => {
+            const row = Math.floor((Math.max(1, position) - 1) / 10);
+            const offset = (Math.max(1, position) - 1) % 10;
+            const col = row % 2 === 0 ? offset : 9 - offset;
+            const x = col * 10 + 5 + (seat === 0 ? -1.6 : 1.6);
+            const y = 95 - row * 10;
+            return <div key={seat} className="pointer-events-none absolute z-10 flex h-[8%] w-[8%] items-center justify-center rounded-full border-[3px] text-[clamp(15px,4vw,25px)] shadow-lg" style={{ left: x + '%', top: y + '%', transform: 'translate(-50%,-50%)', background: 'linear-gradient(145deg,' + PAWNS[seat].color + ',#172554)', borderColor: PAWNS[seat].ring, transition: 'left 160ms ease, top 160ms ease' }}>{PAWNS[seat].icon}</div>;
+          })}
         </div>
         <div className="flex w-full max-w-[560px] items-center gap-3 rounded-2xl border border-white/10 bg-white/10 p-2">
           <div className="flex min-w-[78px] flex-col items-center rounded-xl bg-[#f6c95d] px-3 py-2 text-[#3d2b10]">
-            <span className="text-3xl leading-none">{state.dice ? ['⚀','⚁','⚂','⚃','⚄','⚅'][state.dice-1] : '🎲'}</span>
-            <span className="mt-1 text-[10px] font-black">{state.dice ? `आयो ${state.dice}` : 'पासा'}</span>
+            <span className={'text-4xl leading-none ' + (rolling ? 'sl-dice-roll' : '')}>{['⚀','⚁','⚂','⚃','⚄','⚅'][diceFace-1]}</span>
+            <span className="mt-1 text-[10px] font-black">{rolling ? 'घुम्दैछ…' : state.dice ? 'आयो ' + state.dice : 'पासा'}</span>
           </div>
           <div className="min-w-0 flex-1 text-center text-xs font-bold leading-relaxed">{state.lastEvent}</div>
           {state.winnerSeat !== null
@@ -252,6 +301,15 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
         {state.winnerSeat !== null && <div className="animate-bounce text-center text-xl font-black text-amber-200">🏆 बधाई छ, {playerNames[state.winnerSeat]}! 🎉</div>}
         {online && room?.status !== 'playing' && <p className="text-xs text-amber-200">अर्को खेलाडी जोडिएपछि खेल सुरु हुन्छ।</p>}
       </div>
+      {moment && <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-5" onClick={() => setMoment(null)}>
+        <div className="w-full max-w-sm rounded-[28px] border-4 border-white bg-gradient-to-br from-yellow-100 to-amber-300 p-5 text-center text-emerald-950 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+          <div className="mb-2 text-6xl">{moment === 'ladder' ? '🪜' : moment === 'snake' ? '🐍' : '🏆'}</div>
+          <div className="text-2xl font-black">{moment === 'ladder' ? 'वाह! सिँढी चढ्नुभयो!' : moment === 'snake' ? 'ओहो! सर्पले भेट्यो!' : 'विजेता बन्नुभयो!'}</div>
+          <p className="mt-2 text-sm font-semibold">{moment === 'ladder' ? 'ताली र खुसीको आवाज! रमाइलो गर्दै अगाडि बढौँ।' : moment === 'snake' ? 'चिन्ता नगर्नुहोस्, फेरि पासा फालेर अगाडि बढ्नुहोस्।' : 'ताली! आतसबाजी र विशेष धुन! सबैलाई बधाई!'}</p>
+          <div className="mt-3 text-3xl">🎊 👏 🎉 🥳</div>
+          <button onClick={() => setMoment(null)} className="mt-4 rounded-full bg-emerald-800 px-6 py-3 text-sm font-black text-white">{moment === 'winner' ? 'बधाई!' : 'अगाडि बढौँ'}</button>
+        </div>
+      </div>}
     </div>
   );
 };
