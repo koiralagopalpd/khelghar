@@ -273,8 +273,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const [micActiveLevel, setMicActiveLevel] = useState(0);
   const [callSeconds, setCallSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState('');
-  const [lastTranscript, setLastTranscript] = useState('');
-  const [lastReply, setLastReply] = useState('');
 
   // Fallback ephemeral push-to-talk states (used only if live WS is unavailable)
   const [fallbackRecording, setFallbackRecording] = useState(false);
@@ -387,8 +385,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     liveReadyRef.current = false;
     setPhase('connecting');
     setVoiceError('');
-    setLastTranscript('');
-    setLastReply('');
     setCallSeconds(0);
     setMicMuted(false);
     setSpeakerMuted(false);
@@ -460,8 +456,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
             }
             setPhase('live');
             setVoiceError('');
-          } else if (msg.type === 'transcript' && typeof msg.text === 'string' && msg.text.trim()) {
-            setLastTranscript(msg.text.trim());
           } else if (msg.type === 'audio' && typeof msg.data === 'string') {
             schedulePcmPlayback(msg.data);
           } else if (msg.type === 'interrupted') {
@@ -633,10 +627,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || 'आवाज पठाउन सकिएन।');
-        if (typeof data.transcript === 'string' && data.transcript.trim()) {
-          setLastTranscript(data.transcript.trim());
-        }
-        if (typeof data.reply === 'string' && data.reply.trim()) setLastReply(data.reply.trim());
         if (speakerMutedRef.current || closedRef.current) return;
 
         if (typeof data.reply === 'string' && data.reply.trim()) {
@@ -698,7 +688,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
     // Ensure live pipeline is completely stopped so Android grants exclusive mic access to MediaRecorder
     stopLivePipelines();
     setVoiceError('');
-    setLastTranscript('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -871,12 +860,6 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           <span className="h-2 w-2 rounded-full bg-cyan-300 animate-pulse" />
           आवाज बुझ्दै र जवाफ तयार गर्दैछ…
         </div>
-      )}
-      {lastTranscript && (
-        <p className="text-[11px] text-emerald-200/85 truncate">तपाईं: “{lastTranscript}”</p>
-      )}
-      {lastReply && (
-        <p className="text-[11px] text-white/90">G: {lastReply}</p>
       )}
       {voiceError && <p className="text-[11px] text-rose-300">{voiceError}</p>}
     </div>
