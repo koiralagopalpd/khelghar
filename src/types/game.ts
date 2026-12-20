@@ -412,7 +412,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     titleEn: 'Snakes & Ladders',
     subtitle: 'बालमैत्री नेपाली बोर्ड गेम · पासा, सिँढी र रमाइलो सर्प',
     playersLabel: '२–४ खेलाडी',
-    playerCounts: [1],
+    playerCounts: [2],
     image: '/assets/snake-ladder-card.svg',
     accentColor: '#F59E0B',
   },
