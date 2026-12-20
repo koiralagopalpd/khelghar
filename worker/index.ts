@@ -1716,7 +1716,7 @@ export default {
       const body=postBody||{};
       let text=String(body.text||"").trim();
       if(path==="/api/g/voice"){
-        const audioBase64=String(body.audioBase64||"").replace(/^data:[^;]+;base64,/,"").trim();
+        const audioBase64=String(body.audioBase64||"").replace(/^data:[^,]*;base64,/i,"").trim();
         if(!audioBase64)return json({error:"आवाज रेकर्ड भएन। फेरि प्रयास गर्नुहोस्।"},400);
         if(audioBase64.length>6*1024*1024)return json({error:"आवाज फाइल धेरै ठूलो भयो। छोटो सन्देश बोल्नुहोस्।"},413);
         try{
@@ -3881,7 +3881,7 @@ export default {
         try{server.send(JSON.stringify({type:"fallback",error:"Live voice तयार हुन समय लाग्यो — माइक थिचेर बोल्नुहोस्।"}));server.close();}catch{}
         try{upstream.close();}catch{}
       }
-    },15000);
+    },8000);
     const clearSetupTimer=()=>{try{clearTimeout(setupTimer);}catch{}};
     upstream.addEventListener("message",(evt:MessageEvent)=>{
       try{
@@ -3895,6 +3895,8 @@ export default {
         }
         if(msg.setupComplete&&!readySent){readySent=true;clearSetupTimer();server.send(JSON.stringify({type:"ready"}));}
         const content=msg?.serverContent;
+        const heardText=content?.inputTranscription?.text;
+        if(typeof heardText==="string"&&heardText.trim())server.send(JSON.stringify({type:"transcript",text:heardText}));
         for(const part of content?.modelTurn?.parts??[]){
           if(part?.inlineData?.data)server.send(JSON.stringify({type:"audio",data:part.inlineData.data}));
         }
@@ -3916,7 +3918,7 @@ export default {
     });
     upstream.addEventListener("error",()=>{clearSetupTimer();try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
     try{
-      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{parts:[{text:systemInstruction}]}}}));
+      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},inputAudioTranscription:{},systemInstruction:{parts:[{text:systemInstruction}]}}}));
     }catch{
       clearSetupTimer();
       try{server.send(JSON.stringify({type:"fallback",error:"Live voice सुरु गर्न सकिएन।"}));server.close();}catch{}
