@@ -88,6 +88,9 @@ const AdminDashboardModal = lazy(() =>
 const GameLobbyModal = lazy(() =>
   import('./components/GameLobbyModal').then((m) => ({ default: m.GameLobbyModal }))
 );
+const SnakeLadderGame = lazy(() =>
+  import('./components/games/SnakeLadderGame').then((m) => ({ default: m.SnakeLadderGame }))
+);
 const PasaLudoGame = lazy(() =>
   import('./components/games/PasaLudoGame').then((m) => ({ default: m.PasaLudoGame }))
 );
@@ -2321,6 +2324,7 @@ function GameShell() {
                 onSendInGameChat={handleSendInGameChat}
               />
             )}
+            {activeGame === 'snake_ladder' && <SnakeLadderGame onExit={handleExitGame} />}
             {activeGame === 'bagh_chal' && (
               <BaghChalGame
                 mode={playMode}
