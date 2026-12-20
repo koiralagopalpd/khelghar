@@ -4604,6 +4604,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private JSONObject pendingRemoteSfuTracks = null;
     private final ConcurrentLinkedQueue<Runnable> sfuQueue = new ConcurrentLinkedQueue<>();
     private boolean sfuQueueBusy = false;
+    private long lastSfuRestartAtMs = 0L;
 
     // UI elements
     private FrameLayout rootLayout;
@@ -5772,9 +5773,7 @@ public class NativeCallActivity extends AppCompatActivity {
                             showNotice("SFU नेटवर्क कमजोर भयो — पुनः जडान हुँदैछ…");
                         } else if (s == PeerConnection.IceConnectionState.FAILED) {
                             showNotice("SFU जडान टुट्यो — पुनः जडान प्रयास हुँदैछ…");
-                            try {
-                                if (peerConnection != null) peerConnection.restartIce();
-                            } catch (Throwable ignored) {}
+                            scheduleSfuIceRestart();
                         }
                     });
                 }
@@ -6050,6 +6049,55 @@ public class NativeCallActivity extends AppCompatActivity {
             } catch (Throwable ignored) {
                 finishSfuTask();
             }
+        });
+    }
+
+    private void scheduleSfuIceRestart() {
+        if (ending || !sfuActive || sfuSessionId.isEmpty() || peerConnection == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSfuRestartAtMs < 5000L) return;
+        lastSfuRestartAtMs = now;
+        enqueueSfuTask(() -> {
+            final PeerConnection pc = peerConnection;
+            if (ending || !sfuActive || pc == null || sfuSessionId.isEmpty()) {
+                finishSfuTask();
+                return;
+            }
+            MediaConstraints constraints = new MediaConstraints();
+            constraints.mandatory.add(new MediaConstraints.KeyValuePair("IceRestart", "true"));
+            pc.createOffer(new SimpleSdpObserver() {
+                @Override
+                public void onCreateSuccess(SessionDescription offer) {
+                    pc.setLocalDescription(new SimpleSdpObserver() {
+                        @Override
+                        public void onSetSuccess() {
+                            try {
+                                JSONObject body = new JSONObject();
+                                JSONObject sd = new JSONObject();
+                                sd.put("type", "offer");
+                                sd.put("sdp", offer.description);
+                                body.put("sessionDescription", sd);
+                                sfuProxyRequest("PUT", "/sessions/" + sfuSessionId + "/renegotiate", body, (st, resp) -> {
+                                    JSONObject ans = resp != null ? resp.optJSONObject("sessionDescription") : null;
+                                    if (!ending && st >= 200 && st < 300 && ans != null && !ans.optString("sdp", "").isEmpty()) {
+                                        SessionDescription remoteAns = new SessionDescription(SessionDescription.Type.ANSWER, ans.optString("sdp"));
+                                        pc.setRemoteDescription(new SimpleSdpObserver() {
+                                            @Override public void onSetSuccess() { finishSfuTask(); }
+                                            @Override public void onSetFailure(String e) { finishSfuTask(); }
+                                        }, remoteAns);
+                                    } else {
+                                        finishSfuTask();
+                                    }
+                                });
+                            } catch (Throwable ignored) {
+                                finishSfuTask();
+                            }
+                        }
+                        @Override public void onSetFailure(String e) { finishSfuTask(); }
+                    }, offer);
+                }
+                @Override public void onCreateFailure(String e) { finishSfuTask(); }
+            }, constraints);
         });
     }
 
