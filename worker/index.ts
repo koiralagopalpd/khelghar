@@ -1687,10 +1687,17 @@ export default {
       try{
         const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
         const ttsData=await ttsRes.json().catch(()=>({})) as any;
-        const inlinePart=ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        const audioParts=(Array.isArray(ttsData?.candidates)?ttsData.candidates:[])
+          .flatMap((candidate:any)=>Array.isArray(candidate?.content?.parts)?candidate.content.parts:[]);
+        const inlinePart=audioParts
+          .map((part:any)=>part?.inlineData)
+          .find((part:any)=>typeof part?.data==="string"&&part.data.length>0);
         const audioBase64=inlinePart?.data||"";
         const audioMimeType=typeof inlinePart?.mimeType==="string"&&inlinePart.mimeType?inlinePart.mimeType:"audio/wav";
-        if(!ttsRes.ok||!audioBase64)return json({error:"आवाज तयार पार्न सकिएन।"},502);
+        if(!ttsRes.ok||!audioBase64){
+          const providerDetail=String(ttsData?.error?.message||ttsData?.candidates?.[0]?.finishReason||"").replace(/[\\r\\n]+/g," ").slice(0,120);
+          return json({error:"आवाज तयार पार्न सकिएन।"+(providerDetail?" ("+providerDetail+")":"")},502);
+        }
         return json({audioBase64,mimeType:audioMimeType});
       }catch{return json({error:"TTS सेवा असफल भयो।"},503);}
     }
