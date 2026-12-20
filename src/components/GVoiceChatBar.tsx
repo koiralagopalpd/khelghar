@@ -438,7 +438,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       if (!closedRef.current && !enteredFallback && !wsOpenedReady) {
         enterFallback('Live आवाज जोडिन समय लाग्यो — माइक थिचेर बोल्नुहोस्।');
       }
-    }, 9500);
+    }, 17000);
 
     void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
       if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) return;
