@@ -3881,7 +3881,7 @@ export default {
         try{server.send(JSON.stringify({type:"fallback",error:"Live voice तयार हुन समय लाग्यो — माइक थिचेर बोल्नुहोस्।"}));server.close();}catch{}
         try{upstream.close();}catch{}
       }
-    },8000);
+    },15000);
     const clearSetupTimer=()=>{try{clearTimeout(setupTimer);}catch{}};
     upstream.addEventListener("message",(evt:MessageEvent)=>{
       try{
