@@ -90,7 +90,7 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
     return boardRow * 10 + (boardRow % 2 === 0 ? col + 1 : 10 - col);
   }), []);
 
-  const commit = async (next: SnakeLadderState, seat: number) => {
+  const commit = async (next: SnakeLadderState) => {
     if (online && room) {
       const winner = next.winnerSeat === null ? undefined : room.players.find((p) => p.seatIndex === next.winnerSeat);
       try {
@@ -153,7 +153,7 @@ export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onEx
       lastEvent: won ? `🏆 ${playerNames[seat]} विजेता!` : event,
     };
     await new Promise((resolve) => window.setTimeout(resolve, 220));
-    await commit(next, seat);
+    await commit(next);
   };
 
   useEffect(() => {
