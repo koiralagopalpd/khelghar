@@ -39,7 +39,7 @@ export const SnakeLadderGame: React.FC<{ onExit: () => void }> = ({ onExit }) =>
   }), []);
 
   useEffect(() => {
-    if (!winner) return;
+    if (winner === null) return;
     confetti({ particleCount: 150, spread: 90, origin: { y: 0.58 } });
     if (soundOn) { playTone(523); window.setTimeout(() => playTone(659), 140); window.setTimeout(() => playTone(784), 280); }
   }, [winner, soundOn]);
