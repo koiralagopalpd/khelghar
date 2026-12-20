@@ -5939,7 +5939,7 @@ public class NativeCallActivity extends AppCompatActivity {
                                 });
                             } catch (Throwable ignored) {
                                 mainHandler.post(() -> {
-                                    try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable ignored) {}
+                                    try { sfuPc.close(); sfuPc.dispose(); } catch (Throwable closeErr) {}
                                     sfuInitializing = false;
                                     finishSfuTask();
                                 });
