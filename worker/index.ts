@@ -1,6 +1,6 @@
 import { GameRoomHub } from "./room";
 export { GameRoomHub };
-interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; RESEND_API_KEY?:string; EMAIL_FROM?:string; FCM_SERVICE_ACCOUNT_JSON?:string; }
+interface Env { DB:D1Database; GAME_ROOMS:DurableObjectNamespace; CHAT_MEDIA:any; AI?:{run:(model:string,input:any)=>Promise<any>}; ASSETS:Fetcher; GOOGLE_CLIENT_ID?:string; GOOGLE_CLIENT_SECRET?:string; APP_ORIGIN?:string; TURN_KEY_ID?:string; TURN_KEY_API_TOKEN?:string; REALTIME_APP_ID?:string; REALTIME_APP_SECRET?:string; VAPID_PUBLIC_KEY?:string; VAPID_PRIVATE_KEY?:string; VAPID_SUBJECT?:string; GEMINI_API_KEY?:string; RESEND_API_KEY?:string; EMAIL_FROM?:string; FCM_SERVICE_ACCOUNT_JSON?:string; }
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 let chatHidesChecked=false;
 let pushTableChecked=false;
@@ -947,7 +947,7 @@ export default {
     try{await env.DB.prepare("SELECT 1 AS ok").first();d1=true;}catch(e){error=e instanceof Error?e.message:"D1 binding unavailable";}
     try{const id=env.GAME_ROOMS.idFromName("__khelghar_health__");await env.GAME_ROOMS.get(id).fetch("https://room.internal/state");durableObjects=true;}catch(e){error=error|| (e instanceof Error?e.message:"Durable Objects binding unavailable");}
     const ok=d1&&durableObjects;
-    return json({ok,service:"khelghar-cloudflare",d1,durableObjects,r2:Boolean(env.CHAT_MEDIA),fcm:Boolean(env.FCM_SERVICE_ACCOUNT_JSON),turn:Boolean(env.TURN_KEY_ID&&env.TURN_KEY_API_TOKEN),emailOtp:Boolean(env.RESEND_API_KEY),liveVoice:Boolean(env.GEMINI_API_KEY),...(ok?{}:{error}),time:Date.now()},ok?200:503);
+    return json({ok,service:"khelghar-cloudflare",d1,durableObjects,r2:Boolean(env.CHAT_MEDIA),fcm:Boolean(env.FCM_SERVICE_ACCOUNT_JSON),turn:Boolean(env.TURN_KEY_ID&&env.TURN_KEY_API_TOKEN),realtimeSfu:Boolean(env.REALTIME_APP_ID&&env.REALTIME_APP_SECRET),emailOtp:Boolean(env.RESEND_API_KEY),liveVoice:Boolean(env.GEMINI_API_KEY),...(ok?{}:{error}),time:Date.now()},ok?200:503);
   }
   if(path==="/api/weather/search"&&req.method==="GET"){
     const q=String(url.searchParams.get("q")||"").trim().slice(0,80);
@@ -1829,6 +1829,90 @@ export default {
       const turnData=await turnResponse.json() as any;
       if(!Array.isArray(turnData.iceServers)||!turnData.iceServers.length)return json({error:"TURN server ले सही configuration दिएन।"},502);
       return json({iceServers:turnData.iceServers,expiresIn:86400});
+    }
+    if(path.startsWith("/api/realtime/sfu/")){
+      if(!env.REALTIME_APP_ID||!env.REALTIME_APP_SECRET)return json({error:"Cloudflare Realtime SFU सेटअप बाँकी छ।",code:"SFU_NOT_CONFIGURED"},503);
+      if(await consumeApiRateLimit(env.DB,user.uid,"realtime_sfu",90,60000))return json({error:"धेरै SFU अनुरोध भए। कृपया एक मिनेटपछि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
+      const sfuBase="https://rtc.live.cloudflare.com/v1/apps/"+encodeURIComponent(env.REALTIME_APP_ID);
+      const sfuHeaders={authorization:"Bearer "+env.REALTIME_APP_SECRET,"content-type":"application/json"};
+      const sfuSidRe=/^[A-Za-z0-9_-]{8,128}$/;
+      const safeJsonBody=async()=>{
+        const text=await req.text();
+        if(text.length>65536)return {tooLarge:true as const,data:null as any};
+        if(!text.trim())return {tooLarge:false as const,data:{}};
+        try{return {tooLarge:false as const,data:JSON.parse(text)};}catch{return {tooLarge:false as const,data:null as any};}
+      };
+      if(path==="/api/realtime/sfu/sessions/new"&&req.method==="POST"){
+        const parsed=await safeJsonBody();
+        if(parsed.tooLarge)return json({error:"अनुरोध डेटा धेरै ठूलो छ।"},413);
+        if(parsed.data===null)return json({error:"अवैध JSON।"},400);
+        const forward:Record<string,unknown>={};
+        if(parsed.data?.sessionDescription&&typeof parsed.data.sessionDescription==="object"){
+          const sdpType=String(parsed.data.sessionDescription.type||"");
+          const sdpText=String(parsed.data.sessionDescription.sdp||"");
+          if((sdpType!=="offer"&&sdpType!=="answer")||!sdpText||sdpText.length>48000)return json({error:"अवैध SDP विवरण।"},400);
+          forward.sessionDescription={type:sdpType,sdp:sdpText};
+        }
+        const upstream=await fetch(sfuBase+"/sessions/new",{method:"POST",headers:sfuHeaders,body:JSON.stringify(forward)});
+        const out=await upstream.json().catch(()=>({error:"SFU session बनाउन सकिएन।"}));
+        return json(out,upstream.status);
+      }
+      const sfuMatch=path.match(/^\/api\/realtime\/sfu\/sessions\/([A-Za-z0-9_-]{8,128})(\/tracks\/new|\/tracks\/close|\/renegotiate)?$/);
+      if(!sfuMatch||!sfuSidRe.test(sfuMatch[1]))return json({error:"अवैध SFU मार्ग।"},400);
+      const sessionId=sfuMatch[1],suffix=sfuMatch[2]||"";
+      if(!suffix&&req.method==="GET"){
+        const upstream=await fetch(sfuBase+"/sessions/"+encodeURIComponent(sessionId),{method:"GET",headers:sfuHeaders});
+        const out=await upstream.json().catch(()=>({error:"SFU session पढ्न सकिएन।"}));
+        return json(out,upstream.status);
+      }
+      if(suffix==="/tracks/new"&&req.method==="POST"){
+        const parsed=await safeJsonBody();
+        if(parsed.tooLarge)return json({error:"अनुरोध डेटा धेरै ठूलो छ।"},413);
+        if(!parsed.data||!Array.isArray(parsed.data.tracks)||!parsed.data.tracks.length||parsed.data.tracks.length>12)return json({error:"अवैध tracks सूची।"},400);
+        const tracks=parsed.data.tracks.map((t:any)=>{
+          const loc=t?.location==="remote"?"remote":t?.location==="local"?"local":"";
+          if(!loc)return null;
+          const clean:Record<string,unknown>={location:loc};
+          if(typeof t.trackName==="string"&&t.trackName.length<=120)clean.trackName=t.trackName;
+          if(typeof t.mid==="string"&&t.mid.length<=64)clean.mid=t.mid;
+          if(loc==="remote"&&typeof t.sessionId==="string"&&sfuSidRe.test(t.sessionId))clean.sessionId=t.sessionId;
+          if(typeof t.bidirectionalMediaStream==="boolean")clean.bidirectionalMediaStream=t.bidirectionalMediaStream;
+          return clean;
+        });
+        if(tracks.some((t:any)=>!t))return json({error:"अवैध track विवरण।"},400);
+        const forward:Record<string,unknown>={tracks};
+        if(parsed.data.sessionDescription&&typeof parsed.data.sessionDescription==="object"){
+          const sdpType=String(parsed.data.sessionDescription.type||"");
+          const sdpText=String(parsed.data.sessionDescription.sdp||"");
+          if((sdpType!=="offer"&&sdpType!=="answer")||!sdpText||sdpText.length>48000)return json({error:"अवैध SDP विवरण।"},400);
+          forward.sessionDescription={type:sdpType,sdp:sdpText};
+        }
+        const upstream=await fetch(sfuBase+"/sessions/"+encodeURIComponent(sessionId)+"/tracks/new",{method:"POST",headers:sfuHeaders,body:JSON.stringify(forward)});
+        const out=await upstream.json().catch(()=>({error:"SFU tracks जोड्न सकिएन।"}));
+        return json(out,upstream.status);
+      }
+      if(suffix==="/renegotiate"&&req.method==="PUT"){
+        const parsed=await safeJsonBody();
+        if(parsed.tooLarge)return json({error:"अनुरोध डेटा धेरै ठूलो छ।"},413);
+        const sd=parsed.data?.sessionDescription;
+        const sdpType=String(sd?.type||"");
+        const sdpText=String(sd?.sdp||"");
+        if(!sd||(sdpType!=="offer"&&sdpType!=="answer")||!sdpText||sdpText.length>48000)return json({error:"अवैध SDP विवरण।"},400);
+        const upstream=await fetch(sfuBase+"/sessions/"+encodeURIComponent(sessionId)+"/renegotiate",{method:"PUT",headers:sfuHeaders,body:JSON.stringify({sessionDescription:{type:sdpType,sdp:sdpText}})});
+        const out=await upstream.json().catch(()=>({error:"SFU renegotiate सफल भएन।"}));
+        return json(out,upstream.status);
+      }
+      if(suffix==="/tracks/close"&&req.method==="PUT"){
+        const parsed=await safeJsonBody();
+        if(parsed.tooLarge)return json({error:"अनुरोध डेटा धेरै ठूलो छ।"},413);
+        if(!parsed.data||!Array.isArray(parsed.data.tracks)||!parsed.data.tracks.length||parsed.data.tracks.length>12)return json({error:"अवैध tracks सूची।"},400);
+        const tracks=parsed.data.tracks.map((t:any)=>typeof t?.mid==="string"&&t.mid.length<=64?{mid:t.mid}:null);
+        if(tracks.some((t:any)=>!t))return json({error:"अवैध track mid।"},400);
+        const upstream=await fetch(sfuBase+"/sessions/"+encodeURIComponent(sessionId)+"/tracks/close",{method:"PUT",headers:sfuHeaders,body:JSON.stringify({tracks,force:Boolean(parsed.data.force)})});
+        const out=await upstream.json().catch(()=>({error:"SFU tracks बन्द गर्न सकिएन।"}));
+        return json(out,upstream.status);
+      }
+      return json({error:"SFU अनुरोध समर्थित छैन।"},405);
     }
     if(path==="/api/e2ee/keys"&&req.method==="PUT"){
       await ensureE2eeSchema(env.DB);
@@ -3780,16 +3864,24 @@ export default {
     }
     (upstream as any).accept();
     let readySent=false;
+    const setupTimer=setTimeout(()=>{
+      if(!readySent){
+        try{server.send(JSON.stringify({type:"fallback",error:"Live voice तयार हुन समय लाग्यो — माइक थिचेर बोल्नुहोस्।"}));server.close();}catch{}
+        try{upstream.close();}catch{}
+      }
+    },8000);
+    const clearSetupTimer=()=>{try{clearTimeout(setupTimer);}catch{}};
     upstream.addEventListener("message",(evt:MessageEvent)=>{
       try{
         const raw=typeof evt.data==="string"?evt.data:new TextDecoder().decode(evt.data as ArrayBuffer);
         const msg=JSON.parse(raw);
         if(msg.error){
+          clearSetupTimer();
           const errDetail=String(msg.error?.message||msg.error?.status||"Gemini Live त्रुटि").slice(0,140);
           try{server.send(JSON.stringify({type:"fallback",error:"Live voice त्रुटि: "+errDetail}));server.close();}catch{}
           return;
         }
-        if(msg.setupComplete&&!readySent){readySent=true;server.send(JSON.stringify({type:"ready"}));}
+        if(msg.setupComplete&&!readySent){readySent=true;clearSetupTimer();server.send(JSON.stringify({type:"ready"}));}
         const content=msg?.serverContent;
         for(const part of content?.modelTurn?.parts??[]){
           if(part?.inlineData?.data)server.send(JSON.stringify({type:"audio",data:part.inlineData.data}));
@@ -3799,6 +3891,7 @@ export default {
       }catch{}
     });
     upstream.addEventListener("close",(evt:CloseEvent)=>{
+      clearSetupTimer();
       const reason=String(evt?.reason||"").trim().slice(0,120);
       const code=Number(evt?.code||0);
       try{
@@ -3809,10 +3902,11 @@ export default {
         server.close();
       }catch{}
     });
-    upstream.addEventListener("error",()=>{try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
+    upstream.addEventListener("error",()=>{clearSetupTimer();try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
     try{
-      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{role:"user",parts:[{text:systemInstruction}]}}}));
+      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{parts:[{text:systemInstruction}]}}}));
     }catch{
+      clearSetupTimer();
       try{server.send(JSON.stringify({type:"fallback",error:"Live voice सुरु गर्न सकिएन।"}));server.close();}catch{}
     }
     server.addEventListener("message",(evt:MessageEvent)=>{
@@ -3824,7 +3918,7 @@ export default {
         }
       }catch{}
     });
-    server.addEventListener("close",()=>{try{upstream.close();}catch{}});
+    server.addEventListener("close",()=>{clearSetupTimer();try{upstream.close();}catch{}});
     return new Response(null,{status:101,webSocket:client} as any);
   }
   if(path.startsWith("/ws/group/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});await ensureGroupRoomsSchema(env.DB);const groupId=safeDecodeUriComponent(path.slice("/ws/group/".length));if(!groupId)return new Response("Bad request",{status:400});const member=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,auth.user.uid).first();if(!member)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("group:"+groupId);const wsUrl=new URL("/group/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}

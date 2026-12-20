@@ -1,4 +1,4 @@
-const CACHE_NAME = "g-chautari-shell-v5";
+const CACHE_NAME = "g-chautari-shell-v6";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",

@@ -16,11 +16,11 @@ export const GROUP_VOICE_BITRATE_BPS = 20_000;
 export const MUSIC_CALL_BITRATE_BPS = 40_000;
 export const POOR_NETWORK_VOICE_BITRATE_BPS = 14_000;
 export const FAIR_NETWORK_VOICE_BITRATE_BPS = 18_000;
-export const VIDEO_CALL_INITIAL_BITRATE_BPS = 520_000;
-export const VIDEO_CALL_GOOD_BITRATE_BPS = 1_100_000;
-export const VIDEO_CALL_FAIR_BITRATE_BPS = 380_000;
-export const VIDEO_CALL_POOR_BITRATE_BPS = 140_000;
-export const VIDEO_CALL_MAX_SDP_KBPS = 1150;
+export const VIDEO_CALL_INITIAL_BITRATE_BPS = 320_000;
+export const VIDEO_CALL_GOOD_BITRATE_BPS = 650_000;
+export const VIDEO_CALL_FAIR_BITRATE_BPS = 280_000;
+export const VIDEO_CALL_POOR_BITRATE_BPS = 120_000;
+export const VIDEO_CALL_MAX_SDP_KBPS = 700;
 
 export const FALLBACK_STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
@@ -275,6 +275,44 @@ export function getAdaptiveAudioBitrateBps(
   if (quality === 'poor') return Math.min(baseBitrateBps, POOR_NETWORK_VOICE_BITRATE_BPS);
   if (quality === 'fair' || quality === 'moderate') return Math.min(baseBitrateBps, FAIR_NETWORK_VOICE_BITRATE_BPS);
   return baseBitrateBps;
+}
+
+/**
+ * Prefers universally stable hardware/software WebRTC video codecs across all Android WebViews
+ * (VP8 first, then H264, keeping RTX/RED/ULPFEC packet-loss recovery codecs intact)
+ * to avoid VP9/AV1 hardware decoder stalls on mid-range mobile chipsets.
+ */
+export function preferStableVideoCodec(pc: RTCPeerConnection | null | undefined): void {
+  if (!pc) return;
+  try {
+    const getCaps = (RTCRtpReceiver as typeof RTCRtpReceiver & {
+      getCapabilities?: (kind: string) => { codecs?: RTCRtpCodec[] } | null;
+    }).getCapabilities;
+    if (typeof getCaps !== 'function') return;
+    const codecs = getCaps('video')?.codecs;
+    if (!codecs || !codecs.length) return;
+
+    const score = (c: RTCRtpCodec): number => {
+      const mime = (c.mimeType || '').toLowerCase();
+      if (mime === 'video/vp8') return 0;
+      if (mime === 'video/h264') return 1;
+      if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') return 2;
+      return 3;
+    };
+
+    const sorted = [...codecs].sort((a, b) => score(a) - score(b));
+    for (const transceiver of pc.getTransceivers()) {
+      const isVideo =
+        transceiver.sender?.track?.kind === 'video' ||
+        transceiver.receiver?.track?.kind === 'video';
+      if (!isVideo) continue;
+      if (typeof transceiver.setCodecPreferences === 'function') {
+        try {
+          transceiver.setCodecPreferences(sorted);
+        } catch {}
+      }
+    }
+  } catch {}
 }
 
 /**

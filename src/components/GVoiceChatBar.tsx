@@ -256,6 +256,8 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const closedRef = useRef(false);
   const livePipelineCancelledRef = useRef(false);
   const liveReadyRef = useRef(false);
+  const liveConnectTimerRef = useRef<number | null>(null);
+  const lastMicLevelPushRef = useRef(0);
 
   const fallbackRecorderRef = useRef<MediaRecorder | null>(null);
   const fallbackChunksRef = useRef<BlobPart[]>([]);
@@ -297,6 +299,10 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
   const stopLivePipelines = useCallback(() => {
     livePipelineCancelledRef.current = true;
     liveReadyRef.current = false;
+    if (liveConnectTimerRef.current !== null) {
+      window.clearTimeout(liveConnectTimerRef.current);
+      liveConnectTimerRef.current = null;
+    }
     setMicActiveLevel(0);
     try {
       processorRef.current?.disconnect();
@@ -392,8 +398,14 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       src.start(startAt);
     };
 
+    liveConnectTimerRef.current = window.setTimeout(() => {
+      if (!closedRef.current && !enteredFallback && !wsOpenedReady) {
+        enterFallback('Live आवाज जोडिन समय लाग्यो — माइक थिचेर बोल्नुहोस्।');
+      }
+    }, 6000);
+
     void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
-      if (closedRef.current || livePipelineCancelledRef.current) return;
+      if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) return;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -404,6 +416,10 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           if (msg.type === 'ready') {
             wsOpenedReady = true;
             liveReadyRef.current = true;
+            if (liveConnectTimerRef.current !== null) {
+              window.clearTimeout(liveConnectTimerRef.current);
+              liveConnectTimerRef.current = null;
+            }
             setPhase('live');
             setVoiceError('');
           } else if (msg.type === 'audio' && typeof msg.data === 'string') {
@@ -435,6 +451,10 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
           );
         }
       };
+    }).catch(() => {
+      if (!closedRef.current && !enteredFallback) {
+        enterFallback('Live आवाज जडान सुरु हुन सकेन — माइक थिचेर बोल्नुहोस्।');
+      }
     });
 
     const createCompatibleAudioContext = (preferredSampleRate: number): AudioContext => {
@@ -506,12 +526,16 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
             return;
           }
           const channel = event.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < channel.length; i += 8) {
-            sumSq += channel[i] * channel[i];
+          const nowMs = Date.now();
+          if (nowMs - lastMicLevelPushRef.current >= 150) {
+            lastMicLevelPushRef.current = nowMs;
+            let sumSq = 0;
+            for (let i = 0; i < channel.length; i += 8) {
+              sumSq += channel[i] * channel[i];
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
+            setMicActiveLevel(Math.min(1, rms * 6));
           }
-          const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(channel.length / 8)));
-          setMicActiveLevel(Math.min(1, rms * 6));
 
           const pcm16 = downsampleTo16k(channel, inputCtx.sampleRate);
           const b64 = int16ToBase64(pcm16);

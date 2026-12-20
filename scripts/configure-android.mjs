@@ -190,6 +190,19 @@ const appComponents = [
             </intent-filter>
         </service>`,
   },
+  {
+    key: 'android:name=".NativeCallActivity"',
+    xml: `        <activity
+            android:name=".NativeCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:theme="@style/AppTheme.NoActionBar" />`,
+  },
 ];
 
 for (const comp of appComponents) {
@@ -246,6 +259,7 @@ for (const token of [
   'android:host="chat"',
   'android:host="add"',
   '.IncomingCallActivity',
+  '.NativeCallActivity',
   '.CallForegroundService',
   '.ScreenCaptureService',
   '.RemoteHelpOverlayService',
@@ -286,10 +300,30 @@ if (fs.existsSync(appGradlePath)) {
       'dependencies {\n    implementation "com.google.firebase:firebase-messaging:24.1.0"'
     );
   }
+  if (!appGradle.includes('io.getstream:stream-webrtc-android') && appGradle.includes('dependencies {')) {
+    appGradle = appGradle.replace(
+      'dependencies {',
+      'dependencies {\n    implementation "io.getstream:stream-webrtc-android:1.3.10"'
+    );
+  }
+  if (!appGradle.includes('abiFilters') && appGradle.includes('defaultConfig {')) {
+    appGradle = appGradle.replace(
+      'defaultConfig {',
+      'defaultConfig {\n        ndk {\n            abiFilters "arm64-v8a", "armeabi-v7a"\n        }'
+    );
+  }
   if (!appGradle.includes('com.google.gms.google-services')) {
     appGradle = `${appGradle.trimEnd()}\n\ntry {\n    def servicesJSON = file('google-services.json')\n    if (servicesJSON.exists() && servicesJSON.text) {\n        apply plugin: 'com.google.gms.google-services'\n    }\n} catch (Exception ignored) {\n}\n`;
   }
   fs.writeFileSync(appGradlePath, appGradle);
+  const proguardPath = path.join(androidRoot, 'app/proguard-rules.pro');
+  if (fs.existsSync(proguardPath)) {
+    let proguard = fs.readFileSync(proguardPath, 'utf8');
+    if (!proguard.includes('org.webrtc.**')) {
+      proguard = `${proguard.trimEnd()}\n\n# Keep native WebRTC JNI bindings intact for release builds\n-keep class org.webrtc.** { *; }\n-dontwarn org.webrtc.**\n`;
+      fs.writeFileSync(proguardPath, proguard);
+    }
+  }
 }
 
 function findMainActivity(dir) {
@@ -2939,10 +2973,13 @@ public class ScreenCaptureService extends Service {
     private static final String CHANNEL_ID = "screen_share_channel";
     private static final int NOTIFICATION_ID = 4401;
     public static final String ACTION_STOP = "${pkgName}.ACTION_STOP_SCREEN_SHARE";
+    public static final String ACTION_START_PROJECTION_ONLY = "${pkgName}.ACTION_START_PROJECTION_ONLY";
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
 
     private static volatile boolean running = false;
+    private static volatile boolean projectionOnlyMode = false;
+    private static volatile boolean projectionForegroundReady = false;
     private static volatile FrameListener frameListener;
 
     private MediaProjection mediaProjection;
@@ -2952,10 +2989,13 @@ public class ScreenCaptureService extends Service {
     private Handler captureHandler;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastEmitAt = 0L;
-    private int targetWidth = 408;
-    private int targetHeight = 720;
+    private int targetWidth = 360;
+    private int targetHeight = 640;
     private int densityDpi = 240;
+    private int consecutiveFrameErrors = 0;
     private volatile String lastFrameB64 = null;
+    private volatile int lastFrameW = 360;
+    private volatile int lastFrameH = 640;
     private boolean notifiedError = false;
     private Runnable keepaliveRunnable;
 
@@ -2967,8 +3007,43 @@ public class ScreenCaptureService extends Service {
         return running;
     }
 
+    public static boolean isProjectionForegroundReady() {
+        return projectionForegroundReady;
+    }
+
+    public static void startProjectionForegroundOnly(Context context) {
+        if (context == null) return;
+        projectionForegroundReady = false;
+        projectionOnlyMode = true;
+        Intent intent = new Intent(context, ScreenCaptureService.class);
+        intent.setAction(ACTION_START_PROJECTION_ONLY);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable ignored) {
+            projectionOnlyMode = false;
+            projectionForegroundReady = false;
+        }
+    }
+
+    public static void stopProjectionForegroundOnly(Context context) {
+        projectionForegroundReady = false;
+        projectionOnlyMode = false;
+        running = false;
+        if (context == null) return;
+        try {
+            context.stopService(new Intent(context, ScreenCaptureService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void startCapture(Context context, int resultCode, Intent resultData) {
         if (context == null || resultData == null) return;
+        projectionOnlyMode = false;
+        projectionForegroundReady = false;
         Intent intent = new Intent(context, ScreenCaptureService.class);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
         intent.putExtra(EXTRA_RESULT_DATA, resultData);
@@ -2981,6 +3056,8 @@ public class ScreenCaptureService extends Service {
 
     public static void stopCapture(Context context) {
         running = false;
+        projectionForegroundReady = false;
+        projectionOnlyMode = false;
         if (context == null) return;
         try {
             context.stopService(new Intent(context, ScreenCaptureService.class));
@@ -3035,7 +3112,16 @@ public class ScreenCaptureService extends Service {
             }
         } catch (Throwable t) {
             String reason = t.getClass().getSimpleName();
-            failAndStop("Screen share सेवा सुरु गर्न सकिएन (" + reason + ")। कृपया फेरि प्रयास गर्नुहोस्।");
+            String msg = t.getMessage();
+            String extra = (msg != null && !msg.trim().isEmpty()) ? ": " + msg.trim().substring(0, Math.min(80, msg.trim().length())) : "";
+            failAndStop("Screen share सेवा सुरु गर्न सकिएन (" + reason + extra + ")। कृपया फेरि प्रयास गर्नुहोस्।");
+            return START_NOT_STICKY;
+        }
+
+        if (intent != null && ACTION_START_PROJECTION_ONLY.equals(intent.getAction())) {
+            projectionOnlyMode = true;
+            running = true;
+            projectionForegroundReady = true;
             return START_NOT_STICKY;
         }
 
@@ -3091,7 +3177,7 @@ public class ScreenCaptureService extends Service {
         int rawH = dm.heightPixels > 0 ? dm.heightPixels : 1920;
         densityDpi = dm.densityDpi > 0 ? dm.densityDpi : 320;
         int maxEdge = Math.max(rawW, rawH);
-        float scale = Math.min(1f, 720f / (float) Math.max(1, maxEdge));
+        float scale = Math.min(1f, 640f / (float) Math.max(1, maxEdge));
         targetWidth = Math.max(240, Math.round(rawW * scale));
         targetHeight = Math.max(240, Math.round(rawH * scale));
         if ((targetWidth & 1) != 0) targetWidth -= 1;
@@ -3099,9 +3185,9 @@ public class ScreenCaptureService extends Service {
     }
 
     private void attachReaderAndVirtualDisplay() {
-        final int w = targetWidth;
-        final int h = targetHeight;
-        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+        final int readerW = targetWidth;
+        final int readerH = targetHeight;
+        imageReader = ImageReader.newInstance(readerW, readerH, PixelFormat.RGBA_8888, 2);
         imageReader.setOnImageAvailableListener(reader -> {
             if (!running) return;
             Image image = null;
@@ -3109,34 +3195,52 @@ public class ScreenCaptureService extends Service {
                 image = reader.acquireLatestImage();
                 if (image == null) return;
                 long now = System.currentTimeMillis();
-                if (now - lastEmitAt < 90L) return;
+                if (now - lastEmitAt < 110L) return;
                 lastEmitAt = now;
 
+                int imgW = image.getWidth() > 0 ? image.getWidth() : readerW;
+                int imgH = image.getHeight() > 0 ? image.getHeight() : readerH;
                 Image.Plane[] planes = image.getPlanes();
                 if (planes == null || planes.length == 0) return;
                 ByteBuffer buffer = planes[0].getBuffer();
                 if (buffer == null) return;
                 buffer.rewind();
                 int pixelStride = Math.max(1, planes[0].getPixelStride());
-                int rowStride = Math.max(w * pixelStride, planes[0].getRowStride());
-                int rowPadding = rowStride - pixelStride * w;
+                int rowStride = Math.max(imgW * pixelStride, planes[0].getRowStride());
+                int rowPadding = rowStride - pixelStride * imgW;
 
                 Bitmap cropped;
-                if (pixelStride == 4 && (rowPadding == 0 || buffer.remaining() >= rowStride * h)) {
-                    int strideWidth = w + Math.max(0, rowPadding / 4);
-                    Bitmap fullBitmap = Bitmap.createBitmap(strideWidth, h, Bitmap.Config.ARGB_8888);
-                    fullBitmap.copyPixelsFromBuffer(buffer);
-                    if (strideWidth == w) {
-                        cropped = fullBitmap;
+                if (pixelStride == 4 && rowPadding >= 0 && buffer.remaining() >= rowStride * (imgH - 1) + imgW * 4) {
+                    int strideWidth = imgW + Math.max(0, rowPadding / 4);
+                    if (strideWidth == imgW || buffer.remaining() >= strideWidth * imgH * 4) {
+                        Bitmap fullBitmap = Bitmap.createBitmap(strideWidth, imgH, Bitmap.Config.ARGB_8888);
+                        fullBitmap.copyPixelsFromBuffer(buffer);
+                        if (strideWidth == imgW) {
+                            cropped = fullBitmap;
+                        } else {
+                            cropped = Bitmap.createBitmap(fullBitmap, 0, 0, imgW, imgH);
+                            fullBitmap.recycle();
+                        }
                     } else {
-                        cropped = Bitmap.createBitmap(fullBitmap, 0, 0, w, h);
-                        fullBitmap.recycle();
+                        byte[] packed = new byte[imgW * imgH * 4];
+                        byte[] rowBuf = new byte[rowStride];
+                        int tightRowBytes = imgW * 4;
+                        for (int y = 0; y < imgH; y++) {
+                            int rowStart = y * rowStride;
+                            if (rowStart >= buffer.limit()) break;
+                            buffer.position(rowStart);
+                            int avail = Math.min(rowStride, buffer.remaining());
+                            buffer.get(rowBuf, 0, avail);
+                            System.arraycopy(rowBuf, 0, packed, y * tightRowBytes, Math.min(avail, tightRowBytes));
+                        }
+                        cropped = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888);
+                        cropped.copyPixelsFromBuffer(ByteBuffer.wrap(packed));
                     }
                 } else {
-                    byte[] packed = new byte[w * h * 4];
+                    byte[] packed = new byte[imgW * imgH * 4];
                     byte[] rowBuf = new byte[rowStride];
-                    int tightRowBytes = w * 4;
-                    for (int y = 0; y < h; y++) {
+                    int tightRowBytes = imgW * 4;
+                    for (int y = 0; y < imgH; y++) {
                         int rowStart = y * rowStride;
                         if (rowStart >= buffer.limit()) break;
                         buffer.position(rowStart);
@@ -3146,7 +3250,7 @@ public class ScreenCaptureService extends Service {
                         if (pixelStride == 4) {
                             System.arraycopy(rowBuf, 0, packed, dstOff, Math.min(avail, tightRowBytes));
                         } else {
-                            for (int x = 0; x < w; x++) {
+                            for (int x = 0; x < imgW; x++) {
                                 int s = x * pixelStride;
                                 int d = dstOff + x * 4;
                                 if (s + 3 < avail) {
@@ -3158,20 +3262,30 @@ public class ScreenCaptureService extends Service {
                             }
                         }
                     }
-                    cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    cropped = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888);
                     cropped.copyPixelsFromBuffer(ByteBuffer.wrap(packed));
                 }
 
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                cropped.compress(Bitmap.CompressFormat.JPEG, 60, baos);
+                cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
                 cropped.recycle();
                 String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                consecutiveFrameErrors = 0;
                 lastFrameB64 = b64;
+                lastFrameW = imgW;
+                lastFrameH = imgH;
                 FrameListener listener = frameListener;
                 if (listener != null) {
-                    mainHandler.post(() -> listener.onFrame(b64, w, h));
+                    final int outW = imgW;
+                    final int outH = imgH;
+                    mainHandler.post(() -> listener.onFrame(b64, outW, outH));
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable frameErr) {
+                consecutiveFrameErrors += 1;
+                if (consecutiveFrameErrors >= 20 && !notifiedError) {
+                    final String errName = frameErr.getClass().getSimpleName();
+                    mainHandler.post(() -> failAndStop("Screen फ्रेम तयार गर्न सकिएन (" + errName + ")। कृपया 'Entire screen' छान्नुहोस्।"));
+                }
             } finally {
                 if (image != null) {
                     try { image.close(); } catch (Throwable ignored) {}
@@ -3182,17 +3296,22 @@ public class ScreenCaptureService extends Service {
         if (virtualDisplay == null) {
             virtualDisplay = mediaProjection.createVirtualDisplay(
                 "GChautariScreenShare",
-                w,
-                h,
+                readerW,
+                readerH,
                 densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 imageReader.getSurface(),
-                null,
+                new VirtualDisplay.Callback() {
+                    @Override
+                    public void onStopped() {
+                        mainHandler.post(() -> stopSelf());
+                    }
+                },
                 captureHandler
             );
         } else {
             virtualDisplay.setSurface(imageReader.getSurface());
-            virtualDisplay.resize(w, h, densityDpi);
+            virtualDisplay.resize(readerW, readerH, densityDpi);
         }
     }
 
@@ -3263,8 +3382,8 @@ public class ScreenCaptureService extends Service {
                     if (cached != null && now - lastEmitAt >= 650L) {
                         lastEmitAt = now;
                         FrameListener listener = frameListener;
-                        final int cw = targetWidth;
-                        final int ch = targetHeight;
+                        final int cw = lastFrameW;
+                        final int ch = lastFrameH;
                         if (listener != null) {
                             mainHandler.post(() -> listener.onFrame(cached, cw, ch));
                         }
@@ -3278,12 +3397,15 @@ public class ScreenCaptureService extends Service {
         } catch (Throwable t) {
             running = false;
             String reason = t.getClass().getSimpleName();
-            failAndStop("Screen share सुरु गर्न सकिएन (" + reason + ")। कृपया 'Entire screen' छानेर फेरि प्रयास गर्नुहोस्।");
+            String msg = t.getMessage();
+            String extra = (msg != null && !msg.trim().isEmpty()) ? ": " + msg.trim().substring(0, Math.min(80, msg.trim().length())) : "";
+            failAndStop("Screen share सुरु गर्न सकिएन (" + reason + extra + ")। कृपया 'Entire screen' छानेर फेरि प्रयास गर्नुहोस्।");
         }
     }
 
     private void cleanupProjection() {
         running = false;
+        projectionForegroundReady = false;
         lastFrameB64 = null;
         try { if (captureHandler != null && keepaliveRunnable != null) captureHandler.removeCallbacks(keepaliveRunnable); } catch (Throwable ignored) {}
         keepaliveRunnable = null;
@@ -3300,6 +3422,8 @@ public class ScreenCaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        boolean wasProjectionOnly = projectionOnlyMode;
+        projectionOnlyMode = false;
         cleanupProjection();
         try {
             if (Build.VERSION.SDK_INT >= 24) {
@@ -3309,9 +3433,11 @@ public class ScreenCaptureService extends Service {
             }
         } catch (Throwable ignored) {
         }
-        FrameListener listener = frameListener;
-        if (listener != null && !notifiedError) {
-            mainHandler.post(listener::onStopped);
+        if (!wasProjectionOnly) {
+            FrameListener listener = frameListener;
+            if (listener != null && !notifiedError) {
+                mainHandler.post(listener::onStopped);
+            }
         }
         super.onDestroy();
     }
@@ -4252,6 +4378,1590 @@ fs.writeFileSync(path.join(mainActivityDir, 'GChautariMessagingService.java'), m
 fs.writeFileSync(path.join(mainActivityDir, 'AppUpdater.java'), appUpdaterCode);
 fs.writeFileSync(path.join(mainActivityDir, 'ScreenCaptureService.java'), screenCaptureServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'RemoteHelpOverlayService.java'), remoteHelpOverlayServiceCode);
+
+const nativeCallActivityCode = `package ${pkgName};
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.Rational;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.webrtc.AudioSource;
+import org.webrtc.AudioTrack;
+import org.webrtc.Camera1Enumerator;
+import org.webrtc.Camera2Enumerator;
+import org.webrtc.CameraVideoCapturer;
+import org.webrtc.DataChannel;
+import org.webrtc.DefaultVideoDecoderFactory;
+import org.webrtc.DefaultVideoEncoderFactory;
+import org.webrtc.EglBase;
+import org.webrtc.IceCandidate;
+import org.webrtc.MediaConstraints;
+import org.webrtc.MediaStream;
+import org.webrtc.MediaStreamTrack;
+import org.webrtc.PeerConnection;
+import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RendererCommon;
+import org.webrtc.RtpParameters;
+import org.webrtc.RtpReceiver;
+import org.webrtc.RtpSender;
+import org.webrtc.RtpTransceiver;
+import org.webrtc.ScreenCapturerAndroid;
+import org.webrtc.SdpObserver;
+import org.webrtc.SessionDescription;
+import org.webrtc.SurfaceTextureHelper;
+import org.webrtc.SurfaceViewRenderer;
+import org.webrtc.VideoCapturer;
+import org.webrtc.VideoSource;
+import org.webrtc.VideoTrack;
+import org.webrtc.audio.AudioDeviceModule;
+import org.webrtc.audio.JavaAudioDeviceModule;
+
+public class NativeCallActivity extends AppCompatActivity {
+    public static final String EXTRA_CONFIG_JSON = "configJson";
+    private static final int PERM_REQUEST_CODE = 5101;
+    private static final String STREAM_ID = "gchautari-native-stream";
+    private static final int VIDEO_INIT_BITRATE_BPS = 350_000;
+    private static final int VIDEO_GOOD_BITRATE_BPS = 750_000;
+    private static final int VIDEO_FAIR_BITRATE_BPS = 320_000;
+    private static final int VIDEO_POOR_BITRATE_BPS = 140_000;
+    private static final int AUDIO_BITRATE_BPS = 32_000;
+    private static final int SCREEN_MAX_EDGE_PX = 960;
+    private static final int SCREEN_FPS = 18;
+
+    private static volatile NativeCallActivity activeInstance = null;
+    private static volatile String activeCallIdStatic = "";
+    private static final ConcurrentLinkedQueue<String> pendingSignals = new ConcurrentLinkedQueue<>();
+    private static volatile boolean webRtcInitialized = false;
+
+    public static boolean isCallActive() {
+        return activeInstance != null && !activeCallIdStatic.isEmpty();
+    }
+
+    public static void deliverSignal(String signalJson) {
+        if (signalJson == null || signalJson.trim().isEmpty()) return;
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            inst.runOnUiThread(() -> inst.handleIncomingSignal(signalJson));
+        } else {
+            if (pendingSignals.size() > 80) pendingSignals.poll();
+            pendingSignals.offer(signalJson);
+        }
+    }
+
+    public static void endCallFromJs(String callId) {
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            if (callId == null || callId.isEmpty() || callId.equals(inst.callId)) {
+                inst.runOnUiThread(() -> inst.finishCallInternal(false, "js_end"));
+            }
+        }
+    }
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private String callId = "";
+    private String chatId = "";
+    private String peerUid = "";
+    private String peerName = "साथी";
+    private String role = "caller";
+    private String mode = "audio";
+    private String initialOfferSdp = "";
+    private String initialOfferType = "offer";
+    private List<PeerConnection.IceServer> iceServers = new ArrayList<>();
+
+    private boolean muted = false;
+    private boolean speakerOn = false;
+    private boolean cameraOff = false;
+    private boolean frontCamera = true;
+    private boolean screenSharing = false;
+    private boolean peerScreenSharing = false;
+    private boolean connected = false;
+    private boolean ending = false;
+    private boolean launchingScreenShare = false;
+    private long connectedAtMs = 0L;
+    private int iceRestartAttempts = 0;
+    private long lastRecoveryAtMs = 0L;
+
+    private final List<IceCandidate> pendingIceQueue = new ArrayList<>();
+    private final List<IceCandidate> outgoingIceBatch = new ArrayList<>();
+    private Runnable outgoingIceFlushRunnable = null;
+    private Runnable timerRunnable = null;
+    private Runnable timeoutRunnable = null;
+    private Runnable recoveryRunnable = null;
+    private boolean hasRemoteDescription = false;
+
+    private EglBase eglBase;
+    private PeerConnectionFactory factory;
+    private PeerConnection peerConnection;
+    private AudioDeviceModule audioDeviceModule;
+    private AudioSource localAudioSource;
+    private AudioTrack localAudioTrack;
+    private VideoSource localVideoSource;
+    private VideoTrack localVideoTrack;
+    private VideoTrack remoteVideoTrack;
+    private SurfaceTextureHelper cameraTextureHelper;
+    private SurfaceTextureHelper screenTextureHelper;
+    private CameraVideoCapturer cameraCapturer;
+    private VideoCapturer screenCapturer;
+    private RtpSender localVideoSender;
+    private RtpSender localAudioSender;
+    private boolean webrtcStarted = false;
+    private boolean offerApplied = false;
+    private boolean inPiP = false;
+
+    // UI elements
+    private FrameLayout rootLayout;
+    private SurfaceViewRenderer remoteRenderer;
+    private FrameLayout localPipCard;
+    private SurfaceViewRenderer localRenderer;
+    private LinearLayout avatarCenter;
+    private TextView avatarInitialText;
+    private TextView avatarNameText;
+    private TextView avatarStatusText;
+    private LinearLayout topBar;
+    private TextView topNameText;
+    private TextView topStatusText;
+    private TextView topBadgeText;
+    private LinearLayout bottomBar;
+    private View btnMute;
+    private View btnSpeaker;
+    private View btnCamera;
+    private View btnFlip;
+    private View btnScreen;
+    private View btnHangup;
+    private TextView noticeBanner;
+    private Runnable hideNoticeRunnable = null;
+    private Runnable controlsHideRunnable = null;
+    private boolean controlsVisible = true;
+    private float pipDragStartX = 0f;
+    private float pipDragStartY = 0f;
+    private float pipStartMarginX = 0f;
+    private float pipStartMarginY = 0f;
+
+    private ActivityResultLauncher<Intent> screenCaptureLauncher;
+    private Intent pendingScreenIntent = null;
+    private int pendingScreenRetries = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
+            WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD |
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        );
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+
+        screenCaptureLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                launchingScreenShare = false;
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && !ending) {
+                    pendingScreenIntent = result.getData();
+                    pendingScreenRetries = 0;
+                    ScreenCaptureService.startProjectionForegroundOnly(getApplicationContext());
+                    scheduleStartScreenCapturer(160L);
+                } else {
+                    showNotice("Screen share अनुमति रद्द गरियो।");
+                }
+            }
+        );
+
+        parseConfig(getIntent() != null ? getIntent().getStringExtra(EXTRA_CONFIG_JSON) : "");
+        if (callId.isEmpty() || peerUid.isEmpty()) {
+            finish();
+            return;
+        }
+        activeInstance = this;
+        activeCallIdStatic = callId;
+        speakerOn = "video".equals(mode);
+
+        buildUi();
+        updateControlsUi();
+        updatePipParams();
+
+        emitState("starting", "native_ready");
+        CallForegroundService.start(getApplicationContext(), peerName, "video".equals(mode));
+        CallAudioController.activate(getApplicationContext(), "video".equals(mode), speakerOn ? "speaker" : "auto");
+
+        if (hasRequiredPermissions()) {
+            startWebRtcCall();
+        } else {
+            List<String> perms = new ArrayList<>();
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.RECORD_AUDIO);
+            }
+            if ("video".equals(mode) && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.CAMERA);
+            }
+            ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), PERM_REQUEST_CODE);
+        }
+
+        // Drain any signals that arrived while Activity was starting
+        String queued;
+        while ((queued = pendingSignals.poll()) != null) {
+            handleIncomingSignal(queued);
+        }
+
+        startClockLoop();
+        if ("caller".equals(role)) {
+            timeoutRunnable = () -> {
+                if (!connected && !ending) {
+                    emitSignal("end", null, "no_answer");
+                    finishCallInternal(false, "no_answer");
+                }
+            };
+            mainHandler.postDelayed(timeoutRunnable, 45000L);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
+    private void parseConfig(String raw) {
+        iceServers.clear();
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                JSONObject o = new JSONObject(raw);
+                callId = o.optString("callId", "");
+                chatId = o.optString("chatId", "");
+                peerUid = o.optString("peerUid", "");
+                peerName = o.optString("peerName", "साथी");
+                if (peerName.trim().isEmpty()) peerName = "साथी";
+                role = o.optString("role", "caller");
+                mode = "video".equals(o.optString("mode", "audio")) ? "video" : "audio";
+                JSONObject offer = o.optJSONObject("offer");
+                if (offer != null) {
+                    initialOfferType = offer.optString("type", "offer");
+                    initialOfferSdp = offer.optString("sdp", "");
+                }
+                JSONArray arr = o.optJSONArray("iceServers");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject s = arr.optJSONObject(i);
+                        if (s == null) continue;
+                        List<String> urls = new ArrayList<>();
+                        Object rawUrls = s.opt("urls");
+                        if (rawUrls instanceof String) {
+                            urls.add((String) rawUrls);
+                        } else if (rawUrls instanceof JSONArray) {
+                            JSONArray uArr = (JSONArray) rawUrls;
+                            for (int j = 0; j < uArr.length(); j++) {
+                                String u = uArr.optString(j, "");
+                                if (!u.isEmpty()) urls.add(u);
+                            }
+                        }
+                        if (urls.isEmpty()) continue;
+                        PeerConnection.IceServer.Builder b = PeerConnection.IceServer.builder(urls);
+                        String user = s.optString("username", "");
+                        String cred = s.optString("credential", "");
+                        if (!user.isEmpty()) b.setUsername(user);
+                        if (!cred.isEmpty()) b.setPassword(cred);
+                        iceServers.add(b.createIceServer());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (iceServers.isEmpty()) {
+            iceServers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
+            iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+        }
+    }
+
+    private boolean hasRequiredPermissions() {
+        boolean audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        if (!"video".equals(mode)) return audioOk;
+        boolean camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        return audioOk && camOk;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERM_REQUEST_CODE && !ending) {
+            boolean audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (!audioOk) {
+                showNotice("माइक्रोफोन अनुमति आवश्यक छ।");
+                emitSignal("end", null, "permission_denied");
+                mainHandler.postDelayed(() -> finishCallInternal(false, "permission_denied"), 600L);
+                return;
+            }
+            if ("video".equals(mode) && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                mode = "audio";
+                cameraOff = true;
+                showNotice("क्यामेरा नखुलेकाले अडियो मोडमा जडान हुँदैछ।");
+            }
+            startWebRtcCall();
+        }
+    }
+
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable roundBg(String hex, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(hex));
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private GradientDrawable roundBgStroke(String fillHex, String strokeHex, float strokeDp, float radiusDp) {
+        GradientDrawable d = roundBg(fillHex, radiusDp);
+        d.setStroke(dp(strokeDp), Color.parseColor(strokeHex));
+        return d;
+    }
+
+    private void buildUi() {
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.parseColor("#0E141B"));
+
+        // Remote full-screen hardware video renderer
+        remoteRenderer = new SurfaceViewRenderer(this);
+        FrameLayout.LayoutParams remoteLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        rootLayout.addView(remoteRenderer, remoteLp);
+        remoteRenderer.setVisibility(View.GONE);
+        remoteRenderer.setOnClickListener(v -> toggleControlsVisibility());
+
+        // Audio / waiting avatar stage
+        avatarCenter = new LinearLayout(this);
+        avatarCenter.setOrientation(LinearLayout.VERTICAL);
+        avatarCenter.setGravity(Gravity.CENTER);
+        avatarCenter.setOnClickListener(v -> toggleControlsVisibility());
+
+        FrameLayout avatarCircle = new FrameLayout(this);
+        avatarCircle.setBackground(roundBgStroke("#132A24", "#10B981", 2.5f, 64f));
+        avatarInitialText = new TextView(this);
+        String initial = peerName.trim().isEmpty() ? "G" : peerName.trim().substring(0, 1).toUpperCase(Locale.ROOT);
+        avatarInitialText.setText(initial);
+        avatarInitialText.setTextColor(Color.parseColor("#ECFDF5"));
+        avatarInitialText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44);
+        avatarInitialText.setTypeface(Typeface.DEFAULT_BOLD);
+        avatarInitialText.setGravity(Gravity.CENTER);
+        avatarCircle.addView(avatarInitialText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams circleLp = new LinearLayout.LayoutParams(dp(120), dp(120));
+        circleLp.bottomMargin = dp(20);
+        avatarCenter.addView(avatarCircle, circleLp);
+
+        avatarNameText = new TextView(this);
+        avatarNameText.setText(peerName);
+        avatarNameText.setTextColor(Color.WHITE);
+        avatarNameText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        avatarNameText.setTypeface(Typeface.DEFAULT_BOLD);
+        avatarNameText.setGravity(Gravity.CENTER);
+        avatarCenter.addView(avatarNameText);
+
+        avatarStatusText = new TextView(this);
+        avatarStatusText.setText("caller".equals(role) ? "कल लाग्दैछ…" : "जडान हुँदैछ…");
+        avatarStatusText.setTextColor(Color.parseColor("#94A3B8"));
+        avatarStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        avatarStatusText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(8);
+        avatarCenter.addView(avatarStatusText, stLp);
+
+        rootLayout.addView(avatarCenter, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Top overlay bar
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(14), dp(40), dp(14), dp(14));
+        GradientDrawable topGrad = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { Color.parseColor("#B8070B10"), Color.parseColor("#00070B10") }
+        );
+        topBar.setBackground(topGrad);
+
+        View btnMin = createCircleIconButton("minimize", 42, "#330F172A", "#FFFFFF");
+        btnMin.setOnClickListener(v -> enterNativePiP());
+        topBar.addView(btnMin, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout nameCol = new LinearLayout(this);
+        nameCol.setOrientation(LinearLayout.VERTICAL);
+        nameCol.setPadding(dp(12), 0, dp(12), 0);
+        topNameText = new TextView(this);
+        topNameText.setText(peerName);
+        topNameText.setTextColor(Color.WHITE);
+        topNameText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        topNameText.setTypeface(Typeface.DEFAULT_BOLD);
+        topNameText.setSingleLine(true);
+        topNameText.setEllipsize(TextUtils.TruncateAt.END);
+        nameCol.addView(topNameText);
+
+        topStatusText = new TextView(this);
+        topStatusText.setText("caller".equals(role) ? "कल लाग्दैछ…" : "जडान हुँदैछ…");
+        topStatusText.setTextColor(Color.parseColor("#CBD5E1"));
+        topStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        nameCol.addView(topStatusText);
+        topBar.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        topBadgeText = new TextView(this);
+        topBadgeText.setText("HD Native");
+        topBadgeText.setTextColor(Color.parseColor("#A7F3D0"));
+        topBadgeText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        topBadgeText.setTypeface(Typeface.DEFAULT_BOLD);
+        topBadgeText.setPadding(dp(10), dp(5), dp(10), dp(5));
+        topBadgeText.setBackground(roundBgStroke("#3310B981", "#6610B981", 1f, 99f));
+        topBar.addView(topBadgeText);
+
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        rootLayout.addView(topBar, topLp);
+
+        // Notice banner
+        noticeBanner = new TextView(this);
+        noticeBanner.setTextColor(Color.WHITE);
+        noticeBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        noticeBanner.setGravity(Gravity.CENTER);
+        noticeBanner.setPadding(dp(14), dp(8), dp(14), dp(8));
+        noticeBanner.setBackground(roundBgStroke("#E60F172A", "#4410B981", 1f, 12f));
+        noticeBanner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams noticeLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        noticeLp.topMargin = dp(102);
+        noticeLp.leftMargin = dp(20);
+        noticeLp.rightMargin = dp(20);
+        rootLayout.addView(noticeBanner, noticeLp);
+
+        // Draggable local video preview card
+        localPipCard = new FrameLayout(this);
+        localPipCard.setBackground(roundBgStroke("#111827", "#44FFFFFF", 1f, 14f));
+        localPipCard.setClipToOutline(true);
+        localPipCard.setElevation(dp(8));
+        localRenderer = new SurfaceViewRenderer(this);
+        localRenderer.setZOrderMediaOverlay(true);
+        localPipCard.addView(localRenderer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams pipLp = new FrameLayout.LayoutParams(dp(112), dp(156), Gravity.BOTTOM | Gravity.END);
+        pipLp.bottomMargin = dp(116);
+        pipLp.rightMargin = dp(16);
+        rootLayout.addView(localPipCard, pipLp);
+        localPipCard.setVisibility("video".equals(mode) ? View.VISIBLE : View.GONE);
+        attachPipDrag(localPipCard);
+
+        // Bottom control dock
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER);
+        bottomBar.setPadding(dp(12), dp(12), dp(12), dp(28));
+        GradientDrawable botGrad = new GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[] { Color.parseColor("#CC070B10"), Color.parseColor("#00070B10") }
+        );
+        bottomBar.setBackground(botGrad);
+
+        btnMute = createCircleIconButton("mic", 52, "#33FFFFFF", "#FFFFFF");
+        btnMute.setOnClickListener(v -> toggleMute());
+
+        btnSpeaker = createCircleIconButton("speaker", 52, "#33FFFFFF", "#FFFFFF");
+        btnSpeaker.setOnClickListener(v -> toggleSpeaker());
+
+        btnCamera = createCircleIconButton("cam", 52, "#33FFFFFF", "#FFFFFF");
+        btnCamera.setOnClickListener(v -> toggleCamera());
+
+        btnFlip = createCircleIconButton("flip", 48, "#33FFFFFF", "#FFFFFF");
+        btnFlip.setOnClickListener(v -> flipCamera());
+
+        btnScreen = createCircleIconButton("screen", 52, "#33FFFFFF", "#FFFFFF");
+        btnScreen.setOnClickListener(v -> toggleScreenShare());
+
+        btnHangup = createCircleIconButton("hangup", 58, "#EF4444", "#FFFFFF");
+        btnHangup.setOnClickListener(v -> {
+            emitSignal("end", null, connected ? "hangup" : "cancelled");
+            finishCallInternal(false, "hangup");
+        });
+
+        addControlBtn(btnMute, 52, 6);
+        addControlBtn(btnSpeaker, 52, 6);
+        addControlBtn(btnCamera, 52, 6);
+        addControlBtn(btnFlip, 48, 6);
+        addControlBtn(btnScreen, 52, 6);
+        addControlBtn(btnHangup, 58, 6);
+
+        FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        rootLayout.addView(bottomBar, botLp);
+
+        setContentView(rootLayout);
+    }
+
+    private void addControlBtn(View v, int sizeDp, int marginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        lp.leftMargin = dp(marginDp);
+        lp.rightMargin = dp(marginDp);
+        bottomBar.addView(v, lp);
+    }
+
+    private void attachPipDrag(View pip) {
+        pip.setOnTouchListener((v, ev) -> {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                pipDragStartX = ev.getRawX();
+                pipDragStartY = ev.getRawY();
+                pipStartMarginX = lp.rightMargin;
+                pipStartMarginY = lp.bottomMargin;
+                return true;
+            } else if (ev.getAction() == MotionEvent.ACTION_MOVE) {
+                int maxRight = Math.max(dp(10), rootLayout.getWidth() - v.getWidth() - dp(10));
+                int maxBottom = Math.max(dp(96), rootLayout.getHeight() - v.getHeight() - dp(96));
+                int nextRight = Math.max(dp(8), Math.min(maxRight, Math.round(pipStartMarginX - (ev.getRawX() - pipDragStartX))));
+                int nextBottom = Math.max(dp(96), Math.min(maxBottom, Math.round(pipStartMarginY - (ev.getRawY() - pipDragStartY))));
+                lp.rightMargin = nextRight;
+                lp.bottomMargin = nextBottom;
+                v.setLayoutParams(lp);
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void toggleControlsVisibility() {
+        if (inPiP) return;
+        controlsVisible = !controlsVisible;
+        topBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+        bottomBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+        if (controlsVisible && "video".equals(mode) && connected) {
+            scheduleControlsAutoHide();
+        }
+    }
+
+    private void scheduleControlsAutoHide() {
+        if (controlsHideRunnable != null) mainHandler.removeCallbacks(controlsHideRunnable);
+        controlsHideRunnable = () -> {
+            if (!ending && !inPiP && connected && "video".equals(mode)) {
+                controlsVisible = false;
+                topBar.setVisibility(View.GONE);
+                bottomBar.setVisibility(View.GONE);
+            }
+        };
+        mainHandler.postDelayed(controlsHideRunnable, 4500L);
+    }
+
+    private View createCircleIconButton(final String icon, int sizeDp, String bgHex, String fgHex) {
+        final CallIconView iv = new CallIconView(this, icon, Color.parseColor(fgHex));
+        iv.setBackground(roundBg(bgHex, sizeDp));
+        iv.setClickable(true);
+        iv.setFocusable(true);
+        return iv;
+    }
+
+    private void updateIconBtn(View view, String icon, String bgHex, String fgHex) {
+        if (!(view instanceof CallIconView)) return;
+        CallIconView iv = (CallIconView) view;
+        iv.setIcon(icon, Color.parseColor(fgHex));
+        iv.setBackground(roundBg(bgHex, 60f));
+    }
+
+    private void updateControlsUi() {
+        updateIconBtn(btnMute, muted ? "mic_off" : "mic", muted ? "#FFFFFF" : "#33FFFFFF", muted ? "#0F172A" : "#FFFFFF");
+        updateIconBtn(btnSpeaker, speakerOn ? "speaker" : "earpiece", speakerOn ? "#10B981" : "#33FFFFFF", "#FFFFFF");
+        updateIconBtn(btnCamera, cameraOff ? "cam_off" : "cam", cameraOff ? "#FFFFFF" : "#33FFFFFF", cameraOff ? "#0F172A" : "#FFFFFF");
+        updateIconBtn(btnScreen, screenSharing ? "screen_off" : "screen", screenSharing ? "#10B981" : "#33FFFFFF", "#FFFFFF");
+
+        boolean showVideoBtns = "video".equals(mode) || screenSharing;
+        btnFlip.setVisibility("video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
+        localPipCard.setVisibility(!inPiP && "video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
+        boolean hasRemoteVideo = remoteVideoTrack != null && ("video".equals(mode) || peerScreenSharing);
+        remoteRenderer.setVisibility(hasRemoteVideo ? View.VISIBLE : View.GONE);
+        remoteRenderer.setScalingType(peerScreenSharing ? RendererCommon.ScalingType.SCALE_ASPECT_FIT : RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+        avatarCenter.setVisibility(hasRemoteVideo ? View.GONE : View.VISIBLE);
+        if (topBadgeText != null) {
+            if (peerScreenSharing) {
+                topBadgeText.setText("Screen");
+            } else if (screenSharing) {
+                topBadgeText.setText("Sharing");
+            } else {
+                topBadgeText.setText(showVideoBtns ? "HD Native" : "Voice HD");
+            }
+        }
+    }
+
+    private void showNotice(String msg) {
+        if (msg == null || msg.trim().isEmpty()) return;
+        mainHandler.post(() -> {
+            if (noticeBanner == null || inPiP) return;
+            noticeBanner.setText(msg);
+            noticeBanner.setVisibility(View.VISIBLE);
+            if (hideNoticeRunnable != null) mainHandler.removeCallbacks(hideNoticeRunnable);
+            hideNoticeRunnable = () -> {
+                if (noticeBanner != null) noticeBanner.setVisibility(View.GONE);
+            };
+            mainHandler.postDelayed(hideNoticeRunnable, 3500L);
+        });
+    }
+
+    private void startClockLoop() {
+        timerRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (ending) return;
+                String status;
+                if (connected && connectedAtMs > 0L) {
+                    long sec = Math.max(0L, (System.currentTimeMillis() - connectedAtMs) / 1000L);
+                    status = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L);
+                } else {
+                    status = "caller".equals(role) ? "कल लाग्दैछ…" : "जडान हुँदैछ…";
+                }
+                if (topStatusText != null) topStatusText.setText(status);
+                if (avatarStatusText != null) avatarStatusText.setText(status);
+                mainHandler.postDelayed(this, 1000L);
+            }
+        };
+        mainHandler.post(timerRunnable);
+    }
+
+    private void startWebRtcCall() {
+        if (webrtcStarted || ending) return;
+        webrtcStarted = true;
+        try {
+            if (!webRtcInitialized) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(getApplicationContext())
+                        .setEnableInternalTracer(false)
+                        .createInitializationOptions()
+                );
+                webRtcInitialized = true;
+            }
+            eglBase = EglBase.create();
+            remoteRenderer.init(eglBase.getEglBaseContext(), null);
+            remoteRenderer.setEnableHardwareScaler(true);
+            remoteRenderer.setMirror(false);
+            localRenderer.init(eglBase.getEglBaseContext(), null);
+            localRenderer.setEnableHardwareScaler(true);
+            localRenderer.setMirror(true);
+
+            audioDeviceModule = JavaAudioDeviceModule.builder(getApplicationContext())
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .createAudioDeviceModule();
+
+            DefaultVideoEncoderFactory encoderFactory = new DefaultVideoEncoderFactory(eglBase.getEglBaseContext(), true, true);
+            DefaultVideoDecoderFactory decoderFactory = new DefaultVideoDecoderFactory(eglBase.getEglBaseContext());
+
+            factory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(audioDeviceModule)
+                .setVideoEncoderFactory(encoderFactory)
+                .setVideoDecoderFactory(decoderFactory)
+                .createPeerConnectionFactory();
+
+            MediaConstraints audioConstraints = new MediaConstraints();
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googEchoCancellation", "true"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googAutoGainControl", "true"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googHighpassFilter", "true"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googNoiseSuppression", "true"));
+            localAudioSource = factory.createAudioSource(audioConstraints);
+            localAudioTrack = factory.createAudioTrack("gchautari-audio-0", localAudioSource);
+            localAudioTrack.setEnabled(!muted);
+
+            localVideoSource = factory.createVideoSource(false);
+            localVideoTrack = factory.createVideoTrack("gchautari-video-0", localVideoSource);
+            localVideoTrack.setEnabled("video".equals(mode) && !cameraOff);
+            localVideoTrack.addSink(localRenderer);
+
+            if ("video".equals(mode)) {
+                startCameraCaptureInternal(frontCamera);
+            }
+
+            createPeerConnection();
+
+            if ("caller".equals(role)) {
+                createAndSendOffer(false);
+            } else if (!initialOfferSdp.isEmpty() && !offerApplied) {
+                applyRemoteOfferAndAnswer(initialOfferType, initialOfferSdp);
+            }
+        } catch (Throwable t) {
+            showNotice("कल इन्जिन सुरु गर्न सकिएन (" + t.getClass().getSimpleName() + ")।");
+            emitSignal("end", null, "webrtc_error");
+            mainHandler.postDelayed(() -> finishCallInternal(false, "webrtc_error"), 900L);
+        }
+    }
+
+    private void createPeerConnection() {
+        PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(iceServers);
+        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+        config.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
+        config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
+        config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
+        config.tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED;
+        config.iceTransportsType = PeerConnection.IceTransportsType.ALL;
+
+        peerConnection = factory.createPeerConnection(config, new PeerConnection.Observer() {
+            @Override
+            public void onSignalingChange(PeerConnection.SignalingState state) {}
+
+            @Override
+            public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
+                mainHandler.post(() -> handleIceConnectionState(state));
+            }
+
+            @Override
+            public void onConnectionChange(PeerConnection.PeerConnectionState state) {
+                mainHandler.post(() -> {
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        markConnected();
+                    } else if (state == PeerConnection.PeerConnectionState.FAILED) {
+                        scheduleIceRecovery(true);
+                    }
+                });
+            }
+
+            @Override
+            public void onIceConnectionReceivingChange(boolean receiving) {}
+
+            @Override
+            public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
+                if (state == PeerConnection.IceGatheringState.COMPLETE) {
+                    mainHandler.post(NativeCallActivity.this::flushOutgoingIceBatch);
+                }
+            }
+
+            @Override
+            public void onIceCandidate(IceCandidate candidate) {
+                if (candidate == null || ending) return;
+                mainHandler.post(() -> queueOutgoingIce(candidate));
+            }
+
+            @Override
+            public void onIceCandidatesRemoved(IceCandidate[] candidates) {}
+
+            @Override
+            public void onAddStream(MediaStream stream) {}
+
+            @Override
+            public void onRemoveStream(MediaStream stream) {}
+
+            @Override
+            public void onDataChannel(DataChannel dc) {}
+
+            @Override
+            public void onRenegotiationNeeded() {}
+
+            @Override
+            public void onAddTrack(RtpReceiver receiver, MediaStream[] mediaStreams) {
+                if (receiver != null && receiver.track() instanceof VideoTrack) {
+                    final VideoTrack vt = (VideoTrack) receiver.track();
+                    mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                }
+            }
+
+            @Override
+            public void onTrack(RtpTransceiver transceiver) {
+                if (transceiver != null && transceiver.getReceiver() != null && transceiver.getReceiver().track() instanceof VideoTrack) {
+                    final VideoTrack vt = (VideoTrack) transceiver.getReceiver().track();
+                    mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                }
+            }
+        });
+
+        if (peerConnection == null) {
+            throw new IllegalStateException("PeerConnection creation failed");
+        }
+        List<String> streams = Collections.singletonList(STREAM_ID);
+        localAudioSender = peerConnection.addTrack(localAudioTrack, streams);
+        if ("video".equals(mode) || peerScreenSharing || screenSharing) {
+            localVideoSender = peerConnection.addTrack(localVideoTrack, streams);
+            tuneVideoBitrate(VIDEO_INIT_BITRATE_BPS, 24);
+        } else {
+            // Prepare recvonly/sendrecv transceiver so mid-call screen share upgrades smoothly
+            localVideoSender = peerConnection.addTrack(localVideoTrack, streams);
+            tuneVideoBitrate(VIDEO_INIT_BITRATE_BPS, 20);
+        }
+        tuneAudioBitrate(AUDIO_BITRATE_BPS);
+    }
+
+    private void attachRemoteVideoTrack(VideoTrack vt) {
+        if (ending || vt == null) return;
+        if (remoteVideoTrack == vt) return;
+        if (remoteVideoTrack != null) {
+            try { remoteVideoTrack.removeSink(remoteRenderer); } catch (Throwable ignored) {}
+        }
+        remoteVideoTrack = vt;
+        remoteVideoTrack.setEnabled(true);
+        remoteVideoTrack.addSink(remoteRenderer);
+        updateControlsUi();
+    }
+
+    private void startCameraCaptureInternal(boolean useFront) {
+        try {
+            stopCameraCaptureInternal();
+            CameraVideoCapturer capturer = createCameraCapturer(useFront);
+            if (capturer == null) {
+                cameraOff = true;
+                showNotice("क्यामेरा उपलब्ध छैन — अडियो मोडमा कल हुँदैछ।");
+                return;
+            }
+            cameraCapturer = capturer;
+            cameraTextureHelper = SurfaceTextureHelper.create("GChautariCamThread", eglBase.getEglBaseContext());
+            cameraCapturer.initialize(cameraTextureHelper, getApplicationContext(), localVideoSource.getCapturerObserver());
+            cameraCapturer.startCapture(640, 480, 24);
+            localRenderer.setMirror(useFront);
+            localVideoTrack.setEnabled(!cameraOff);
+        } catch (Throwable ignored) {
+            cameraOff = true;
+            showNotice("क्यामेरा सुरु गर्न सकिएन।");
+        }
+    }
+
+    private CameraVideoCapturer createCameraCapturer(boolean preferFront) {
+        org.webrtc.CameraEnumerator enumerator = Camera2Enumerator.isSupported(this)
+            ? new Camera2Enumerator(this)
+            : new Camera1Enumerator(true);
+        String[] names = enumerator.getDeviceNames();
+        for (String n : names) {
+            if (preferFront && enumerator.isFrontFacing(n)) {
+                CameraVideoCapturer c = enumerator.createCapturer(n, null);
+                if (c != null) return c;
+            }
+            if (!preferFront && enumerator.isBackFacing(n)) {
+                CameraVideoCapturer c = enumerator.createCapturer(n, null);
+                if (c != null) return c;
+            }
+        }
+        for (String n : names) {
+            CameraVideoCapturer c = enumerator.createCapturer(n, null);
+            if (c != null) return c;
+        }
+        return null;
+    }
+
+    private void stopCameraCaptureInternal() {
+        if (cameraCapturer != null) {
+            try { cameraCapturer.stopCapture(); } catch (Throwable ignored) {}
+            try { cameraCapturer.dispose(); } catch (Throwable ignored) {}
+            cameraCapturer = null;
+        }
+        if (cameraTextureHelper != null) {
+            try { cameraTextureHelper.dispose(); } catch (Throwable ignored) {}
+            cameraTextureHelper = null;
+        }
+    }
+
+    private void toggleMute() {
+        muted = !muted;
+        if (localAudioTrack != null) localAudioTrack.setEnabled(!muted);
+        updateControlsUi();
+    }
+
+    private void toggleSpeaker() {
+        speakerOn = !speakerOn;
+        CallAudioController.setRoute(getApplicationContext(), speakerOn ? "speaker" : "earpiece");
+        updateControlsUi();
+    }
+
+    private void toggleCamera() {
+        if (screenSharing) {
+            showNotice("पहिले Screen Share बन्द गर्नुहोस्।");
+            return;
+        }
+        cameraOff = !cameraOff;
+        if (!cameraOff && !"video".equals(mode)) {
+            mode = "video";
+        }
+        if (!cameraOff && cameraCapturer == null && eglBase != null && localVideoSource != null) {
+            startCameraCaptureInternal(frontCamera);
+        }
+        if (localVideoTrack != null) localVideoTrack.setEnabled(!cameraOff);
+        updateControlsUi();
+        updatePipParams();
+    }
+
+    private void flipCamera() {
+        if (cameraCapturer == null || screenSharing) return;
+        frontCamera = !frontCamera;
+        try {
+            cameraCapturer.switchCamera(null);
+            localRenderer.setMirror(frontCamera);
+        } catch (Throwable ignored) {}
+    }
+
+    private void toggleScreenShare() {
+        if (screenSharing) {
+            stopScreenShareInternal(true);
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            showNotice("यो Android संस्करणमा Screen Share उपलब्ध छैन।");
+            return;
+        }
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                showNotice("यो डिभाइसमा Screen Share उपलब्ध छैन।");
+                return;
+            }
+            launchingScreenShare = true;
+            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent());
+        } catch (Throwable t) {
+            launchingScreenShare = false;
+            showNotice("Screen Share संवाद खोल्न सकिएन।");
+        }
+    }
+
+    private void scheduleStartScreenCapturer(long delayMs) {
+        mainHandler.postDelayed(() -> {
+            if (ending || pendingScreenIntent == null) return;
+            if (!ScreenCaptureService.isProjectionForegroundReady()) {
+                if (pendingScreenRetries < 20) {
+                    pendingScreenRetries += 1;
+                    scheduleStartScreenCapturer(120L);
+                } else {
+                    pendingScreenIntent = null;
+                    ScreenCaptureService.stopProjectionForegroundOnly(getApplicationContext());
+                    showNotice("Screen Share सेवा तयार हुन सकेन। फेरि प्रयास गर्नुहोस्।");
+                }
+                return;
+            }
+            Intent data = pendingScreenIntent;
+            pendingScreenIntent = null;
+            startScreenCapturerInternal(data);
+        }, delayMs);
+    }
+
+    private void startScreenCapturerInternal(Intent mediaProjectionData) {
+        try {
+            stopCameraCaptureInternal();
+            stopScreenCapturerOnly();
+            DisplayMetrics dm = new DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            int rawW = dm.widthPixels > 0 ? dm.widthPixels : 1080;
+            int rawH = dm.heightPixels > 0 ? dm.heightPixels : 1920;
+            int maxEdge = Math.max(rawW, rawH);
+            float scale = Math.min(1f, (float) SCREEN_MAX_EDGE_PX / (float) Math.max(1, maxEdge));
+            int capW = Math.max(360, (Math.round(rawW * scale) / 2) * 2);
+            int capH = Math.max(360, (Math.round(rawH * scale) / 2) * 2);
+
+            screenTextureHelper = SurfaceTextureHelper.create("GChautariScreenThread", eglBase.getEglBaseContext());
+            screenCapturer = new ScreenCapturerAndroid(mediaProjectionData, new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    mainHandler.post(() -> {
+                        if (screenSharing && !ending) {
+                            stopScreenShareInternal(true);
+                        }
+                    });
+                }
+            });
+            screenCapturer.initialize(screenTextureHelper, getApplicationContext(), localVideoSource.getCapturerObserver());
+            screenCapturer.startCapture(capW, capH, SCREEN_FPS);
+            screenSharing = true;
+            if (localVideoTrack != null) localVideoTrack.setEnabled(true);
+            tuneVideoBitrate(VIDEO_GOOD_BITRATE_BPS, SCREEN_FPS);
+            JSONObject payload = new JSONObject();
+            payload.put("sharing", true);
+            emitSignal("screen_state", payload, "");
+            updateControlsUi();
+            updatePipParams();
+            showNotice("Screen Share सुरु भयो (Hardware HD)।");
+        } catch (Throwable t) {
+            screenSharing = false;
+            ScreenCaptureService.stopProjectionForegroundOnly(getApplicationContext());
+            showNotice("Screen Share सुरु गर्न सकिएन (" + t.getClass().getSimpleName() + ")।");
+            if ("video".equals(mode) && !cameraOff) {
+                startCameraCaptureInternal(frontCamera);
+            }
+            updateControlsUi();
+        }
+    }
+
+    private void stopScreenCapturerOnly() {
+        if (screenCapturer != null) {
+            try { screenCapturer.stopCapture(); } catch (Throwable ignored) {}
+            try { screenCapturer.dispose(); } catch (Throwable ignored) {}
+            screenCapturer = null;
+        }
+        if (screenTextureHelper != null) {
+            try { screenTextureHelper.dispose(); } catch (Throwable ignored) {}
+            screenTextureHelper = null;
+        }
+    }
+
+    private void stopScreenShareInternal(boolean notifyPeer) {
+        if (!screenSharing && screenCapturer == null) return;
+        screenSharing = false;
+        stopScreenCapturerOnly();
+        ScreenCaptureService.stopProjectionForegroundOnly(getApplicationContext());
+        if ("video".equals(mode) && !cameraOff && eglBase != null && localVideoSource != null && !ending) {
+            startCameraCaptureInternal(frontCamera);
+        } else if (localVideoTrack != null) {
+            localVideoTrack.setEnabled(false);
+        }
+        tuneVideoBitrate(VIDEO_INIT_BITRATE_BPS, 24);
+        if (notifyPeer && !ending) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("sharing", false);
+                emitSignal("screen_state", payload, "");
+            } catch (Throwable ignored) {}
+        }
+        updateControlsUi();
+        updatePipParams();
+    }
+
+    private void handleIceConnectionState(PeerConnection.IceConnectionState state) {
+        if (ending) return;
+        if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
+            markConnected();
+        } else if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
+            showNotice("नेटवर्क कमजोर भयो — पुनः जडान हुँदैछ…");
+            scheduleIceRecovery(false);
+        } else if (state == PeerConnection.IceConnectionState.FAILED) {
+            scheduleIceRecovery(true);
+        }
+    }
+
+    private void markConnected() {
+        if (connected) return;
+        connected = true;
+        connectedAtMs = System.currentTimeMillis();
+        iceRestartAttempts = 0;
+        if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
+        if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
+        TelecomCallManager.setCallActive(callId);
+        emitState("connected", "");
+        updateControlsUi();
+        if ("video".equals(mode)) {
+            scheduleControlsAutoHide();
+        }
+    }
+
+    private void scheduleIceRecovery(boolean immediate) {
+        if (ending || peerConnection == null || !"caller".equals(role)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastRecoveryAtMs < 4000L || iceRestartAttempts >= 4) return;
+        if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
+        recoveryRunnable = () -> {
+            if (ending || peerConnection == null) return;
+            iceRestartAttempts += 1;
+            lastRecoveryAtMs = System.currentTimeMillis();
+            createAndSendOffer(true);
+        };
+        mainHandler.postDelayed(recoveryRunnable, immediate ? 250L : 2200L);
+    }
+
+    private void tuneVideoBitrate(int maxBps, int maxFps) {
+        if (localVideoSender == null) return;
+        try {
+            RtpParameters params = localVideoSender.getParameters();
+            if (params == null || params.encodings == null || params.encodings.isEmpty()) return;
+            for (RtpParameters.Encoding enc : params.encodings) {
+                enc.maxBitrateBps = maxBps;
+                enc.maxFramerate = maxFps;
+            }
+            localVideoSender.setParameters(params);
+        } catch (Throwable ignored) {}
+    }
+
+    private void tuneAudioBitrate(int maxBps) {
+        if (localAudioSender == null) return;
+        try {
+            RtpParameters params = localAudioSender.getParameters();
+            if (params == null || params.encodings == null || params.encodings.isEmpty()) return;
+            for (RtpParameters.Encoding enc : params.encodings) {
+                enc.maxBitrateBps = maxBps;
+            }
+            localAudioSender.setParameters(params);
+        } catch (Throwable ignored) {}
+    }
+
+    private String preferVp8AndCapBitrate(String sdp, int maxVideoKbps) {
+        if (sdp == null || sdp.isEmpty()) return sdp;
+        String[] lines = sdp.split("\\\\r?\\\\n");
+        String vp8Pt = null;
+        int mVideoIdx = -1;
+        Pattern vp8Pat = Pattern.compile("^a=rtpmap:(\\\\d+) VP8/90000", Pattern.CASE_INSENSITIVE);
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith("m=video ")) mVideoIdx = i;
+            Matcher m = vp8Pat.matcher(lines[i]);
+            if (m.find() && vp8Pt == null) vp8Pt = m.group(1);
+        }
+        StringBuilder out = new StringBuilder(sdp.length() + 128);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (i == mVideoIdx && vp8Pt != null) {
+                String[] parts = line.split(" ");
+                List<String> rebuilt = new ArrayList<>();
+                for (int j = 0; j < Math.min(3, parts.length); j++) rebuilt.add(parts[j]);
+                rebuilt.add(vp8Pt);
+                for (int j = 3; j < parts.length; j++) {
+                    if (!parts[j].equals(vp8Pt)) rebuilt.add(parts[j]);
+                }
+                line = TextUtils.join(" ", rebuilt);
+            }
+            out.append(line).append("\\r\\n");
+            if (i == mVideoIdx && maxVideoKbps > 0) {
+                out.append("b=AS:").append(maxVideoKbps).append("\\r\\n");
+            }
+        }
+        return out.toString();
+    }
+
+    private void createAndSendOffer(final boolean iceRestart) {
+        if (peerConnection == null || ending) return;
+        MediaConstraints constraints = new MediaConstraints();
+        constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
+        constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"));
+        if (iceRestart) {
+            constraints.mandatory.add(new MediaConstraints.KeyValuePair("IceRestart", "true"));
+        }
+        peerConnection.createOffer(new SimpleSdpObserver() {
+            @Override
+            public void onCreateSuccess(SessionDescription sdp) {
+                String tuned = preferVp8AndCapBitrate(sdp.description, 800);
+                final SessionDescription next = new SessionDescription(sdp.type, tuned);
+                peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                    @Override
+                    public void onSetSuccess() {
+                        try {
+                            JSONObject payload = new JSONObject();
+                            payload.put("type", "offer");
+                            payload.put("sdp", next.description);
+                            emitSignal(iceRestart ? "restart" : "offer", payload, "");
+                        } catch (Throwable ignored) {}
+                    }
+                }, next);
+            }
+        }, constraints);
+    }
+
+    private void applyRemoteOfferAndAnswer(String type, String sdp) {
+        if (peerConnection == null || ending || sdp == null || sdp.isEmpty()) return;
+        offerApplied = true;
+        SessionDescription remoteDesc = new SessionDescription(
+            "offer".equalsIgnoreCase(type) ? SessionDescription.Type.OFFER : SessionDescription.Type.PRANSWER,
+            sdp
+        );
+        peerConnection.setRemoteDescription(new SimpleSdpObserver() {
+            @Override
+            public void onSetSuccess() {
+                hasRemoteDescription = true;
+                flushPendingRemoteIce();
+                MediaConstraints constraints = new MediaConstraints();
+                constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
+                constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"));
+                peerConnection.createAnswer(new SimpleSdpObserver() {
+                    @Override
+                    public void onCreateSuccess(SessionDescription answer) {
+                        String tuned = preferVp8AndCapBitrate(answer.description, 800);
+                        final SessionDescription next = new SessionDescription(answer.type, tuned);
+                        peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                            @Override
+                            public void onSetSuccess() {
+                                try {
+                                    JSONObject payload = new JSONObject();
+                                    payload.put("type", "answer");
+                                    payload.put("sdp", next.description);
+                                    emitSignal("answer", payload, "");
+                                } catch (Throwable ignored) {}
+                            }
+                        }, next);
+                    }
+                }, constraints);
+            }
+        }, remoteDesc);
+    }
+
+    private void handleIncomingSignal(String rawJson) {
+        if (ending || rawJson == null || rawJson.isEmpty()) return;
+        try {
+            JSONObject msg = new JSONObject(rawJson);
+            String sigCallId = msg.optString("callId", "");
+            if (!sigCallId.isEmpty() && !sigCallId.equals(callId)) return;
+            String type = msg.optString("type", "");
+            if ("ringing".equals(type)) {
+                if (!connected && topStatusText != null) {
+                    topStatusText.setText("घण्टी बज्दैछ…");
+                    avatarStatusText.setText("घण्टी बज्दैछ…");
+                }
+                return;
+            }
+            if ("end".equals(type) || "reject".equals(type)) {
+                finishCallInternal(false, msg.optString("reason", type));
+                return;
+            }
+            if ("screen_state".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                peerScreenSharing = p != null && p.optBoolean("sharing", false);
+                updateControlsUi();
+                updatePipParams();
+                return;
+            }
+            if ("offer".equals(type) || "restart".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                if (p != null) {
+                    applyRemoteOfferAndAnswer(p.optString("type", "offer"), p.optString("sdp", ""));
+                }
+                return;
+            }
+            if ("answer".equals(type) && peerConnection != null) {
+                JSONObject p = msg.optJSONObject("payload");
+                if (p != null) {
+                    SessionDescription remote = new SessionDescription(SessionDescription.Type.ANSWER, p.optString("sdp", ""));
+                    peerConnection.setRemoteDescription(new SimpleSdpObserver() {
+                        @Override
+                        public void onSetSuccess() {
+                            hasRemoteDescription = true;
+                            flushPendingRemoteIce();
+                        }
+                    }, remote);
+                }
+                return;
+            }
+            if ("ice".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                if (p != null) addRemoteIceJson(p);
+                return;
+            }
+            if ("ice_batch".equals(type)) {
+                JSONArray arr = msg.optJSONArray("payload");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject item = arr.optJSONObject(i);
+                        if (item != null) addRemoteIceJson(item);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void addRemoteIceJson(JSONObject c) {
+        String cand = c.optString("candidate", "");
+        if (cand.isEmpty()) return;
+        String sdpMid = c.optString("sdpMid", "");
+        int sdpMLineIndex = c.optInt("sdpMLineIndex", 0);
+        IceCandidate ice = new IceCandidate(sdpMid, sdpMLineIndex, cand);
+        if (peerConnection != null && hasRemoteDescription) {
+            try { peerConnection.addIceCandidate(ice); } catch (Throwable ignored) {}
+        } else {
+            pendingIceQueue.add(ice);
+        }
+    }
+
+    private void flushPendingRemoteIce() {
+        if (peerConnection == null || !hasRemoteDescription) return;
+        for (IceCandidate c : pendingIceQueue) {
+            try { peerConnection.addIceCandidate(c); } catch (Throwable ignored) {}
+        }
+        pendingIceQueue.clear();
+    }
+
+    private void queueOutgoingIce(IceCandidate c) {
+        outgoingIceBatch.add(c);
+        if (outgoingIceBatch.size() >= 12) {
+            flushOutgoingIceBatch();
+            return;
+        }
+        if (outgoingIceFlushRunnable == null) {
+            outgoingIceFlushRunnable = this::flushOutgoingIceBatch;
+            mainHandler.postDelayed(outgoingIceFlushRunnable, 120L);
+        }
+    }
+
+    private void flushOutgoingIceBatch() {
+        if (outgoingIceFlushRunnable != null) {
+            mainHandler.removeCallbacks(outgoingIceFlushRunnable);
+            outgoingIceFlushRunnable = null;
+        }
+        if (outgoingIceBatch.isEmpty()) return;
+        List<IceCandidate> copy = new ArrayList<>(outgoingIceBatch);
+        outgoingIceBatch.clear();
+        try {
+            if (copy.size() == 1) {
+                IceCandidate c = copy.get(0);
+                JSONObject o = new JSONObject();
+                o.put("candidate", c.sdp);
+                o.put("sdpMid", c.sdpMid);
+                o.put("sdpMLineIndex", c.sdpMLineIndex);
+                emitSignal("ice", o, "");
+            } else {
+                JSONArray arr = new JSONArray();
+                for (IceCandidate c : copy) {
+                    JSONObject o = new JSONObject();
+                    o.put("candidate", c.sdp);
+                    o.put("sdpMid", c.sdpMid);
+                    o.put("sdpMLineIndex", c.sdpMLineIndex);
+                    arr.put(o);
+                }
+                emitSignal("ice_batch", arr, "");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void emitSignal(String type, Object payload, String reason) {
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("type", type);
+            ev.put("callId", callId);
+            ev.put("toUid", peerUid);
+            ev.put("mode", mode);
+            if (payload != null) ev.put("payload", payload);
+            if (reason != null && !reason.isEmpty()) ev.put("reason", reason);
+            MainActivity.emitFromNativeCall("khelghar:native-call-signal", ev.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private void emitState(String state, String reason) {
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("callId", callId);
+            ev.put("peerUid", peerUid);
+            ev.put("state", state);
+            ev.put("mode", mode);
+            ev.put("connected", connected);
+            ev.put("startedAt", connectedAtMs);
+            if (reason != null && !reason.isEmpty()) ev.put("reason", reason);
+            MainActivity.emitFromNativeCall("khelghar:native-call-state", ev.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private void updatePipParams() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return;
+            Rational ratio = peerScreenSharing ? new Rational(16, 9) : new Rational(9, 16);
+            PictureInPictureParams.Builder b = new PictureInPictureParams.Builder().setAspectRatio(ratio);
+            if (Build.VERSION.SDK_INT >= 31) {
+                b.setAutoEnterEnabled(!ending && !launchingScreenShare && ("video".equals(mode) || peerScreenSharing));
+                b.setSeamlessResizeEnabled(true);
+            }
+            setPictureInPictureParams(b.build());
+        } catch (Throwable ignored) {}
+    }
+
+    private void enterNativePiP() {
+        if (Build.VERSION.SDK_INT >= 26 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            try {
+                Rational ratio = peerScreenSharing ? new Rational(16, 9) : new Rational(9, 16);
+                enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(ratio).build());
+                return;
+            } catch (Throwable ignored) {}
+        }
+        moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!ending && !launchingScreenShare && ("video".equals(mode) || peerScreenSharing)) {
+            enterNativePiP();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        inPiP = isInPictureInPictureMode;
+        topBar.setVisibility(inPiP ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
+        bottomBar.setVisibility(inPiP ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
+        localPipCard.setVisibility(!inPiP && "video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
+        noticeBanner.setVisibility(View.GONE);
+    }
+
+    private void finishCallInternal(boolean notifyPeer, String reason) {
+        if (ending) return;
+        ending = true;
+        if (notifyPeer) emitSignal("end", null, reason);
+        emitState("ended", reason);
+        releaseAllResources();
+        finish();
+    }
+
+    private void releaseAllResources() {
+        if (activeInstance == this) activeInstance = null;
+        if (callId.equals(activeCallIdStatic)) activeCallIdStatic = "";
+        pendingSignals.clear();
+        if (timerRunnable != null) mainHandler.removeCallbacks(timerRunnable);
+        if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
+        if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
+        if (outgoingIceFlushRunnable != null) mainHandler.removeCallbacks(outgoingIceFlushRunnable);
+        if (hideNoticeRunnable != null) mainHandler.removeCallbacks(hideNoticeRunnable);
+        if (controlsHideRunnable != null) mainHandler.removeCallbacks(controlsHideRunnable);
+
+        try { stopScreenCapturerOnly(); } catch (Throwable ignored) {}
+        try { stopCameraCaptureInternal(); } catch (Throwable ignored) {}
+        try { ScreenCaptureService.stopProjectionForegroundOnly(getApplicationContext()); } catch (Throwable ignored) {}
+        try { if (remoteVideoTrack != null) remoteVideoTrack.removeSink(remoteRenderer); } catch (Throwable ignored) {}
+        try { if (localVideoTrack != null) localVideoTrack.removeSink(localRenderer); } catch (Throwable ignored) {}
+        try { if (peerConnection != null) peerConnection.close(); } catch (Throwable ignored) {}
+        try { if (peerConnection != null) peerConnection.dispose(); } catch (Throwable ignored) {}
+        peerConnection = null;
+        try { if (localVideoTrack != null) localVideoTrack.dispose(); } catch (Throwable ignored) {}
+        try { if (localVideoSource != null) localVideoSource.dispose(); } catch (Throwable ignored) {}
+        try { if (localAudioTrack != null) localAudioTrack.dispose(); } catch (Throwable ignored) {}
+        try { if (localAudioSource != null) localAudioSource.dispose(); } catch (Throwable ignored) {}
+        try { if (remoteRenderer != null) remoteRenderer.release(); } catch (Throwable ignored) {}
+        try { if (localRenderer != null) localRenderer.release(); } catch (Throwable ignored) {}
+        try { if (audioDeviceModule != null) audioDeviceModule.release(); } catch (Throwable ignored) {}
+        try { if (factory != null) factory.dispose(); } catch (Throwable ignored) {}
+        try { if (eglBase != null) eglBase.release(); } catch (Throwable ignored) {}
+        localVideoTrack = null; localVideoSource = null;
+        localAudioTrack = null; localAudioSource = null;
+        remoteVideoTrack = null; audioDeviceModule = null;
+        factory = null; eglBase = null;
+
+        try { TelecomCallManager.endCall(callId); } catch (Throwable ignored) {}
+        try { CallAudioController.deactivate(getApplicationContext()); } catch (Throwable ignored) {}
+        try { CallForegroundService.stop(getApplicationContext()); } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (!ending) {
+            ending = true;
+            emitState("ended", "destroyed");
+            releaseAllResources();
+        }
+        super.onDestroy();
+    }
+
+    private static class SimpleSdpObserver implements SdpObserver {
+        @Override public void onCreateSuccess(SessionDescription sdp) {}
+        @Override public void onSetSuccess() {}
+        @Override public void onCreateFailure(String error) {}
+        @Override public void onSetFailure(String error) {}
+    }
+
+    private static class CallIconView extends View {
+        private String icon;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF rect = new RectF();
+
+        CallIconView(Context ctx, String icon, int color) {
+            super(ctx);
+            this.icon = icon;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void setIcon(String nextIcon, int color) {
+            this.icon = nextIcon;
+            paint.setColor(color);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float u = Math.min(w, h) * 0.24f;
+            paint.setStrokeWidth(Math.max(3f, u * 0.22f));
+            paint.setStyle(Paint.Style.STROKE);
+            path.reset();
+
+            if ("mic".equals(icon) || "mic_off".equals(icon)) {
+                rect.set(cx - u * 0.42f, cy - u * 0.9f, cx + u * 0.42f, cy + u * 0.2f);
+                c.drawRoundRect(rect, u * 0.42f, u * 0.42f, paint);
+                rect.set(cx - u * 0.72f, cy - u * 0.2f, cx + u * 0.72f, cy + u * 0.58f);
+                c.drawArc(rect, 0f, 180f, false, paint);
+                c.drawLine(cx, cy + u * 0.58f, cx, cy + u * 0.95f, paint);
+                if ("mic_off".equals(icon)) c.drawLine(cx - u * 0.85f, cy - u * 0.85f, cx + u * 0.85f, cy + u * 0.85f, paint);
+            } else if ("speaker".equals(icon) || "earpiece".equals(icon)) {
+                path.moveTo(cx - u * 0.75f, cy - u * 0.32f);
+                path.lineTo(cx - u * 0.35f, cy - u * 0.32f);
+                path.lineTo(cx + u * 0.12f, cy - u * 0.72f);
+                path.lineTo(cx + u * 0.12f, cy + u * 0.72f);
+                path.lineTo(cx - u * 0.35f, cy + u * 0.32f);
+                path.lineTo(cx - u * 0.75f, cy + u * 0.32f);
+                path.close();
+                c.drawPath(path, paint);
+                if ("speaker".equals(icon)) {
+                    rect.set(cx - u * 0.15f, cy - u * 0.42f, cx + u * 0.58f, cy + u * 0.42f);
+                    c.drawArc(rect, -55f, 110f, false, paint);
+                    rect.set(cx - u * 0.25f, cy - u * 0.72f, cx + u * 0.88f, cy + u * 0.72f);
+                    c.drawArc(rect, -55f, 110f, false, paint);
+                }
+            } else if ("cam".equals(icon) || "cam_off".equals(icon)) {
+                rect.set(cx - u * 0.88f, cy - u * 0.54f, cx + u * 0.34f, cy + u * 0.54f);
+                c.drawRoundRect(rect, u * 0.18f, u * 0.18f, paint);
+                path.moveTo(cx + u * 0.34f, cy - u * 0.2f);
+                path.lineTo(cx + u * 0.9f, cy - u * 0.52f);
+                path.lineTo(cx + u * 0.9f, cy + u * 0.52f);
+                path.lineTo(cx + u * 0.34f, cy + u * 0.2f);
+                c.drawPath(path, paint);
+                if ("cam_off".equals(icon)) c.drawLine(cx - u * 0.9f, cy - u * 0.85f, cx + u * 0.9f, cy + u * 0.85f, paint);
+            } else if ("flip".equals(icon)) {
+                rect.set(cx - u * 0.72f, cy - u * 0.72f, cx + u * 0.72f, cy + u * 0.72f);
+                c.drawArc(rect, 200f, 130f, false, paint);
+                c.drawArc(rect, 20f, 130f, false, paint);
+                c.drawLine(cx + u * 0.62f, cy - u * 0.24f, cx + u * 0.42f, cy - u * 0.62f, paint);
+                c.drawLine(cx - u * 0.62f, cy + u * 0.24f, cx - u * 0.42f, cy + u * 0.62f, paint);
+            } else if ("screen".equals(icon) || "screen_off".equals(icon)) {
+                rect.set(cx - u * 0.86f, cy - u * 0.64f, cx + u * 0.86f, cy + u * 0.46f);
+                c.drawRoundRect(rect, u * 0.16f, u * 0.16f, paint);
+                c.drawLine(cx - u * 0.35f, cy + u * 0.78f, cx + u * 0.35f, cy + u * 0.78f, paint);
+                if ("screen_off".equals(icon)) {
+                    c.drawLine(cx - u * 0.65f, cy - u * 0.5f, cx + u * 0.65f, cy + u * 0.35f, paint);
+                } else {
+                    c.drawLine(cx, cy + u * 0.18f, cx, cy - u * 0.34f, paint);
+                    c.drawLine(cx - u * 0.26f, cy - u * 0.08f, cx, cy - u * 0.34f, paint);
+                    c.drawLine(cx + u * 0.26f, cy - u * 0.08f, cx, cy - u * 0.34f, paint);
+                }
+            } else if ("minimize".equals(icon)) {
+                c.drawLine(cx - u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
+                c.drawLine(cx + u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
+            } else if ("hangup".equals(icon)) {
+                rect.set(cx - u * 0.96f, cy - u * 0.24f, cx + u * 0.96f, cy + u * 0.88f);
+                c.drawArc(rect, 205f, 130f, false, paint);
+            }
+        }
+    }
+}
+`;
+
+fs.writeFileSync(path.join(mainActivityDir, 'NativeCallActivity.java'), nativeCallActivityCode);
 const staleAccessibilityJava = path.join(mainActivityDir, 'RemoteControlAccessibilityService.java');
 if (fs.existsSync(staleAccessibilityJava)) fs.unlinkSync(staleAccessibilityJava);
 
@@ -4327,6 +6037,10 @@ public class MainActivity extends BridgeActivity {
     private volatile Intent pendingProjectionData = null;
     private volatile int pendingProjectionCode = Activity.RESULT_CANCELED;
     private volatile int pendingProjectionRetries = 0;
+    private volatile boolean pendingProjectionStarting = false;
+    private Runnable pendingCaptureRunnable = null;
+    private final java.util.concurrent.atomic.AtomicBoolean frameEvalInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile long frameEvalStartedAtMs = 0L;
     private volatile boolean immersiveFullscreen = false;
     private ActivityResultLauncher<Intent> screenCaptureLauncher;
     private LocationManager locationManager;
@@ -4402,15 +6116,36 @@ public class MainActivity extends BridgeActivity {
         return suppressNextPiP || launchingScreenShare || System.currentTimeMillis() < suppressPiPUntilMs;
     }
 
+    private void schedulePendingScreenCapture(long delayMs) {
+        if (pendingCaptureRunnable != null) {
+            mainHandler.removeCallbacks(pendingCaptureRunnable);
+        }
+        pendingCaptureRunnable = this::startPendingScreenCaptureIfReady;
+        mainHandler.postDelayed(pendingCaptureRunnable, delayMs);
+    }
+
     private void startPendingScreenCaptureIfReady() {
+        pendingCaptureRunnable = null;
         final Intent data = pendingProjectionData;
         final int code = pendingProjectionCode;
-        if (data == null || code != Activity.RESULT_OK) return;
-        if (!foregroundVisible && pendingProjectionRetries < 12) {
-            pendingProjectionRetries += 1;
-            mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 180L);
+        if (data == null || code != Activity.RESULT_OK || pendingProjectionStarting) return;
+        if (!foregroundVisible) {
+            if (pendingProjectionRetries < 20) {
+                pendingProjectionRetries += 1;
+                schedulePendingScreenCapture(180L);
+                return;
+            }
+            pendingProjectionData = null;
+            pendingProjectionCode = Activity.RESULT_CANCELED;
+            pendingProjectionRetries = 0;
+            activeScreenShare = false;
+            suppressNextPiP = false;
+            suppressPiPUntilMs = 0L;
+            updatePictureInPictureParams();
+            dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "एप खुला नभएको कारण Screen share सुरु गर्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।");
             return;
         }
+        pendingProjectionStarting = true;
         pendingProjectionData = null;
         pendingProjectionCode = Activity.RESULT_CANCELED;
         pendingProjectionRetries = 0;
@@ -4422,6 +6157,8 @@ public class MainActivity extends BridgeActivity {
             suppressPiPUntilMs = 0L;
             updatePictureInPictureParams();
             dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share सुरु गर्न सकिएन (" + t.getClass().getSimpleName() + ")।");
+        } finally {
+            pendingProjectionStarting = false;
         }
     }
 
@@ -4566,11 +6303,16 @@ public class MainActivity extends BridgeActivity {
                     pendingProjectionData = result.getData();
                     pendingProjectionRetries = 0;
                     updatePictureInPictureParams();
-                    mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 180L);
+                    schedulePendingScreenCapture(180L);
                 } else {
+                    if (pendingCaptureRunnable != null) {
+                        mainHandler.removeCallbacks(pendingCaptureRunnable);
+                        pendingCaptureRunnable = null;
+                    }
                     pendingProjectionData = null;
                     pendingProjectionCode = Activity.RESULT_CANCELED;
                     pendingProjectionRetries = 0;
+                    pendingProjectionStarting = false;
                     activeScreenShare = false;
                     updatePictureInPictureParams();
                     String msg = (elapsedMs > 0 && elapsedMs < 350L)
@@ -4585,6 +6327,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onStarted(int width, int height) {
                 activeScreenShare = true;
+                frameEvalInFlight.set(false);
                 updatePictureInPictureParams();
                 dispatchBooleanState("khelghar:native-screen-state", "sharing", true, null);
             }
@@ -4595,25 +6338,36 @@ public class MainActivity extends BridgeActivity {
                     if (MainActivity.this.bridge == null || MainActivity.this.bridge.getWebView() == null || isFinishing() || isDestroyed()) {
                         return;
                     }
-                    final String safeDataUrl = JSONObject.quote("data:image/jpeg;base64," + base64Jpeg);
-                    final String js = "try{var u=JSON.parse(" + safeDataUrl + ");if(window.__gchautariOnScreenFrame){window.__gchautariOnScreenFrame(u,"
+                    long now = System.currentTimeMillis();
+                    if (frameEvalInFlight.get() && now - frameEvalStartedAtMs < 400L) {
+                        return;
+                    }
+                    frameEvalInFlight.set(true);
+                    frameEvalStartedAtMs = now;
+                    final String safeDataUrlLiteral = JSONObject.quote("data:image/jpeg;base64," + base64Jpeg);
+                    final String js = "try{var u=" + safeDataUrlLiteral + ";if(window.__gchautariOnScreenFrame){window.__gchautariOnScreenFrame(u,"
                         + width + "," + height + ");}else{window.dispatchEvent(new CustomEvent('khelghar:native-screen-frame',{detail:{dataUrl:u,width:"
                         + width + ",height:" + height + "}}));}}catch(_e){}";
                     MainActivity.this.bridge.getWebView().post(() -> {
                         try {
                             if (!isFinishing() && !isDestroyed() && MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
-                                MainActivity.this.bridge.getWebView().evaluateJavascript(js, null);
+                                MainActivity.this.bridge.getWebView().evaluateJavascript(js, _ignored -> frameEvalInFlight.set(false));
+                            } else {
+                                frameEvalInFlight.set(false);
                             }
                         } catch (Throwable ignored) {
+                            frameEvalInFlight.set(false);
                         }
                     });
                 } catch (Throwable ignored) {
+                    frameEvalInFlight.set(false);
                 }
             }
 
             @Override
             public void onError(String message) {
                 activeScreenShare = false;
+                frameEvalInFlight.set(false);
                 updatePictureInPictureParams();
                 dispatchBooleanState("khelghar:native-screen-state", "sharing", false, message);
             }
@@ -4621,6 +6375,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onStopped() {
                 activeScreenShare = false;
+                frameEvalInFlight.set(false);
                 updatePictureInPictureParams();
                 dispatchBooleanState("khelghar:native-screen-state", "sharing", false, null);
             }
@@ -4949,8 +6704,8 @@ public class MainActivity extends BridgeActivity {
         updatePictureInPictureParams();
         applyRootWindowInsets();
         syncPersistedPermissionFlags();
-        if (pendingProjectionData != null && pendingProjectionCode == Activity.RESULT_OK) {
-            mainHandler.postDelayed(this::startPendingScreenCaptureIfReady, 120L);
+        if (pendingProjectionData != null && pendingProjectionCode == Activity.RESULT_OK && !pendingProjectionStarting) {
+            schedulePendingScreenCapture(120L);
         }
     }
 
@@ -4990,7 +6745,7 @@ public class MainActivity extends BridgeActivity {
         }
         stopLocationUpdates();
         try { remoteHelperExecutor.shutdownNow(); } catch (Throwable ignored) {}
-        if (isFinishing()) {
+        if (isFinishing() && !NativeCallActivity.isCallActive()) {
             TelecomCallManager.setListener(null);
             CallAudioController.setListener(null);
             CallAudioController.deactivate(getApplicationContext());
@@ -5000,6 +6755,13 @@ public class MainActivity extends BridgeActivity {
             RemoteHelpOverlayService.stopSession(getApplicationContext(), false);
         }
         super.onDestroy();
+    }
+
+    public static void emitFromNativeCall(final String eventName, final String jsonPayload) {
+        final MainActivity inst = activeInstance;
+        if (inst != null) {
+            inst.dispatchNativeEvent(eventName, jsonPayload);
+        }
     }
 
     @Override
@@ -5442,7 +7204,7 @@ public class MainActivity extends BridgeActivity {
                     launchingScreenShare = true;
                     screenShareLaunchAtMs = System.currentTimeMillis();
                     suppressNextPiP = true;
-                    suppressPiPUntilMs = System.currentTimeMillis() + 6000L;
+                    suppressPiPUntilMs = System.currentTimeMillis() + 15000L;
                     updatePictureInPictureParams();
                     final Intent captureIntent = mpm.createScreenCaptureIntent();
                     // Delay launch briefly so WindowManager commits setAutoEnterEnabled(false)
@@ -5460,9 +7222,9 @@ public class MainActivity extends BridgeActivity {
                             suppressNextPiP = false;
                             suppressPiPUntilMs = 0L;
                             updatePictureInPictureParams();
-                            dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share संवाद खोल्न सकिएन।");
+                            dispatchBooleanState("khelghar:native-screen-state", "sharing", false, "Screen share संवाद खोल्न सकिएन (" + launchErr.getClass().getSimpleName() + ")।");
                         }
-                    }, 140L);
+                    }, 180L);
                 } catch (Throwable ignored) {
                     launchingScreenShare = false;
                     suppressNextPiP = false;
@@ -5476,9 +7238,15 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void stopScreenShare() {
             launchingScreenShare = false;
+            if (pendingCaptureRunnable != null) {
+                mainHandler.removeCallbacks(pendingCaptureRunnable);
+                pendingCaptureRunnable = null;
+            }
             pendingProjectionData = null;
             pendingProjectionCode = Activity.RESULT_CANCELED;
             pendingProjectionRetries = 0;
+            pendingProjectionStarting = false;
+            frameEvalInFlight.set(false);
             suppressNextPiP = false;
             suppressPiPUntilMs = 0L;
             activeScreenShare = false;
@@ -5790,6 +7558,42 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean installDownloadedApk() {
             return AppUpdater.launchInstaller(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public boolean isNativeWebRtcSupported() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean startNativeCall(final String configJson) {
+            try {
+                suppressNextPiP = true;
+                suppressPiPUntilMs = System.currentTimeMillis() + 3500L;
+                updatePictureInPictureParams();
+                runOnUiThread(() -> {
+                    try {
+                        Intent intent = new Intent(MainActivity.this, NativeCallActivity.class);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                        intent.putExtra(NativeCallActivity.EXTRA_CONFIG_JSON, configJson != null ? configJson : "{}");
+                        startActivity(intent);
+                    } catch (Throwable ignored) {
+                    }
+                });
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void deliverNativeCallSignal(final String signalJson) {
+            NativeCallActivity.deliverSignal(signalJson);
+        }
+
+        @JavascriptInterface
+        public void endNativeCall(final String callId) {
+            NativeCallActivity.endCallFromJs(callId);
         }
 
         @JavascriptInterface
