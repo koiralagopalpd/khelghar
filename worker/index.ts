@@ -1810,8 +1810,25 @@ export default {
         await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
         await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
       }
-      // Return text first; the client requests TTS separately so speech generation does not delay the reply.
-      return json({...(path==="/api/g/voice"?{transcript:text}:{}),reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
+      if(path==="/api/g/voice"){
+        if(!env.GEMINI_API_KEY)return json({error:"G को आवाज सेवा सेटअप भएको छैन।"},503);
+        const speechText=cleanAnswer.replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").replace(/[—·]/g,", ").replace(/\s+/g," ").trim().slice(0,900);
+        try{
+          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:speechText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
+          const ttsData=await ttsRes.json().catch(()=>({})) as any;
+          const audioParts=(Array.isArray(ttsData?.candidates)?ttsData.candidates:[]).flatMap((candidate:any)=>Array.isArray(candidate?.content?.parts)?candidate.content.parts:[]);
+          const inlinePart=audioParts.map((part:any)=>part?.inlineData).find((part:any)=>typeof part?.data==="string"&&part.data.length>0);
+          if(!ttsRes.ok||!inlinePart?.data){
+            const detail=String(ttsData?.error?.message||ttsData?.candidates?.[0]?.finishReason||"").replace(/[\\r\\n]+/g," ").slice(0,120);
+            return json({error:"G ले जवाफ तयार गर्‍यो तर आवाज बनाउन सकेन।"+(detail?" ("+detail+")":"")},502);
+          }
+          return json({reply:cleanAnswer,replyAudioBase64:inlinePart.data,replyAudioMimeType:typeof inlinePart.mimeType==="string"&&inlinePart.mimeType?inlinePart.mimeType:"audio/wav"});
+        }catch(error){
+          const detail=String(error instanceof Error?error.message:error).replace(/[\\r\\n]+/g," ").slice(0,120);
+          return json({error:"G को आवाज तयार गर्दा सेवा असफल भयो।"+(detail?" ("+detail+")":"")},502);
+        }
+      }
+      return json({reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
     if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}

@@ -629,10 +629,42 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
         if (!response.ok) throw new Error(data.error || 'आवाज पठाउन सकिएन।');
         if (speakerMutedRef.current || closedRef.current) return;
 
-        if (typeof data.reply === 'string' && data.reply.trim()) {
+        const replyText = typeof data.reply === 'string' ? data.reply.trim() : '';
+        if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
+          const playSrc = toPlayableAudioSrc(data.replyAudioBase64, data.replyAudioMimeType);
+          const audio = new Audio(playSrc);
+          audio.playbackRate = 1.04;
+          fallbackAudioRef.current = audio;
           setGSpeaking(true);
           await new Promise<void>((resolve) => {
-            const started = speakGText(data.reply, () => {
+            let finished = false;
+            const finish = () => {
+              if (finished) return;
+              finished = true;
+              if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
+              setGSpeaking(false);
+              resolve();
+            };
+            const fallbackToText = () => {
+              if (finished) return;
+              if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
+              audio.onended = null;
+              audio.onerror = null;
+              if (replyText) {
+                const started = speakGText(replyText, finish);
+                if (!started) finish();
+              } else {
+                finish();
+              }
+            };
+            audio.onended = finish;
+            audio.onerror = fallbackToText;
+            void audio.play().catch(fallbackToText);
+          });
+        } else if (replyText) {
+          setGSpeaking(true);
+          await new Promise<void>((resolve) => {
+            const started = speakGText(replyText, () => {
               setGSpeaking(false);
               resolve();
             });
@@ -641,36 +673,8 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
               resolve();
             }
           });
-        } else if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
-          const playSrc = toPlayableAudioSrc(data.replyAudioBase64, data.replyAudioMimeType);
-          const audio = new Audio(playSrc);
-          audio.playbackRate = 1.04;
-          fallbackAudioRef.current = audio;
-          setGSpeaking(true);
-          audio.onended = () => {
-            if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
-            setGSpeaking(false);
-          };
-          audio.onerror = () => {
-            if (fallbackAudioRef.current === audio) fallbackAudioRef.current = null;
-            if (typeof data.reply === 'string' && data.reply.trim()) {
-              speakGText(data.reply, () => setGSpeaking(false));
-            } else {
-              setGSpeaking(false);
-            }
-          };
-          try {
-            await audio.play();
-          } catch {
-            if (typeof data.reply === 'string' && data.reply.trim()) {
-              speakGText(data.reply, () => setGSpeaking(false));
-            } else {
-              setGSpeaking(false);
-            }
-          }
-        } else if (typeof data.reply === 'string' && data.reply.trim()) {
-          setGSpeaking(true);
-          speakGText(data.reply, () => setGSpeaking(false));
+        } else {
+          throw new Error('G बाट आवाजसहितको जवाफ आएन। फेरि प्रयास गर्नुहोस्।');
         }
       } catch (err) {
         setVoiceError(err instanceof Error ? err.message : 'आवाजमा कुरा गर्न सकिएन।');
