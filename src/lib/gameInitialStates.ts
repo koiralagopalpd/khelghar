@@ -361,7 +361,10 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number, no
   if (gameType === 'pasa_ludo') {
     return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
   }
-  if (gameType === 'snake_ladder') {\n    return { positions: [0, 0], turn: 0, dice: null, winnerSeat: null, lastEvent: 'खेल सुरु भयो — पहिलो खेलाडीको पालो।' };\n  }\n  if (gameType === 'bagh_chal') {
+  if (gameType === 'snake_ladder') {
+    return { positions: [0, 0], turn: 0, dice: null, winnerSeat: null, lastEvent: 'खेल सुरु भयो — पहिलो खेलाडीको पालो।' };
+  }
+  if (gameType === 'bagh_chal') {
     return createInitialBaghChalState() as unknown as Record<string, unknown>;
   }
   if (gameType === 'tayal_chal') {
