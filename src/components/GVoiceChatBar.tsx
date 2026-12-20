@@ -631,7 +631,16 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
 
         if (typeof data.reply === 'string' && data.reply.trim()) {
           setGSpeaking(true);
-          speakGText(data.reply, () => setGSpeaking(false));
+          await new Promise<void>((resolve) => {
+            const started = speakGText(data.reply, () => {
+              setGSpeaking(false);
+              resolve();
+            });
+            if (!started) {
+              setGSpeaking(false);
+              resolve();
+            }
+          });
         } else if (typeof data.replyAudioBase64 === 'string' && data.replyAudioBase64) {
           const playSrc = toPlayableAudioSrc(data.replyAudioBase64, data.replyAudioMimeType);
           const audio = new Audio(playSrc);
