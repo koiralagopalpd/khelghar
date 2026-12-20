@@ -3865,10 +3865,25 @@ export default {
       savedNotes.length?`सम्झिएका कुरा:\n- ${savedNotes.join("\n- ")}`:"",
       recentSnippet?`अघिल्लो सन्दर्भ:\n${recentSnippet}`:""
     ].filter(Boolean).join("\n");
-    const upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}}).catch(()=>null);
+    let upstreamResp:Response;
+    try{
+      upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}});
+    }catch(error){
+      const detail=String(error instanceof Error?error.message:error||"network error").replace(/[^\\x20-\\x7E]/g," ").replace(/\\s+/g," ").slice(0,140);
+      try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live handshake नेटवर्क त्रुटि"+(detail?": "+detail:"")+"।"}));server.close();}catch{}
+      return new Response(null,{status:101,webSocket:client} as any);
+    }
+    const upstream=(upstreamResp as any)?.webSocket as WebSocket|undefined;
+    if(!upstream){
+      const responseBody=await upstreamResp.text().catch(()=>"");
+      const safeBody=String(responseBody||upstreamResp.statusText||"").replace(/[^\\x20-\\x7E]/g," ").replace(/\\s+/g," ").replace(new RegExp(env.GEMINI_API_KEY.replace(/[.*+?^${}()|[\\]\\\\]/g,"\\\\    const upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}}).catch(()=>null);
     const upstream=(upstreamResp as any)?.webSocket as WebSocket|undefined;
     if(!upstream){
       try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live मा जडान हुन सकेन।"}));server.close();}catch{}
+      return new Response(null,{status:101,webSocket:client} as any);
+    }"),"g"),"[redacted]").slice(0,180);
+      const detail="HTTP "+upstreamResp.status+(safeBody?": "+safeBody:"");
+      try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live handshake अस्वीकार भयो ("+detail+")।"}));server.close();}catch{}
       return new Response(null,{status:101,webSocket:client} as any);
     }
     (upstream as any).accept();
@@ -3915,7 +3930,7 @@ export default {
     });
     upstream.addEventListener("error",()=>{clearSetupTimer();try{server.send(JSON.stringify({type:"fallback",error:"Live voice जडान असफल भयो।"}));server.close();}catch{}});
     try{
-      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},inputAudioTranscription:{},systemInstruction:{parts:[{text:systemInstruction}]}}}));
+      upstream.send(JSON.stringify({setup:{model:"models/gemini-4-live",generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},systemInstruction:{parts:[{text:systemInstruction}]}}}));
     }catch{
       clearSetupTimer();
       try{server.send(JSON.stringify({type:"fallback",error:"Live voice सुरु गर्न सकिएन।"}));server.close();}catch{}
