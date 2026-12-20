@@ -1,144 +1,257 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import confetti from 'canvas-confetti';
+import { GameRoom, PlayMode, UserProfile } from '../../types/game';
+import { submitRoomMove } from '../../lib/cloudflareService';
 
-type Player = { name: string; emoji: string; color: string; position: number };
+type PlayerState = { position: number };
+type SnakeLadderState = {
+  positions: number[];
+  turn: number;
+  dice: number | null;
+  winnerSeat: number | null;
+  lastEvent: string;
+};
+type Props = {
+  mode: PlayMode;
+  room: GameRoom | null;
+  currentUser: UserProfile | null;
+  onExit: () => void;
+};
+
 const LADDERS: Record<number, number> = { 3: 22, 8: 30, 20: 41, 28: 55, 36: 57, 51: 72, 71: 92, 80: 99 };
 const SNAKES: Record<number, number> = { 17: 4, 34: 12, 47: 26, 62: 19, 64: 60, 87: 24, 93: 73, 98: 78 };
-const PAWNS = [{ emoji: '🐯', color: '#f97316' }, { emoji: '🐼', color: '#64748b' }, { emoji: '🐵', color: '#a16207' }, { emoji: '🐰', color: '#db2777' }];
-
-function playTone(freq: number, duration = 0.13, type: OscillatorType = 'sine') {
+const PAWNS = [
+  { icon: '🦁', name: 'सिंह', color: '#f97316', ring: '#fed7aa' },
+  { icon: '🐼', name: 'पाण्डा', color: '#475569', ring: '#cbd5e1' },
+];
+const initialState = (): SnakeLadderState => ({
+  positions: [0, 0], turn: 0, dice: null, winnerSeat: null,
+  lastEvent: 'तपाईंको पालो — पासा फाल्नुहोस्।',
+});
+const isValidState = (v: unknown): v is SnakeLadderState => {
+  const s = v as SnakeLadderState | null;
+  return Boolean(s && Array.isArray(s.positions) && s.positions.length >= 2 &&
+    typeof s.turn === 'number' && s.positions.every((n) => Number.isInteger(n) && n >= 0 && n <= 100));
+};
+function cellPoint(n: number) {
+  const row = Math.floor((n - 1) / 10);
+  const offset = (n - 1) % 10;
+  const col = row % 2 === 0 ? offset : 9 - offset;
+  return { x: col * 10 + 5, y: 95 - row * 10 };
+}
+function playCue(kind: 'dice' | 'ladder' | 'snake' | 'win') {
   try {
-    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type; osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
-    osc.connect(gain); gain.connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime + duration);
-    osc.onended = () => void ctx.close();
-  } catch {}
+    const AudioCtx = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = kind === 'ladder' ? [660, 880] : kind === 'snake' ? [220] : kind === 'win' ? [523, 659, 784, 1047] : [390];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = ctx.currentTime + i * (kind === 'win' ? 0.13 : 0.08);
+      osc.type = kind === 'snake' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.075, start + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(start); osc.stop(start + 0.17);
+    });
+    window.setTimeout(() => void ctx.close(), 900);
+  } catch { /* Audio is optional; gameplay must never depend on it. */ }
 }
 
-export const SnakeLadderGame: React.FC<{ onExit: () => void }> = ({ onExit }) => {
-  const [players, setPlayers] = useState<Player[]>([]);
-  const [count, setCount] = useState(2);
-  const [started, setStarted] = useState(false);
-  const [turn, setTurn] = useState(0);
-  const [dice, setDice] = useState<number | null>(null);
-  const [rolling, setRolling] = useState(false);
-  const [message, setMessage] = useState('पासा फाल्नुहोस् र रमाइलो यात्रा सुरु गर्नुहोस्!');
-  const [winner, setWinner] = useState<number | null>(null);
-  const [soundOn, setSoundOn] = useState(true);
-  const [moving, setMoving] = useState(false);
-  const boardNumbers = useMemo(() => Array.from({ length: 100 }, (_, i) => {
-    const row = Math.floor(i / 10);
+export const SnakeLadderGame: React.FC<Props> = ({ mode, room, currentUser, onExit }) => {
+  const online = mode === 'online' && Boolean(room);
+  const [localState, setLocalState] = useState<SnakeLadderState>(initialState);
+  const [soundOn, setSoundOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+  const [celebrated, setCelebrated] = useState(false);
+  const state = useMemo(() => {
+    if (online && room && isValidState(room.gameState)) return room.gameState;
+    return localState;
+  }, [online, room, localState]);
+  const mySeat = online && room && currentUser
+    ? room.players.find((p) => p.uid === currentUser.uid)?.seatIndex ?? -1
+    : 0;
+  const spectator = online && (mySeat < 0 || !room?.playerUids.includes(currentUser?.uid || ''));
+  const playerCount = online ? Math.max(2, Math.min(2, room?.players.length || 2)) : 2;
+  const playerNames = online
+    ? [room?.players.find((p) => p.seatIndex === 0)?.displayName || 'खेलाडी १', room?.players.find((p) => p.seatIndex === 1)?.displayName || 'खेलाडी २']
+    : [currentUser?.displayName || 'तपाईं', 'G साथी'];
+  const controlPhase = (room?.gameState as { _roomControl?: { phase?: string } } | undefined)?._roomControl?.phase;
+  const canRoll = !busy && state.winnerSeat === null && state.turn === mySeat &&
+    (!online || (room?.status === 'playing' && (!controlPhase || controlPhase === 'active'))) && !spectator;
+  const cellNumbers = useMemo(() => Array.from({ length: 100 }, (_, i) => {
+    const displayRow = Math.floor(i / 10);
     const col = i % 10;
-    return row % 2 === 0 ? row * 10 + (10 - col) : row * 10 + col + 1;
+    const boardRow = 9 - displayRow;
+    return boardRow * 10 + (boardRow % 2 === 0 ? col + 1 : 10 - col);
   }), []);
 
-  useEffect(() => {
-    if (winner === null) return;
-    confetti({ particleCount: 150, spread: 90, origin: { y: 0.58 } });
-    if (soundOn) { playTone(523); window.setTimeout(() => playTone(659), 140); window.setTimeout(() => playTone(784), 280); }
-  }, [winner, soundOn]);
-
-  const start = () => {
-    setPlayers(Array.from({ length: count }, (_, i) => ({
-      name: ['तपाईं', 'मित्र २', 'मित्र ३', 'मित्र ४'][i],
-      emoji: PAWNS[i].emoji, color: PAWNS[i].color, position: 0,
-    })));
-    setTurn(0); setDice(null); setWinner(null); setStarted(true);
-    setMessage('खेल सुरु भयो! पहिलो खेलाडीले पासा फाल्नुहोस्।');
-  };
-
-  const roll = () => {
-    if (!started || rolling || moving || winner !== null) return;
-    setRolling(true);
-    if (soundOn) playTone(260, 0.1, 'triangle');
-    let ticks = 0;
-    const timer = window.setInterval(() => {
-      setDice(1 + Math.floor(Math.random() * 6));
-      ticks++;
-      if (ticks >= 9) {
-        window.clearInterval(timer);
-        const value = 1 + Math.floor(Math.random() * 6);
-        setDice(value); setRolling(false); setMoving(true);
-        const current = players[turn];
-        const target = current.position + value > 100 ? current.position : current.position + value;
-        let nextMessage = `${current.name} ले ${value} आयो!`;
-        const moveTimer = window.setInterval(() => {
-          setPlayers(prev => prev.map((p, i) => i === turn && p.position < target ? { ...p, position: p.position + 1 } : p));
-          if (soundOn) playTone(420 + Math.random() * 90, 0.035);
-          if (players[turn].position + 1 >= target) {
-            window.clearInterval(moveTimer);
-            let finalPos = target;
-            if (LADDERS[target]) { finalPos = LADDERS[target]; nextMessage = '🎉 वाह! सिँढी चढेर माथि पुग्नुभयो!'; if (soundOn) { playTone(660); window.setTimeout(() => playTone(880), 100); } }
-            else if (SNAKES[target]) { finalPos = SNAKES[target]; nextMessage = '🐍 ओहो! सर्पले तल झार्‍यो, फेरि प्रयास गरौँ!'; if (soundOn) playTone(170, 0.35, 'sawtooth'); }
-            setPlayers(prev => prev.map((p, i) => i === turn ? { ...p, position: finalPos } : p));
-            if (finalPos === 100) { setWinner(turn); setMessage(`🏆 ${current.name} विजेता बन्नुभयो!`); }
-            else { setMessage(nextMessage); setTurn(prev => (prev + 1) % players.length); }
-            setMoving(false);
-          }
-        }, 75);
+  const commit = async (next: SnakeLadderState, seat: number) => {
+    if (online && room) {
+      const winner = next.winnerSeat === null ? undefined : room.players.find((p) => p.seatIndex === next.winnerSeat);
+      try {
+        await submitRoomMove({
+          roomId: room.id,
+          moveCount: room.moveCount + 1,
+          currentTurnSeat: next.turn,
+          gameState: {
+            ...next,
+            ...((room.gameState as Record<string, unknown> | undefined)?._roomControl
+              ? { _roomControl: (room.gameState as Record<string, unknown>)._roomControl } : {}),
+          },
+          winnerUid: winner?.uid || '',
+          winnerName: winner?.displayName || '',
+        });
+      } catch {
+        setBusy(false);
       }
-    }, 75);
+    } else {
+      setLocalState(next);
+    }
+    setBusy(false);
+    if (next.winnerSeat !== null && !celebrated) {
+      setCelebrated(true);
+      confetti({ particleCount: 180, spread: 100, origin: { y: 0.58 } });
+      if (soundOn) playCue('win');
+    }
   };
 
-  const reset = () => { setStarted(false); setPlayers([]); setWinner(null); setDice(null); setMessage('खेलाडी छानेर खेल सुरु गर्नुहोस्।'); };
+  const makeMove = async (seat: number, forcedDice?: number) => {
+    if (busy || state.winnerSeat !== null || state.turn !== seat) return;
+    setBusy(true);
+    const value = forcedDice ?? (1 + Math.floor(Math.random() * 6));
+    if (soundOn) playCue('dice');
+    const oldPosition = state.positions[seat] || 0;
+    let position = oldPosition + value;
+    let event = `${playerNames[seat]} ले ${value} फाल्नुभयो।`;
+    if (position > 100) {
+      position = oldPosition;
+      event += ' १०० पुग्न ठ्याक्कै चाहिन्छ।';
+    } else if (LADDERS[position]) {
+      const from = position;
+      position = LADDERS[from];
+      event = `🎉 ${playerNames[seat]} ${from} बाट सिँढी चढेर ${position} पुग्नुभयो!`;
+      if (soundOn) playCue('ladder');
+    } else if (SNAKES[position]) {
+      const from = position;
+      position = SNAKES[from];
+      event = `🐍 ${playerNames[seat]} ${from} बाट सर्पले ${position} मा झार्‍यो!`;
+      if (soundOn) playCue('snake');
+    }
+    const positions = [...state.positions];
+    positions[seat] = position;
+    const won = position === 100;
+    const next: SnakeLadderState = {
+      positions,
+      turn: won ? seat : (seat + 1) % playerCount,
+      dice: value,
+      winnerSeat: won ? seat : null,
+      lastEvent: won ? `🏆 ${playerNames[seat]} विजेता!` : event,
+    };
+    await new Promise((resolve) => window.setTimeout(resolve, 220));
+    await commit(next, seat);
+  };
+
+  useEffect(() => {
+    if (online || state.winnerSeat !== null || state.turn !== 1 || busy) return;
+    const timer = window.setTimeout(() => { void makeMove(1); }, 850);
+    return () => window.clearTimeout(timer);
+  }, [online, state, busy]);
+
+  useEffect(() => {
+    setCelebrated(false);
+  }, [room?.id]);
+
+  const reset = () => {
+    setLocalState(initialState());
+    setBusy(false);
+    setCelebrated(false);
+  };
+
+  const ladderPaths = Object.entries(LADDERS).map(([from, to]) => {
+    const a = cellPoint(Number(from)); const b = cellPoint(to);
+    return { key: from, a, b };
+  });
+  const snakePaths = Object.entries(SNAKES).map(([from, to]) => {
+    const a = cellPoint(Number(from)); const b = cellPoint(to);
+    const bend = (Number(from) % 2 ? 1 : -1) * 7;
+    return { key: from, d: `M ${a.x} ${a.y} C ${a.x + bend} ${a.y + 10}, ${b.x - bend} ${b.y - 10}, ${b.x} ${b.y}`, a };
+  });
 
   return (
-    <div className="fixed inset-0 z-[120] flex flex-col overflow-hidden text-white" style={{ background: 'radial-gradient(circle at 50% 0%, #2f855a 0%, #123d36 48%, #082b2b 100%)', paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+    <div className="fixed inset-0 z-[120] flex flex-col overflow-hidden text-white" style={{ background: 'radial-gradient(ellipse at 50% 0%,#285d4a 0%,#102d2b 62%,#091b22 100%)', paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
       <header className="flex shrink-0 items-center justify-between px-3 py-2">
-        <button onClick={onExit} className="rounded-full bg-white/15 px-3 py-2 text-sm font-bold">✕ बाहिर</button>
-        <div className="text-center"><div className="text-lg font-black tracking-wide">🐍 सर्प र सिँढी</div><div className="text-[10px] text-emerald-100">नेपाली बाल चौतारी</div></div>
-        <button onClick={() => setSoundOn(v => !v)} className="rounded-full bg-white/15 px-3 py-2 text-sm">{soundOn ? '🔊' : '🔇'}</button>
+        <button onClick={onExit} className="rounded-full bg-white/10 px-3 py-2 text-sm font-bold">‹ बाहिर</button>
+        <div className="text-center"><div className="text-lg font-black">🐍 सर्प र सिँढी</div><div className="text-[10px] text-emerald-100">चौतारीको रमाइलो यात्रा</div></div>
+        <div className="flex gap-2">
+          <button onClick={() => setShowRules(v => !v)} className="rounded-full bg-white/10 px-3 py-2 text-sm">नियम</button>
+          <button onClick={() => setSoundOn(v => !v)} className="rounded-full bg-white/10 px-3 py-2 text-sm" aria-label="ध्वनि">{soundOn ? '🔊' : '🔇'}</button>
+        </div>
       </header>
-
-      {!started ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-5 p-5 text-center">
-          <div className="text-7xl">🐯 🐍 🪜</div>
-          <h1 className="text-2xl font-black">रमाइलो खेल सुरु गरौँ!</h1>
-          <p className="max-w-xs text-sm text-emerald-100">सिँढी चढ्दै १०० नम्बरको चौतारी पुग्नुहोस्। सर्पबाट भने होसियार!</p>
-          <div className="rounded-2xl border border-white/20 bg-white/10 p-4">
-            <div className="mb-3 text-sm font-bold">कति जना खेल्ने?</div>
-            <div className="flex gap-2">{[2,3,4].map(n => <button key={n} onClick={() => setCount(n)} className={`rounded-xl px-5 py-3 font-black ${count === n ? 'bg-amber-400 text-emerald-950' : 'bg-white/15'}`}>{n}</button>)}</div>
-          </div>
-          <button onClick={start} className="rounded-full bg-gradient-to-r from-amber-300 to-yellow-500 px-10 py-4 text-lg font-black text-emerald-950 shadow-xl">▶ खेल सुरु</button>
+      {showRules && <div className="mx-3 mb-2 rounded-xl border border-white/15 bg-black/30 p-3 text-xs leading-5">१ देखि १०० सम्म पुग्नुहोस्। सिँढी चढेर माथि जानुहोस्, सर्पले तल झार्छ। जित्न १०० मा ठ्याक्कै पुग्नुपर्छ। पालो अनुसार पासा फाल्नुहोस्।</div>}
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-2 pb-2">
+        <div className="flex w-full max-w-[560px] gap-2">
+          {[0,1].map((seat) => {
+            const pawn = PAWNS[seat];
+            const active = state.turn === seat && state.winnerSeat === null;
+            return <div key={seat} className={`flex flex-1 items-center gap-2 rounded-xl border p-2 ${active ? 'border-amber-300 bg-amber-300/15 shadow-lg shadow-amber-300/10' : 'border-white/10 bg-white/5'}`}>
+              <span className="flex h-10 w-10 items-center justify-center rounded-full text-2xl" style={{ background: pawn.color }}>{pawn.icon}</span>
+              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-black">{playerNames[seat]}</span><span className="text-[10px] text-emerald-100">{seat === 1 && !online ? 'G कम्प्युटर' : online ? (seat === mySeat ? 'तपाईं' : 'अनलाइन साथी') : 'खेलाडी'} · {state.positions[seat]}/100</span></span>
+              {active && <span className="text-[10px] font-black text-amber-200">पालो</span>}
+            </div>;
+          })}
         </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-2 pb-2">
-          <div className="flex w-full max-w-[560px] items-center justify-between gap-1">
-            {players.map((p, i) => <div key={i} className={`flex-1 rounded-xl border p-2 text-center ${turn === i && winner === null ? 'border-amber-300 bg-amber-300/20' : 'border-white/15 bg-white/5'}`}><div className="text-xl">{p.emoji}</div><div className="truncate text-[10px] font-bold">{p.name}</div><div className="text-xs font-black">{p.position}/100</div></div>)}
+        <div className="relative w-full max-w-[min(94vw,560px)] aspect-square overflow-hidden rounded-[18px] border-[5px] border-[#e5a83b] bg-[#f7e6bd] shadow-[0_16px_50px_rgba(0,0,0,.4)]">
+          <div className="grid h-full w-full grid-cols-10 grid-rows-10">
+            {cellNumbers.map((num, idx) => {
+              const row = Math.floor(idx / 10); const col = idx % 10;
+              const isLadder = Boolean(LADDERS[num]); const isSnake = Boolean(SNAKES[num]);
+              const occupants = [0,1].filter(seat => state.positions[seat] === num);
+              const special = num === 100;
+              return <div key={num} className={`relative flex min-w-0 items-center justify-center border border-[#8b673b]/20 ${(row + col) % 2 ? 'bg-[#f3d9a1]' : 'bg-[#fff0cb'} ${special ? 'bg-[#f6c95d]' : ''}`}>
+                <span className="absolute left-[2px] top-[1px] z-[2] text-[clamp(7px,1.7vw,11px)] font-extrabold text-[#62431d]">{num}</span>
+                {special && <span className="absolute bottom-0 right-0 text-[clamp(10px,2.4vw,16px)]">🏆</span>}
+                {isLadder && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">↗</span>}
+                {isSnake && <span className="absolute bottom-0 right-0 z-[1] text-[clamp(8px,2vw,13px)]">🐍</span>}
+                <div className="relative z-[3] flex flex-wrap items-center justify-center gap-0.5">
+                  {occupants.map(seat => <span key={seat} className="flex h-[clamp(15px,4vw,25px)] w-[clamp(15px,4vw,25px)] items-center justify-center rounded-full border-2 text-[clamp(10px,2.7vw,19px)] shadow-md" style={{ background: PAWNS[seat].color, borderColor: PAWNS[seat].ring }}>{PAWNS[seat].icon}</span>)}
+                </div>
+              </div>;
+            })}
           </div>
-          <div className="relative w-full max-w-[min(94vw,560px)] aspect-square overflow-hidden rounded-xl border-[5px] border-amber-300 bg-[#fff3ce] shadow-2xl">
-            <div className="grid h-full w-full grid-cols-10 grid-rows-10">
-              {boardNumbers.map((num, idx) => {
-                const row = Math.floor(idx / 10);
-                const col = idx % 10;
-                const cellNum = row % 2 === 0 ? row * 10 + (10 - col) : row * 10 + col + 1;
-                const ladder = LADDERS[cellNum]; const snake = SNAKES[cellNum];
-                const occupants = players.filter(p => p.position === cellNum);
-                return <div key={num} className={`relative flex min-w-0 flex-col items-center justify-center border border-emerald-900/10 ${(row + col) % 2 ? 'bg-[#f6dca3]' : 'bg-[#fff0c8]'}`}>
-                  <span className="absolute left-0.5 top-0.5 text-[clamp(7px,1.8vw,11px)] font-black text-emerald-950">{cellNum}</span>
-                  {ladder && <span className="text-[clamp(12px,3vw,23px)]">🪜</span>}
-                  {snake && <span className="text-[clamp(12px,3vw,23px)]">🐍</span>}
-                  <div className="flex flex-wrap justify-center gap-0">{occupants.map(p => <span key={p.name} className="text-[clamp(12px,3vw,22px)] drop-shadow">{p.emoji}</span>)}</div>
-                  {cellNum === 100 && <span className="absolute bottom-0 right-0 text-[10px]">🏆</span>}
-                </div>;
-              })}
-            </div>
-            <div className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-emerald-950/80 px-2 py-0.5 text-[9px] font-bold text-white">हिमालको चौतारी · १००</div>
-          </div>
-          <div className="flex w-full max-w-[560px] items-center gap-3 rounded-2xl border border-white/15 bg-white/10 p-2">
-            <button onClick={roll} disabled={rolling || moving || winner !== null} className="flex min-w-[92px] flex-col items-center rounded-xl bg-gradient-to-b from-amber-300 to-yellow-500 px-4 py-2 font-black text-emerald-950 disabled:opacity-50"><span className="text-3xl">{dice ? ['⚀','⚁','⚂','⚃','⚄','⚅'][dice-1] : '🎲'}</span><span className="text-xs">{rolling ? 'घुम्दै…' : 'पासा फाल्नुहोस्'}</span></button>
-            <div className="min-w-0 flex-1 text-center text-xs font-bold leading-relaxed">{message}</div>
-            {winner !== null && <button onClick={reset} className="rounded-xl bg-emerald-400 px-3 py-2 text-xs font-black text-emerald-950">फेरि खेल</button>}
-          </div>
-          {winner !== null && <div className="animate-bounce text-center text-xl font-black text-amber-200">🏆 बधाई छ! 🎉</div>}
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full">
+            {ladderPaths.map(({key,a,b}) => {
+              const dx = b.x-a.x; const dy = b.y-a.y; const len = Math.hypot(dx,dy); const px = -dy/len*1.1; const py = dx/len*1.1;
+              return <g key={key} strokeLinecap="round" fill="none">
+                <path d={`M ${a.x+px} ${a.y+py} L ${b.x+px} ${b.y+py} M ${a.x-px} ${a.y-py} L ${b.x-px} ${b.y-py}`} stroke="#75421f" strokeWidth="1.25"/>
+                {Array.from({length:5},(_,i)=>{const t=(i+1)/6;const x=a.x+dx*t;const y=a.y+dy*t;return <path key={i} d={`M ${x+px} ${y+py} L ${x-px} ${y-py}`} stroke="#fef3c7" strokeWidth=".8"/>;})}
+              </g>;
+            })}
+            {snakePaths.map(({key,d,a}) => <g key={key}>
+              <path d={d} fill="none" stroke="#164e63" strokeWidth="3.1" strokeLinecap="round" opacity=".92"/>
+              <path d={d} fill="none" stroke="#22a06b" strokeWidth="2.1" strokeLinecap="round"/>
+              <circle cx={a.x} cy={a.y} r="2.1" fill="#14532d" stroke="#fef08a" strokeWidth=".65"/>
+              <circle cx={a.x-.65} cy={a.y-.35} r=".3" fill="white"/><circle cx={a.x+.65} cy={a.y-.35} r=".3" fill="white"/>
+            </g>)}
+          </svg>
         </div>
-      )}
+        <div className="flex w-full max-w-[560px] items-center gap-3 rounded-2xl border border-white/10 bg-white/10 p-2">
+          <div className="flex min-w-[78px] flex-col items-center rounded-xl bg-[#f6c95d] px-3 py-2 text-[#3d2b10]">
+            <span className="text-3xl leading-none">{state.dice ? ['⚀','⚁','⚂','⚃','⚄','⚅'][state.dice-1] : '🎲'}</span>
+            <span className="mt-1 text-[10px] font-black">{state.dice ? `आयो ${state.dice}` : 'पासा'}</span>
+          </div>
+          <div className="min-w-0 flex-1 text-center text-xs font-bold leading-relaxed">{state.lastEvent}</div>
+          {state.winnerSeat !== null
+            ? <button onClick={online ? onExit : reset} className="rounded-xl bg-emerald-400 px-3 py-3 text-xs font-black text-emerald-950">{online ? 'बाहिर' : 'फेरि खेल'}</button>
+            : <button onClick={() => void makeMove(mySeat)} disabled={!canRoll} className="rounded-xl bg-gradient-to-b from-amber-300 to-yellow-500 px-4 py-3 text-xs font-black text-[#3d2b10] shadow-lg disabled:opacity-40">{busy ? 'चल्दैछ…' : canRoll ? '🎲 पासा फाल्नुहोस्' : spectator ? 'हेर्दै हुनुहुन्छ' : 'अर्को खेलाडीको पालो'}</button>}
+        </div>
+        {state.winnerSeat !== null && <div className="animate-bounce text-center text-xl font-black text-amber-200">🏆 बधाई छ, {playerNames[state.winnerSeat]}! 🎉</div>}
+        {online && room?.status !== 'playing' && <p className="text-xs text-amber-200">अर्को खेलाडी जोडिएपछि खेल सुरु हुन्छ।</p>}
+      </div>
     </div>
   );
 };
