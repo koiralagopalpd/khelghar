@@ -1565,10 +1565,6 @@ function GameShell() {
       showToast('खेल सुविधा अहिले Admin द्वारा अस्थायी रूपमा बन्द गरिएको छ।', 'warn');
       return;
     }
-    if (hasUnresolvedRoom) {
-      showToast('पहिले चालु वा रोकिएको खेल पूरा वा खारेज (Dismiss) गर्नुहोस्!', 'warn');
-      return;
-    }
     setActiveRoom(null);
     setPlayMode('ai');
     setActiveGame(gameType);
