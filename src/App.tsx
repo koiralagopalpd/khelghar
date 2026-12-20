@@ -1521,6 +1521,8 @@ function GameShell() {
     })();
   }, [incomingReopenRoom, profile, nowTick]);
 
+  // Keep paused rooms visible in the lobby so they can be resumed or dismissed,
+  // but do not let an intentionally paused match lock every other game entry point.
   const unresolvedOnlineRooms = useMemo(
     () =>
       myActiveRooms.filter((r) => {
@@ -1535,7 +1537,16 @@ function GameShell() {
     [myActiveRooms, outgoingChallenge?.roomId]
   );
 
-  const hasUnresolvedRoom = unresolvedOnlineRooms.length > 0;
+  const hasUnresolvedRoom = useMemo(
+    () =>
+      unresolvedOnlineRooms.some((r) => {
+        if (r.status === 'waiting') return true;
+        if (r.status !== 'playing') return false;
+        const phase = getRoomControl(r)?.phase;
+        return phase !== 'paused' && phase !== 'dismissed';
+      }),
+    [unresolvedOnlineRooms]
+  );
 
   const pendingFriendCount = useMemo(
     () =>
