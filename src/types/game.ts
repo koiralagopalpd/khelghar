@@ -1,4 +1,4 @@
-export type GameType = 'pasa_ludo' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'call_break' | 'quiz' | 'yatra';
+export type GameType = 'pasa_ludo' | 'snake_ladder' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'call_break' | 'quiz' | 'yatra';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -405,6 +405,16 @@ export const GAMES_CATALOG: GameMeta[] = [
     playerCounts: [2, 3, 4],
     image: '/src/assets/images/card_pasa_ludo_1795956146066.jpg',
     accentColor: '#E11D48',
+  },
+  {
+    id: 'snake_ladder',
+    titleNe: 'सर्प र सिँढी',
+    titleEn: 'Snakes & Ladders',
+    subtitle: 'बालमैत्री नेपाली बोर्ड गेम · पासा, सिँढी र रमाइलो सर्प',
+    playersLabel: '२–४ खेलाडी',
+    playerCounts: [1],
+    image: '/assets/snake-ladder-card.svg',
+    accentColor: '#F59E0B',
   },
   {
     id: 'bagh_chal',
