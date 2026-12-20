@@ -3869,19 +3869,14 @@ export default {
     try{
       upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}});
     }catch(error){
-      const detail=String(error instanceof Error?error.message:error||"network error").replace(/[^\\x20-\\x7E]/g," ").replace(/\\s+/g," ").slice(0,140);
+      const detail=String(error instanceof Error?error.message:error||"network error").split("\n").join(" ").split("\r").join(" ").slice(0,140);
       try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live handshake नेटवर्क त्रुटि"+(detail?": "+detail:"")+"।"}));server.close();}catch{}
       return new Response(null,{status:101,webSocket:client} as any);
     }
     const upstream=(upstreamResp as any)?.webSocket as WebSocket|undefined;
     if(!upstream){
       const responseBody=await upstreamResp.text().catch(()=>"");
-      const safeBody=String(responseBody||upstreamResp.statusText||"").replace(/[^\\x20-\\x7E]/g," ").replace(/\\s+/g," ").replace(new RegExp(env.GEMINI_API_KEY.replace(/[.*+?^${}()|[\\]\\\\]/g,"\\\\    const upstreamResp=await fetch("https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key="+encodeURIComponent(env.GEMINI_API_KEY),{headers:{Upgrade:"websocket"}}).catch(()=>null);
-    const upstream=(upstreamResp as any)?.webSocket as WebSocket|undefined;
-    if(!upstream){
-      try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live मा जडान हुन सकेन।"}));server.close();}catch{}
-      return new Response(null,{status:101,webSocket:client} as any);
-    }"),"g"),"[redacted]").slice(0,180);
+      const safeBody=String(responseBody||upstreamResp.statusText||"").split("\n").join(" ").split("\r").join(" ").split(env.GEMINI_API_KEY).join("[redacted]").slice(0,180);
       const detail="HTTP "+upstreamResp.status+(safeBody?": "+safeBody:"");
       try{server.send(JSON.stringify({type:"fallback",error:"Gemini Live handshake अस्वीकार भयो ("+detail+")।"}));server.close();}catch{}
       return new Response(null,{status:101,webSocket:client} as any);
@@ -3907,8 +3902,6 @@ export default {
         }
         if(msg.setupComplete&&!readySent){readySent=true;clearSetupTimer();server.send(JSON.stringify({type:"ready"}));}
         const content=msg?.serverContent;
-        const heardText=content?.inputTranscription?.text;
-        if(typeof heardText==="string"&&heardText.trim())server.send(JSON.stringify({type:"transcript",text:heardText}));
         for(const part of content?.modelTurn?.parts??[]){
           if(part?.inlineData?.data)server.send(JSON.stringify({type:"audio",data:part.inlineData.data}));
         }
