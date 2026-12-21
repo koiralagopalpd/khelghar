@@ -358,74 +358,6 @@ export function createInitialQuizState(
   };
 }
 
-export interface ChangaChetState {
-  strings: [number, number];
-  positions: [number, number];
-  wind: number;
-  round: number;
-  turn: number;
-  lastMove: { seat: number; action: 'pull' | 'loose' | 'cut' | 'dodge'; dmg: number; text: string } | null;
-  winnerSeat: number | null;
-  lastEvent: string;
-}
-
-export function createInitialChangaChetState(): ChangaChetState {
-  return {
-    strings: [100, 100],
-    positions: [36, 64],
-    wind: 1,
-    round: 1,
-    turn: 0,
-    lastMove: null,
-    winnerSeat: null,
-    lastEvent: 'चङ्गा उडाउनुहोस्! हावाको वेग हेरेर झट्का वा ढिल दिनुहोस्।',
-  };
-}
-
-export interface DandiBiyoState {
-  round: number;
-  maxRounds: number;
-  scores: [number, number];
-  turn: number;
-  lastShot: { seat: number; flipQuality: number; strikeQuality: number; distance: number } | null;
-  winnerSeat: number | null;
-  lastEvent: string;
-}
-
-export function createInitialDandiBiyoState(): DandiBiyoState {
-  return {
-    round: 1,
-    maxRounds: 5,
-    scores: [0, 0],
-    turn: 0,
-    lastShot: null,
-    winnerSeat: null,
-    lastEvent: 'डन्डी बियो सुरु! बियो उछालेर ठीक समयमा प्रहार गर्नुहोस्।',
-  };
-}
-
-export interface GattiState {
-  levels: [number, number];
-  scores: [number, number];
-  round: number;
-  turn: number;
-  lastAttempt: { seat: number; level: number; cleared: boolean; scoreGain: number } | null;
-  winnerSeat: number | null;
-  lastEvent: string;
-}
-
-export function createInitialGattiState(): GattiState {
-  return {
-    levels: [1, 1],
-    scores: [0, 0],
-    round: 1,
-    turn: 0,
-    lastAttempt: null,
-    winnerSeat: null,
-    lastEvent: 'गट्टी सुरु! पहिले चरण १ (एक-एक गट्टी समेट्ने) खेल्नुहोस्।',
-  };
-}
-
 export type Suit29 = 'S' | 'H' | 'D' | 'C';
 export interface Card29 {
   suit: Suit29;
@@ -667,15 +599,6 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number, no
   }
   if (gameType === 'quiz') {
     return createInitialQuizState(maxPlayers, 'mixed', now) as unknown as Record<string, unknown>;
-  }
-  if (gameType === 'changa_chet') {
-    return createInitialChangaChetState() as unknown as Record<string, unknown>;
-  }
-  if (gameType === 'dandi_biyo') {
-    return createInitialDandiBiyoState() as unknown as Record<string, unknown>;
-  }
-  if (gameType === 'gatti') {
-    return createInitialGattiState() as unknown as Record<string, unknown>;
   }
   if (gameType === 'twenty_nine') {
     return createInitialTwentyNineState(now) as unknown as Record<string, unknown>;

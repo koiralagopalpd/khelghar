@@ -113,4 +113,24 @@ const turn = worker.slice(
 );
 assert.match(turn, /turn_credentials/);
 
+// Game isolation & mandatory Rules/Settings dropdown enforcement for current & future games
+const appTsx = read('src/App.tsx');
+const gameCatalog = read('src/games/catalog.ts');
+const gameStage = read('src/games/GameStage.tsx');
+assert.match(appTsx, /from '\.\/games\/GameStage'/);
+assert.doesNotMatch(appTsx, /components\/games\//, 'App.tsx must stay decoupled from individual game components');
+for (const removedGame of ['changa_chet', 'dandi_biyo', 'gatti', 'rang_aakar']) {
+  assert.doesNotMatch(gameCatalog, new RegExp(`['"]${removedGame}['"]`), `${removedGame} must remain removed`);
+  assert.doesNotMatch(worker, new RegExp(`['"]${removedGame}['"]`), `${removedGame} must not exist in worker`);
+  assert.doesNotMatch(serverTs, new RegExp(`['"]${removedGame}['"]`), `${removedGame} must not exist in server.ts`);
+}
+const stageImports = [...gameStage.matchAll(/\.\.\/components\/games\/([A-Za-z0-9_]+)/g)].map((m) => m[1]);
+assert.ok(stageImports.length >= 14, 'GameStage must mount all active games');
+for (const compName of stageImports) {
+  const compSrc = read(`src/components/games/${compName}.tsx`);
+  assert.match(compSrc, /GameTopMenu/, `${compName}.tsx must render GameTopMenu with rules and settings`);
+}
+assert.match(gameCatalog, /export const GAME_GUIDE_SPECS:\s*Record<GameType,\s*GameGuideSpec>/);
+
 console.log('Security & engineering invariant checks passed.');
+

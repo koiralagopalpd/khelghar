@@ -52,6 +52,9 @@ import type {
 } from '../../game/types';
 import { BoardEffectsLayer, CandySVG } from './CandyVisuals';
 import { RouteMap } from './RouteMap';
+import { GameTopMenu } from './GameTopMenu';
+import { GAME_SETTINGS_EVENT } from '../../lib/gameSettings';
+import { soundFX as globalSoundFX } from '../../lib/sound';
 
 const STORE_KEY = 'khelghar.yatra.progress.v2';
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -143,7 +146,6 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const [won, setWon] = useState(false);
   const [lost, setLost] = useState(false);
   const [earnedStars, setEarnedStars] = useState(1);
-  const [muted, setMuted] = useState(() => soundFX.muted);
   const [showShop, setShowShop] = useState(false);
   const [mapPeek, setMapPeek] = useState(false);
   const [swappingPair, setSwappingPair] = useState<{
@@ -1111,14 +1113,14 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
     showComboCallout('बोर्ड मिलाइयो!');
   };
 
-  const toggleMute = () => {
-    const next = !muted;
-    soundFX.muted = next;
-    try {
-      localStorage.setItem('chautari_muted', next ? '1' : '0');
-    } catch {}
-    setMuted(next);
-  };
+  useEffect(() => {
+    const syncMute = () => {
+      soundFX.muted = globalSoundFX.isMuted();
+    };
+    syncMute();
+    window.addEventListener(GAME_SETTINGS_EVENT, syncMute);
+    return () => window.removeEventListener(GAME_SETTINGS_EVENT, syncMute);
+  }, []);
 
   const buyBooster = (item: 'hammer' | 'bomb' | 'rocket') => {
     const cost = item === 'hammer' ? 3 : item === 'bomb' ? 5 : 7;
@@ -1197,18 +1199,12 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 text-amber-300 font-bold text-sm tabular-nums">
               <Star size={16} fill="currentColor" />
               <span>{stars}</span>
             </div>
-            <button
-              onClick={toggleMute}
-              className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
-              aria-label={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
-            >
-              {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-            </button>
+            <GameTopMenu gameType="yatra" compact />
           </div>
         </header>
 
@@ -1365,13 +1361,21 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             <Star size={14} fill="currentColor" />
             <span>{stars}</span>
           </div>
-          <button
-            onClick={toggleMute}
-            className="p-1.5 rounded-xl bg-black/30 hover:bg-black/50 transition-colors cursor-pointer"
-            aria-label={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
-          >
-            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          </button>
+          <GameTopMenu
+            gameType="yatra"
+            compact
+            onRestart={() => initLevel(level)}
+            restartLabel="यो चरण पुनः सुरु गर्नुहोस्"
+            settingsContent={
+              <button
+                type="button"
+                onClick={() => setDistrict(null)}
+                className="w-full rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-bold text-purple-100 hover:bg-white/15"
+              >
+                जिल्ला छनोटमा फर्कनुहोस् ({district.ne})
+              </button>
+            }
+          />
         </div>
       </header>
 

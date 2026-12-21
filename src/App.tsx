@@ -88,60 +88,7 @@ const AdminDashboardModal = lazy(() =>
 const GameLobbyModal = lazy(() =>
   import('./components/GameLobbyModal').then((m) => ({ default: m.GameLobbyModal }))
 );
-const SnakeLadderGame = lazy(() =>
-  import('./components/games/SnakeLadderGame').then((m) => ({ default: m.SnakeLadderGame }))
-);
-const PasaLudoGame = lazy(() =>
-  import('./components/games/PasaLudoGame').then((m) => ({ default: m.PasaLudoGame }))
-);
-const BaghChalGame = lazy(() =>
-  import('./components/games/BaghChalGame').then((m) => ({ default: m.BaghChalGame }))
-);
-const CarromGame = lazy(() =>
-  import('./components/games/CarromGame').then((m) => ({ default: m.CarromGame }))
-);
-const TayalChalGame = lazy(() =>
-  import('./components/games/TayalChalGame').then((m) => ({ default: m.TayalChalGame }))
-);
-const CallBreakGame = lazy(() =>
-  import('./components/games/CallBreakGame').then((m) => ({ default: m.CallBreakGame }))
-);
-const QuizGame = lazy(() =>
-  import('./components/games/QuizGame').then((m) => ({ default: m.QuizGame }))
-);
-const JourneyGame = lazy(() =>
-  import('./components/games/JourneyGame').then((m) => ({ default: m.JourneyGame }))
-);
-const ChangaChetGame = lazy(() =>
-  import('./components/games/ChangaChetGame').then((m) => ({ default: m.ChangaChetGame }))
-);
-const DandiBiyoGame = lazy(() =>
-  import('./components/games/DandiBiyoGame').then((m) => ({ default: m.DandiBiyoGame }))
-);
-const GattiGame = lazy(() =>
-  import('./components/games/GattiGame').then((m) => ({ default: m.GattiGame }))
-);
-const TwentyNineGame = lazy(() =>
-  import('./components/games/TwentyNineGame').then((m) => ({ default: m.TwentyNineGame }))
-);
-const BaghChalPuzzleGame = lazy(() =>
-  import('./components/games/BaghChalPuzzleGame').then((m) => ({ default: m.BaghChalPuzzleGame }))
-);
-const CheckersGame = lazy(() =>
-  import('./components/games/CheckersGame').then((m) => ({ default: m.CheckersGame }))
-);
-const AksharKhelGame = lazy(() =>
-  import('./components/games/AksharKhelGame').then((m) => ({ default: m.AksharKhelGame }))
-);
-const HisabDaudGame = lazy(() =>
-  import('./components/games/HisabDaudGame').then((m) => ({ default: m.HisabDaudGame }))
-);
-const NepalKhojGame = lazy(() =>
-  import('./components/games/NepalKhojGame').then((m) => ({ default: m.NepalKhojGame }))
-);
-const RangAakarGame = lazy(() =>
-  import('./components/games/RangAakarGame').then((m) => ({ default: m.RangAakarGame }))
-);
+import { GameStage } from './games/GameStage';
 const GroupRoomsHub = lazy(() =>
   import('./components/GroupRoomsHub').then((m) => ({ default: m.GroupRoomsHub }))
 );
@@ -2469,167 +2416,15 @@ function GameShell() {
               </button>
             </div>
           )}
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center p-8 text-xs font-medium text-emerald-200">
-                खेल लोड हुँदैछ...
-              </div>
-            }
-          >
-            {activeGame === 'pasa_ludo' && (
-              <PasaLudoGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'snake_ladder' && (
-              <SnakeLadderGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'bagh_chal' && (
-              <BaghChalGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'carrom' && (
-              <CarromGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'yatra' && <JourneyGame onExit={handleExitGame} />}
-            {activeGame === 'tayal_chal' && (
-              <TayalChalGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                chatBubbles={chatBubbles}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'call_break' && (
-              <CallBreakGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'quiz' && (
-              <QuizGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'changa_chet' && (
-              <ChangaChetGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'dandi_biyo' && (
-              <DandiBiyoGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'gatti' && (
-              <GattiGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'twenty_nine' && (
-              <TwentyNineGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'baghchal_puzzle' && (
-              <BaghChalPuzzleGame
-                currentUser={profile}
-                onExit={handleExitGame}
-              />
-            )}
-            {activeGame === 'checkers' && (
-              <CheckersGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'akshar_khel' && (
-              <AksharKhelGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'hisab_daud' && (
-              <HisabDaudGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'nepal_khoj' && (
-              <NepalKhojGame
-                mode={playMode}
-                room={activeRoom}
-                currentUser={profile}
-                onExit={handleExitGame}
-                onSendInGameChat={handleSendInGameChat}
-              />
-            )}
-            {activeGame === 'rang_aakar' && (
-              <RangAakarGame
-                currentUser={profile}
-                onExit={handleExitGame}
-              />
-            )}
-          </Suspense>
+          <GameStage
+            activeGame={activeGame}
+            playMode={playMode}
+            activeRoom={activeRoom}
+            profile={profile}
+            chatBubbles={chatBubbles}
+            onExit={handleExitGame}
+            onSendInGameChat={handleSendInGameChat}
+          />
           {playMode === 'online' && activeRoom?.status === 'waiting' && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
               <span className="text-[11px] font-semibold text-emerald-100 whitespace-nowrap">

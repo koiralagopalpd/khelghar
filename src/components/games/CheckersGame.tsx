@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { ArrowLeft, Crown, RotateCcw, Sparkles, Trophy } from 'lucide-react';
+import { ArrowLeft, Crown, Sparkles, Trophy } from 'lucide-react';
 import type { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { createInitialCheckersState, type CheckersState } from '../../lib/gameInitialStates';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
@@ -8,6 +8,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -331,26 +332,43 @@ export const CheckersGame: React.FC<Props> = ({
           <p className="text-[11px] text-amber-300/75 truncate max-w-[180px]">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={() => setDifficulty((d) => (d === 'smart' ? 'easy' : 'smart'))}
-              className="rounded-xl border border-amber-400/30 bg-amber-500/15 px-2.5 py-2 text-[11px] font-bold text-amber-200 cursor-pointer"
-            >
-              {difficulty === 'smart' ? 'कठिन AI' : 'सजिलो'}
-            </button>
-          )}
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={handleRestart}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-amber-200 hover:bg-white/10 cursor-pointer"
-              aria-label="पुनः सुरु"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          <GameTopMenu
+            gameType="checkers"
+            compact
+            onRestart={mode === 'ai' ? handleRestart : undefined}
+            settingsContent={
+              mode === 'ai' ? (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-300">कम्प्युटर (G) को स्तर</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDifficulty('easy')}
+                      className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                        difficulty === 'easy'
+                          ? 'border-amber-400 bg-amber-400 text-slate-950'
+                          : 'border-white/10 bg-white/5 text-slate-200'
+                      }`}
+                    >
+                      सजिलो
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDifficulty('smart')}
+                      className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                        difficulty === 'smart'
+                          ? 'border-amber-400 bg-amber-400 text-slate-950'
+                          : 'border-white/10 bg-white/5 text-slate-200'
+                      }`}
+                    >
+                      कठिन (Smart AI)
+                    </button>
+                  </div>
+                </div>
+              ) : undefined
+            }
+          />
         </div>
       </header>
 

@@ -1,3 +1,5 @@
+import { emitGameSettingsChanged } from './gameSettings';
+
 class SoundFX {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -35,6 +37,7 @@ class SoundFX {
     } catch {
       // ignore storage errors
     }
+    emitGameSettingsChanged();
   }
 
   toggleMute() {

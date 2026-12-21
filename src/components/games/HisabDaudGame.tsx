@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { ArrowLeft, CheckCircle2, RotateCcw, Sparkles, Trophy, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Sparkles, Trophy, XCircle } from 'lucide-react';
 import type { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { createInitialHisabDaudState, type HisabDaudState } from '../../lib/gameInitialStates';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
@@ -8,6 +8,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -177,20 +178,19 @@ export const HisabDaudGame: React.FC<Props> = ({
           <p className="text-[11px] text-sky-200">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={() => {
-                scoreClaimedRef.current = false;
-                setLocalState(createInitialHisabDaudState(2));
-              }}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 cursor-pointer"
-              aria-label="पुनः सुरु"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          <GameTopMenu
+            gameType="hisab_daud"
+            compact
+            onRestart={
+              mode === 'ai'
+                ? () => {
+                    scoreClaimedRef.current = false;
+                    setLocalState(createInitialHisabDaudState(2));
+                  }
+                : undefined
+            }
+          />
         </div>
       </header>
 

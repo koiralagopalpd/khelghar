@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Crown, RotateCcw, Users, Trophy } from 'lucide-react';
+import { Crown, Trophy, Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
+import { getGamePref, setGamePref } from '../../lib/gameSettings';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 export interface PasaLudoState {
   playerCount: number;
@@ -280,6 +282,9 @@ export const PasaLudoGame: React.FC<Props> = ({
     return createInitialPasaLudoState(2);
   });
   const [localPlayerCount, setLocalPlayerCount] = useState<number>(() => localState.playerCount);
+  const [tokenScale, setTokenScale] = useState<'normal' | 'large'>(() =>
+    getGamePref<'normal' | 'large'>('ludo_token_scale', 'large')
+  );
   const [isRolling, setIsRolling] = useState(false);
   const [rollingPreview, setRollingPreview] = useState<number>(6);
   const [scoreSavedForMatch, setScoreSavedForMatch] = useState(
@@ -707,11 +712,11 @@ export const PasaLudoGame: React.FC<Props> = ({
   return (
     <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Top Bar */}
-      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
           type="button"
           onClick={onExit}
-          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border whitespace-nowrap shrink-0 cursor-pointer ${
             mode === 'online'
               ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
               : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
@@ -720,53 +725,88 @@ export const PasaLudoGame: React.FC<Props> = ({
           {mode === 'online' ? '← बाहिरिनुहोस्' : '← लबी'}
         </button>
 
-        <span className="text-xs sm:text-sm font-display font-bold text-amber-200 truncate">
-          लुडो (Ludo)
-        </span>
-
-        {mode !== 'online' ? (
-          <div className="flex items-center gap-1 shrink-0">
-            <Users className="w-3.5 h-3.5 text-[#A89682] hidden sm:block" />
-            {[2, 3, 4].map((cnt) => (
-              <button
-                key={cnt}
-                type="button"
-                onClick={() => handleRestartLocal(cnt)}
-                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                  localPlayerCount === cnt
-                    ? 'bg-amber-600 text-white shadow'
-                    : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-                }`}
-              >
-                {cnt}P
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => handleRestartLocal(localPlayerCount)}
-              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
-              title="नयाँ खेल"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
-            {room?.roomCode}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-xs sm:text-sm font-display font-bold text-amber-200 truncate">
+            लुडो (Ludo)
           </span>
-        )}
+          {mode === 'online' && room?.roomCode && (
+            <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
+              · {room.roomCode}
+            </span>
+          )}
+        </div>
+
+        <GameTopMenu
+          gameType="pasa_ludo"
+          onRestart={mode !== 'online' ? () => handleRestartLocal(localPlayerCount) : undefined}
+          restartLabel="नयाँ लुडो खेल"
+          settingsContent={
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                <span className="text-xs font-bold text-white">गोटीको आकार</span>
+                <div className="flex items-center gap-1">
+                  {([
+                    ['normal', 'सामान्य'],
+                    ['large', 'ठूलो (स्पष्ट)'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setTokenScale(val);
+                        setGamePref('ludo_token_scale', val);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                        tokenScale === val
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mode !== 'online' && (
+                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Users className="h-3.5 w-3.5 text-amber-300" />
+                    खेलाडी संख्या
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[2, 3, 4].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => handleRestartLocal(cnt)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          localPlayerCount === cnt
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {cnt}P
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          }
+        />
       </div>
 
       {/* Board + Top/Bottom Edge Player Badges */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
         {moveNotice && (
-          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}>
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}>
             {moveNotice}
           </div>
         )}
         <div
           className="w-full grid grid-cols-2 gap-1.5"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
         >
           {renderCornerBadge(tlSeat, 'top', 'left')}
           {renderCornerBadge(trSeat, 'top', 'right')}
@@ -774,8 +814,8 @@ export const PasaLudoGame: React.FC<Props> = ({
 
         {/* Square 15x15 Rotated Board */}
         <div
-          className="w-full aspect-square bg-gradient-to-br from-[#3D2818] via-[#2A1B10] to-[#1C1109] border-2 border-[#7C5330] rounded-2xl p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+          className="w-full aspect-square bg-gradient-to-br from-[#3D2818] via-[#2A1B10] to-[#1C1109] border-2 border-[#7C5330] rounded-2xl p-1 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
         >
           <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#FFF6E5] rounded-xl overflow-hidden border-2 border-[#6B4423] relative shadow-inner">
             <style>{`
@@ -974,15 +1014,29 @@ export const PasaLudoGame: React.FC<Props> = ({
                   )}
 
                   {cellTokens.length > 0 && (
-                    <div className="absolute inset-0 flex items-center justify-center flex-wrap gap-[1px] z-10 p-[1px]">
+                    <div className="absolute inset-0 flex items-center justify-center z-20 overflow-visible pointer-events-none">
                       {cellTokens.map((tk, stackIdx) => {
                         const theme = COLOR_THEMES[tk.colorIdx];
                         const isStacked = cellTokens.length > 1;
+                        const isLarge = tokenScale === 'large';
                         const sizeClass = !isStacked
-                          ? 'w-[86%] h-[86%]'
+                          ? isLarge
+                            ? 'w-[122%] h-[122%]'
+                            : 'w-[100%] h-[100%]'
                           : tk.selectable
-                          ? 'w-[70%] h-[70%] z-30'
-                          : 'w-[50%] h-[50%]';
+                          ? isLarge
+                            ? 'w-[94%] h-[94%] z-30'
+                            : 'w-[78%] h-[78%] z-30'
+                          : isLarge
+                          ? 'w-[74%] h-[74%]'
+                          : 'w-[62%] h-[62%]';
+                        const stackOffsets: [number, number][] = [
+                          [-3.5, -3.5],
+                          [3.5, 3.5],
+                          [3.5, -3.5],
+                          [-3.5, 3.5],
+                        ];
+                        const [ox, oy] = isStacked ? stackOffsets[stackIdx % 4] : [0, 0];
                         return (
                           <button
                             key={`${tk.seat}-${tk.tokenIdx}`}
@@ -993,26 +1047,26 @@ export const PasaLudoGame: React.FC<Props> = ({
                             }}
                             disabled={!tk.selectable}
                             aria-label={`${theme.nameEn} token ${tk.tokenIdx + 1}`}
-                            className={`relative ${sizeClass} rounded-full transition-transform duration-150 flex items-center justify-center ${
+                            className={`${isStacked ? 'absolute' : 'relative'} pointer-events-auto ${sizeClass} rounded-full transition-transform duration-150 flex items-center justify-center shrink-0 ${
                               tk.selectable
-                                ? 'scale-115 ring-[2.5px] ring-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.95)] animate-bounce cursor-pointer z-30'
+                                ? 'scale-110 ring-[2.5px] ring-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.95)] animate-bounce cursor-pointer z-30'
                                 : 'cursor-default'
                             }`}
                             style={{
                               backgroundColor: '#FFFFFF',
-                              border: `2px solid ${theme.rim}`,
+                              border: `2.5px solid ${theme.rim}`,
                               boxShadow: tk.selectable
-                                ? '0 3px 6px rgba(0,0,0,0.65), 0 0 10px rgba(251,191,36,0.95)'
-                                : '0 2.5px 4px rgba(0,0,0,0.62)',
-                              marginLeft: isStacked && cellTokens.length === 2 && stackIdx === 1 ? '-3px' : undefined,
+                                ? '0 4px 8px rgba(0,0,0,0.72), 0 0 12px rgba(251,191,36,0.95)'
+                                : '0 3px 6px rgba(0,0,0,0.68)',
+                              transform: isStacked ? `translate(${ox}px, ${oy}px)` : undefined,
                             }}
                           >
                             {/* Glossy 3D Pin Dome inside White Contrast Collar */}
                             <span
-                              className="w-[80%] h-[80%] rounded-full flex items-center justify-center shadow-inner"
+                              className="w-[82%] h-[82%] rounded-full flex items-center justify-center shadow-inner"
                               style={{
                                 background: `radial-gradient(circle at 30% 26%, ${theme.light} 0%, ${theme.hex} 52%, ${theme.dark} 100%)`,
-                                border: '1px solid rgba(255,255,255,0.6)',
+                                border: '1.2px solid rgba(255,255,255,0.68)',
                               }}
                             >
                               <span className="w-[42%] h-[42%] rounded-full bg-white/95 border border-black/25 shadow-sm" />
@@ -1041,12 +1095,12 @@ export const PasaLudoGame: React.FC<Props> = ({
                       width: `${(1 / 15) * 100}%`,
                       height: `${(1 / 15) * 100}%`,
                     }}
-                    className="absolute flex items-center justify-center flex-wrap gap-0.5 z-20 pointer-events-none"
+                    className="absolute flex items-center justify-center flex-wrap gap-0.5 z-20 pointer-events-none overflow-visible"
                   >
                     {list.map((tk) => (
                       <span
                         key={`${tk.seat}-${tk.tokenIdx}`}
-                        className="w-2.5 h-2.5 rounded-full border border-white shadow"
+                        className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full border-2 border-white shadow-md"
                         style={{ backgroundColor: COLOR_THEMES[tk.colorIdx].hex }}
                       />
                     ))}
@@ -1094,7 +1148,7 @@ export const PasaLudoGame: React.FC<Props> = ({
 
         <div
           className="w-full grid grid-cols-2 gap-1.5"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
         >
           {renderCornerBadge(blSeat, 'bottom', 'left')}
           {renderCornerBadge(brSeat, 'bottom', 'right')}
@@ -1104,7 +1158,7 @@ export const PasaLudoGame: React.FC<Props> = ({
       {/* Compact Bottom Tactile Dice Bar (no text button clutter) */}
       <div
         className="w-full bg-[#1E1712]/95 border border-amber-500/25 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-3 shrink-0"
-        style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
+        style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <span

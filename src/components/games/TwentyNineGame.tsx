@@ -14,6 +14,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -317,20 +318,19 @@ export const TwentyNineGame: React.FC<Props> = ({
           <p className="text-[11px] text-sky-200/80 max-w-[210px] truncate">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={() => {
-                scoreClaimedRef.current = false;
-                setLocalState(createInitialTwentyNineState());
-              }}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/5 cursor-pointer"
-              aria-label="पुनः सुरु"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          <GameTopMenu
+            gameType="twenty_nine"
+            compact
+            onRestart={
+              mode === 'ai'
+                ? () => {
+                    scoreClaimedRef.current = false;
+                    setLocalState(createInitialTwentyNineState());
+                  }
+                : undefined
+            }
+          />
         </div>
       </header>
 

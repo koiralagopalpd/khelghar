@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { HelpCircle, RotateCcw, Users, Volume2, VolumeX } from 'lucide-react';
+import { Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { soundFX } from '../../lib/sound';
+import { GAME_SETTINGS_EVENT } from '../../lib/gameSettings';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 type LastMoveTrace = {
   id: number;
@@ -298,8 +300,6 @@ export const SnakeLadderGame: React.FC<Props> = ({
   } | null>(null);
   const [muted, setMuted] = useState<boolean>(() => soundFX.isMuted());
   const [busy, setBusy] = useState(false);
-  const [showRules, setShowRules] = useState(false);
-  const [showAnimalPicker, setShowAnimalPicker] = useState(false);
   const [celebrated, setCelebrated] = useState(false);
   const [scoreSaved, setScoreSaved] = useState(false);
   const [notice, setNotice] = useState('');
@@ -311,8 +311,11 @@ export const SnakeLadderGame: React.FC<Props> = ({
 
   useEffect(() => {
     mountedRef.current = true;
+    const syncMute = () => setMuted(soundFX.isMuted());
+    window.addEventListener(GAME_SETTINGS_EVENT, syncMute);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener(GAME_SETTINGS_EVENT, syncMute);
       if (audioCtxRef.current) {
         void audioCtxRef.current.close().catch(() => {});
         audioCtxRef.current = null;
@@ -422,13 +425,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
     [muted, playTone]
   );
 
-  const handleToggleMute = () => {
-    const nextMuted = soundFX.toggleMute();
-    setMuted(nextMuted);
-    if (!nextMuted) {
-      playTone(587.33, 0.11, 'sine', 0.11, 0, 783.99);
-    }
-  };
+
 
   const seatPawns = useMemo(() => {
     if (online) {
@@ -803,7 +800,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
   // Keyboard Space/Enter shortcut to roll dice
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.code === 'Space' || e.code === 'Enter') && canRoll && !showRules && !showAnimalPicker) {
+      if ((e.code === 'Space' || e.code === 'Enter') && canRoll) {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
         e.preventDefault();
@@ -812,7 +809,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canRoll, online, mySeat, state.turn, showRules, showAnimalPicker]);
+  }, [canRoll, online, mySeat, state.turn]);
 
   const reset = (nextSubMode: SoloSubMode = soloSubMode) => {
     setSoloSubMode(nextSubMode);
@@ -905,7 +902,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExit}
-          className="flex min-h-[38px] items-center gap-1 rounded-xl border border-white/15 bg-black/25 px-3 text-xs font-bold text-amber-50 hover:bg-black/40 whitespace-nowrap shrink-0"
+          className="flex min-h-[36px] items-center gap-1 rounded-xl border border-white/15 bg-black/25 px-3 text-xs font-bold text-amber-50 hover:bg-black/40 whitespace-nowrap shrink-0"
         >
           ‹ बाहिर
         </button>
@@ -914,80 +911,82 @@ export const SnakeLadderGame: React.FC<Props> = ({
           <h1 className="truncate font-display text-sm sm:text-base font-bold text-amber-200">
             सर्प र सिँढी
           </h1>
-          {!online ? (
-            <div className="flex items-center rounded-lg bg-black/30 p-0.5 border border-white/10">
-              <button
-                type="button"
-                onClick={() => reset('ai')}
-                className={`px-2 py-1 text-[11px] font-bold rounded-md whitespace-nowrap transition-colors ${
-                  soloSubMode === 'ai'
-                    ? 'bg-amber-400 text-amber-950'
-                    : 'text-emerald-100 hover:text-white'
-                }`}
-              >
-                G साथी
-              </button>
-              <button
-                type="button"
-                onClick={() => reset('pass')}
-                className={`px-2 py-1 text-[11px] font-bold rounded-md whitespace-nowrap transition-colors ${
-                  soloSubMode === 'pass'
-                    ? 'bg-amber-400 text-amber-950'
-                    : 'text-emerald-100 hover:text-white'
-                }`}
-              >
-                २ साथी
-              </button>
-            </div>
-          ) : (
+          {online ? (
             <span className="font-mono-tabular text-[11px] text-amber-200/90 whitespace-nowrap">
-              {room?.roomCode}
+              · {room?.roomCode}
+            </span>
+          ) : (
+            <span className="text-[11px] font-bold text-emerald-200/90 whitespace-nowrap">
+              {soloSubMode === 'ai' ? '· G साथी' : '· २ साथी'}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!online && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowAnimalPicker((v) => !v)}
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/25 text-base hover:bg-black/40"
-                title="आफ्नो साथी छान्नुहोस्"
-                aria-label="आफ्नो साथी छान्नुहोस्"
-              >
-                {seatPawns[0].icon}
-              </button>
-              <button
-                type="button"
-                onClick={() => reset(soloSubMode)}
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/25 text-emerald-100 hover:bg-black/40"
-                title="नयाँ खेल"
-                aria-label="नयाँ खेल"
-              >
-                <RotateCcw className="h-4 w-4" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowRules((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/25 text-emerald-100 hover:bg-black/40"
-            title="खेलको नियम"
-            aria-label="खेलको नियम"
-          >
-            <HelpCircle className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleMute}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/25 text-amber-200 hover:bg-black/40"
-            title={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
-            aria-label={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
-          >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-        </div>
+        <GameTopMenu
+          gameType="snake_ladder"
+          onRestart={!online ? () => reset(soloSubMode) : undefined}
+          restartLabel="नयाँ सर्प र सिँढी खेल"
+          settingsContent={
+            !online ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Users className="h-3.5 w-3.5 text-amber-300" />
+                    खेल्ने तरिका
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => reset('ai')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                        soloSubMode === 'ai'
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                      }`}
+                    >
+                      G साथी
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => reset('pass')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                        soloSubMode === 'pass'
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                      }`}
+                    >
+                      २ साथी
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2">
+                  <div className="text-xs font-bold text-white">आफ्नो गोटी (साथी) छान्नुहोस्</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {ANIMAL_PAWNS.map((animal, idx) => (
+                      <button
+                        key={animal.id}
+                        type="button"
+                        onClick={() => {
+                          setMyAnimalIdx(idx);
+                          playSound('six');
+                        }}
+                        className={`flex flex-col items-center gap-0.5 rounded-xl border p-2 transition ${
+                          myAnimalIdx === idx
+                            ? 'border-amber-300 bg-amber-400/25'
+                            : 'border-white/10 bg-white/5 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="text-2xl">{animal.icon}</span>
+                        <span className="text-[10px] font-bold text-white">{animal.nameNe}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : null
+          }
+        />
       </header>
 
       {/* Player Status Strip */}
@@ -1060,12 +1059,12 @@ export const SnakeLadderGame: React.FC<Props> = ({
         })}
       </div>
 
-      {/* Main Centered 10x10 Storybook Board — fits 100% on both Mobile & Desktop */}
+      {/* Main Centered 10x10 Taller Portrait Board — fits generously on Mobile & Desktop */}
       <div className="relative flex min-h-0 flex-1 w-full items-center justify-center py-1">
         <div
-          className="relative aspect-square rounded-[20px] border-[5px] border-[#92400E] bg-[#FEF3C7] p-[3px] shadow-[0_14px_38px_rgba(0,0,0,0.52)] [--sl-chrome:12.6rem] md:[--sl-chrome:17rem]"
+          className="relative aspect-[4/5] rounded-[20px] border-[5px] border-[#92400E] bg-[#FEF3C7] p-[3px] shadow-[0_14px_38px_rgba(0,0,0,0.52)] [--sl-chrome:11.2rem] md:[--sl-chrome:14.5rem]"
           style={{
-            width: 'min(95vw, calc(100dvh - var(--sl-chrome)), 560px)',
+            width: 'min(96vw, calc((100dvh - var(--sl-chrome)) * 4 / 5), 540px)',
           }}
         >
           <div className="relative h-full w-full overflow-hidden rounded-[13px] border-2 border-[#FDE68A] bg-[#FFFDF5]">
@@ -1100,26 +1099,26 @@ export const SnakeLadderGame: React.FC<Props> = ({
                     style={{ background: tileBg }}
                   >
                     <span
-                      className={`absolute left-[2px] top-[1px] z-[2] font-mono-tabular leading-none font-extrabold ${
+                      className={`absolute left-[2px] top-[2px] z-[2] font-mono-tabular leading-none font-extrabold ${
                         isGoal
-                          ? 'text-[#78350F] text-[clamp(8px,2vw,12px)]'
-                          : 'text-[#451A03] text-[clamp(7px,1.75vw,11px)]'
+                          ? 'text-[#78350F] text-[clamp(9px,2.2vw,13px)]'
+                          : 'text-[#451A03] text-[clamp(8px,1.95vw,12px)]'
                       }`}
                     >
                       {num}
                     </span>
                     {isGoal && (
-                      <span className="text-[clamp(13px,3vw,20px)] leading-none" aria-hidden="true">
+                      <span className="text-[clamp(14px,3.4vw,22px)] leading-none" aria-hidden="true">
                         👑
                       </span>
                     )}
                     {isStart && (
-                      <span className="absolute bottom-[1px] right-[2px] text-[clamp(8px,1.9vw,12px)]" aria-hidden="true">
+                      <span className="absolute bottom-[2px] right-[2px] text-[clamp(9px,2vw,13px)]" aria-hidden="true">
                         🚩
                       </span>
                     )}
                     {isMilestone && (
-                      <span className="text-[clamp(8px,1.8vw,12px)] opacity-45" aria-hidden="true">
+                      <span className="text-[clamp(9px,2vw,13px)] opacity-45" aria-hidden="true">
                         ⭐
                       </span>
                     )}
@@ -1128,9 +1127,9 @@ export const SnakeLadderGame: React.FC<Props> = ({
               })}
             </div>
 
-            {/* Illustrated Storybook Ladders & Friendly Cartoon Snakes */}
+            {/* Illustrated Storybook Ladders & Friendly Cartoon Snakes (100x125 portrait space) */}
             <svg
-              viewBox="0 0 100 100"
+              viewBox="0 0 100 125"
               preserveAspectRatio="none"
               className="pointer-events-none absolute inset-0 h-full w-full z-[3]"
               aria-hidden="true"
@@ -1138,11 +1137,17 @@ export const SnakeLadderGame: React.FC<Props> = ({
               {/* Wooden / Bamboo Ladders */}
               {ladderArt.map(({ key, a, b, dx, dy, px, py, rungCount }) => {
                 const lit = activeLadderKey === key;
+                const syA = a.y * 1.25;
+                const syB = b.y * 1.25;
+                const syDx = dx;
+                const syDy = dy * 1.25;
+                const syPx = px;
+                const syPy = py * 1.25;
                 return (
                   <g key={`lad-${key}`} opacity={lit ? 1 : 0.94}>
                     {/* Drop shadow */}
                     <path
-                      d={`M ${a.x + px + 0.4} ${a.y + py + 0.5} L ${b.x + px + 0.4} ${b.y + py + 0.5} M ${a.x - px + 0.4} ${a.y - py + 0.5} L ${b.x - px + 0.4} ${b.y - py + 0.5}`}
+                      d={`M ${a.x + syPx + 0.4} ${syA + syPy + 0.6} L ${b.x + syPx + 0.4} ${syB + syPy + 0.6} M ${a.x - syPx + 0.4} ${syA - syPy + 0.6} L ${b.x - syPx + 0.4} ${syB - syPy + 0.6}`}
                       stroke="rgba(69,26,3,0.28)"
                       strokeWidth="1.6"
                       strokeLinecap="round"
@@ -1150,20 +1155,20 @@ export const SnakeLadderGame: React.FC<Props> = ({
                     {/* Ladder rungs */}
                     {Array.from({ length: rungCount }, (_, i) => {
                       const t = (i + 1) / (rungCount + 1);
-                      const rx = a.x + dx * t;
-                      const ry = a.y + dy * t;
+                      const rx = a.x + syDx * t;
+                      const ry = syA + syDy * t;
                       return (
                         <g key={i}>
                           <path
-                            d={`M ${rx + px} ${ry + py} L ${rx - px} ${ry - py}`}
+                            d={`M ${rx + syPx} ${ry + syPy} L ${rx - syPx} ${ry - syPy}`}
                             stroke="#92400E"
-                            strokeWidth="1.2"
+                            strokeWidth="1.25"
                             strokeLinecap="round"
                           />
                           <path
-                            d={`M ${rx + px * 0.8} ${ry + py * 0.8} L ${rx - px * 0.8} ${ry - py * 0.8}`}
+                            d={`M ${rx + syPx * 0.8} ${ry + syPy * 0.8} L ${rx - syPx * 0.8} ${ry - syPy * 0.8}`}
                             stroke="#FDE68A"
-                            strokeWidth="0.55"
+                            strokeWidth="0.6"
                             strokeLinecap="round"
                           />
                         </g>
@@ -1171,77 +1176,80 @@ export const SnakeLadderGame: React.FC<Props> = ({
                     })}
                     {/* Side rails */}
                     <path
-                      d={`M ${a.x + px} ${a.y + py} L ${b.x + px} ${b.y + py} M ${a.x - px} ${a.y - py} L ${b.x - px} ${b.y - py}`}
+                      d={`M ${a.x + syPx} ${syA + syPy} L ${b.x + syPx} ${syB + syPy} M ${a.x - syPx} ${syA - syPy} L ${b.x - syPx} ${syB - syPy}`}
                       stroke="#B45309"
-                      strokeWidth="1.35"
+                      strokeWidth="1.4"
                       strokeLinecap="round"
                     />
                     <path
-                      d={`M ${a.x + px} ${a.y + py} L ${b.x + px} ${b.y + py} M ${a.x - px} ${a.y - py} L ${b.x - px} ${b.y - py}`}
+                      d={`M ${a.x + syPx} ${syA + syPy} L ${b.x + syPx} ${syB + syPy} M ${a.x - syPx} ${syA - syPy} L ${b.x - syPx} ${syB - syPy}`}
                       stroke={lit ? '#FEF08A' : '#FBBF24'}
-                      strokeWidth="0.5"
+                      strokeWidth="0.55"
                       strokeLinecap="round"
                     />
                     {/* Top arrival sparkle star */}
-                    <circle cx={b.x} cy={b.y} r={lit ? 2 : 1.15} fill="#FACC15" opacity="0.85" />
+                    <circle cx={b.x} cy={syB} r={lit ? 2.1 : 1.2} fill="#FACC15" opacity="0.88" />
                   </g>
                 );
               })}
 
               {/* Cute Friendly Storybook Snakes */}
-              {snakeArt.map(({ key, a, b, d, headDeg, theme }) => {
+              {snakeArt.map(({ key, a, b, cp1, cp2, theme }) => {
                 const lit = activeSnakeKey === key;
+                const dScaled = `M ${a.x} ${a.y * 1.25} C ${cp1.x} ${cp1.y * 1.25}, ${cp2.x} ${cp2.y * 1.25}, ${b.x} ${b.y * 1.25}`;
+                const headDegScaled =
+                  (Math.atan2((cp1.y - a.y) * 1.25, cp1.x - a.x) * 180) / Math.PI - 90;
                 return (
                   <g key={`snk-${key}`}>
                     {/* Soft shadow */}
                     <path
-                      d={d}
+                      d={dScaled}
                       fill="none"
                       stroke="rgba(15,23,42,0.22)"
-                      strokeWidth="3.5"
+                      strokeWidth="3.6"
                       strokeLinecap="round"
-                      transform="translate(0.45 0.55)"
+                      transform="translate(0.45 0.65)"
                     />
                     {/* Snake outer body */}
                     <path
-                      d={d}
+                      d={dScaled}
                       fill="none"
                       stroke={theme.head}
-                      strokeWidth={lit ? 3.5 : 3.0}
+                      strokeWidth={lit ? 3.6 : 3.1}
                       strokeLinecap="round"
                     />
                     {/* Vibrant colored back */}
                     <path
-                      d={d}
+                      d={dScaled}
                       fill="none"
                       stroke={theme.body}
-                      strokeWidth={lit ? 2.6 : 2.15}
+                      strokeWidth={lit ? 2.7 : 2.25}
                       strokeLinecap="round"
                     />
                     {/* Playful polka stripes */}
                     <path
-                      d={d}
+                      d={dScaled}
                       fill="none"
                       stroke={theme.spot}
-                      strokeWidth="1.15"
+                      strokeWidth="1.2"
                       strokeLinecap="round"
-                      strokeDasharray="0.8 2.6"
+                      strokeDasharray="0.9 2.7"
                     />
                     {/* Cute tail tip */}
-                    <circle cx={b.x} cy={b.y} r="1.15" fill={theme.belly} stroke={theme.head} strokeWidth="0.35" />
+                    <circle cx={b.x} cy={b.y * 1.25} r="1.2" fill={theme.belly} stroke={theme.head} strokeWidth="0.35" />
 
                     {/* Expressive Cartoon Snake Head */}
-                    <g transform={`translate(${a.x}, ${a.y}) rotate(${headDeg})`}>
+                    <g transform={`translate(${a.x}, ${a.y * 1.25}) rotate(${headDegScaled})`}>
                       {/* Cute little forked smile tongue */}
                       <path
-                        d="M 0 -2.3 L 0 -3.5 M 0 -3.5 L -0.6 -4.1 M 0 -3.5 L 0.6 -4.1"
+                        d="M 0 -2.4 L 0 -3.6 M 0 -3.6 L -0.6 -4.2 M 0 -3.6 L 0.6 -4.2"
                         stroke="#F43F5E"
-                        strokeWidth="0.45"
+                        strokeWidth="0.48"
                         strokeLinecap="round"
                         fill="none"
                       />
                       {/* Rounded head */}
-                      <ellipse cx="0" cy="0" rx="2.45" ry="2.2" fill={theme.head} stroke="#FFFBEB" strokeWidth="0.45" />
+                      <ellipse cx="0" cy="0" rx="2.5" ry="2.25" fill={theme.head} stroke="#FFFBEB" strokeWidth="0.45" />
                       {/* Rosy cheeks */}
                       <circle cx="-1.45" cy="-0.4" r="0.42" fill="#FDA4AF" opacity="0.85" />
                       <circle cx="1.45" cy="-0.4" r="0.42" fill="#FDA4AF" opacity="0.85" />
@@ -1258,7 +1266,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
               })}
             </svg>
 
-            {/* Animated Animal Pawns */}
+            {/* Animated Animal Pawns (circular via aspect-square) */}
             {visualPositions.map((position, seat) => {
               const pawn = seatPawns[seat];
               const override = glideOverride[seat];
@@ -1270,7 +1278,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
               return (
                 <div
                   key={seat}
-                  className={`pointer-events-none absolute z-10 flex h-[9.2%] w-[9.2%] items-center justify-center rounded-full border-[2.5px] bg-gradient-to-br ${pawn.grad} text-[clamp(15px,4vw,25px)] ${
+                  className={`pointer-events-none absolute z-10 flex w-[9.2%] aspect-square items-center justify-center rounded-full border-[2.5px] bg-gradient-to-br ${pawn.grad} text-[clamp(16px,4.2vw,26px)] ${
                     isTurnSeat
                       ? 'ring-[3px] ring-amber-300 shadow-[0_6px_14px_rgba(0,0,0,0.68),0_0_14px_rgba(251,191,36,0.9)]'
                       : 'shadow-[0_4px_10px_rgba(0,0,0,0.6)]'
@@ -1283,7 +1291,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
                       ? '0 5px 12px rgba(0,0,0,0.72), 0 0 0 2px #1B120B, 0 0 14px rgba(251,191,36,0.95)'
                       : '0 4px 8px rgba(0,0,0,0.62), 0 0 0 1.5px #1B120B',
                     transform: `translate(-50%, -50%) translateY(${isHop ? '-30%' : '0%'}) scale(${
-                      isHop ? 1.22 : isStartPos ? 0.8 : 1.04
+                      isHop ? 1.22 : isStartPos ? 0.82 : 1.05
                     })`,
                     transition: override
                       ? 'none'
@@ -1407,90 +1415,6 @@ export const SnakeLadderGame: React.FC<Props> = ({
           />
         )}
       </div>
-
-      {/* Kid-Friendly Rules Modal */}
-      {showRules && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setShowRules(false)}
-        >
-          <div
-            className="w-full max-w-sm rounded-3xl border-2 border-amber-300/60 bg-[#132F2B] p-5 text-white shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-amber-200">
-                🐍 सर्प र सिँढी — कसरी खेल्ने?
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowRules(false)}
-                className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-bold"
-              >
-                बन्द
-              </button>
-            </div>
-            <ul className="space-y-2 text-xs leading-relaxed text-emerald-50">
-              <li>🎲 पालो अनुसार ठूलो पासा बटन थिचेर अगाडि बढ्नुहोस्।</li>
-              <li>🎉 छक्का (6) आएमा एक पटक बोनस पासा फाल्न पाइन्छ!</li>
-              <li>🪜 सिँढीको फेदमा पुगे तुरुन्तै माथि चढ्न पाइन्छ।</li>
-              <li>🐍 रमाइलो सर्पको टाउकोमा पुगे पुच्छरतिर सुलुल्ल झरिन्छ।</li>
-              <li>👑 जित्नका लागि ठ्याक्कै १०० नम्बरको घरमा पुग्नुपर्छ।</li>
-            </ul>
-            <div className="flex items-center justify-between pt-1 text-[11px] text-amber-200">
-              <span className="flex items-center gap-1">
-                <Users className="h-3.5 w-3.5" />
-                {online ? 'अनलाइन २ खेलाडी' : 'G साथी वा २ साथी सँगै'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowRules(false)}
-                className="rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-amber-950"
-              >
-                खेलौँ!
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Animal Friend Picker Modal (Solo / Local Play) */}
-      {showAnimalPicker && !online && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setShowAnimalPicker(false)}
-        >
-          <div
-            className="w-full max-w-xs rounded-3xl border-2 border-amber-300/60 bg-[#132F2B] p-4 text-center shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 className="font-display text-base font-bold text-amber-200">
-              आफ्नो मनपर्ने साथी छान्नुहोस्
-            </h2>
-            <div className="grid grid-cols-3 gap-2">
-              {ANIMAL_PAWNS.map((animal, idx) => (
-                <button
-                  key={animal.id}
-                  type="button"
-                  onClick={() => {
-                    setMyAnimalIdx(idx);
-                    setShowAnimalPicker(false);
-                    playSound('six');
-                  }}
-                  className={`flex flex-col items-center gap-1 rounded-2xl border p-2.5 transition ${
-                    myAnimalIdx === idx
-                      ? 'border-amber-300 bg-amber-400/25'
-                      : 'border-white/15 bg-white/5 hover:bg-white/10'
-                  }`}
-                >
-                  <span className="text-3xl">{animal.icon}</span>
-                  <span className="text-[11px] font-bold text-white">{animal.nameNe}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

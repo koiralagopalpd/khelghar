@@ -15,6 +15,13 @@ class CandySoundEngine {
   }
 
   private ensureContext(): AudioContext | null {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        this.muted = localStorage.getItem('chautari_muted') === '1';
+      }
+    } catch {
+      // ignore storage errors
+    }
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

@@ -33,6 +33,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -522,19 +523,37 @@ export const QuizGame: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={() => handleRestartAi(state.category)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-slate-200 hover:bg-white/20"
-              title="नयाँ खेल"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {mode === 'online' && onSendInGameChat && (
             <InGameChatTrigger onSend={onSendInGameChat} />
           )}
+          <GameTopMenu
+            gameType="quiz"
+            compact
+            onRestart={mode === 'ai' ? () => handleRestartAi(state.category) : undefined}
+            settingsContent={
+              mode === 'ai' ? (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-300">विषय छान्नुहोस् (नयाँ खेल सुरु हुन्छ)</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {QUIZ_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => handleRestartAi(cat.id)}
+                        className={`rounded-xl border px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                          state.category === cat.id
+                            ? 'border-amber-400 bg-amber-400 text-slate-950'
+                            : 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        {cat.labelNe}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : undefined
+            }
+          />
         </div>
       </header>
 

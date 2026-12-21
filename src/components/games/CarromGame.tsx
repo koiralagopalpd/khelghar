@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Crown, RotateCcw, Target, Trophy, Users } from 'lucide-react';
+import { Crown, Target, Trophy, Users } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
+import { getGamePref, setGamePref } from '../../lib/gameSettings';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 export interface CarromCoin {
   id: number;
@@ -46,10 +48,10 @@ const RIM = 44;
 const INNER_MIN = RIM;
 const INNER_MAX = BOARD_SIZE - RIM;
 const COIN_R = 13.5;
-const STRIKER_R = 21.5;
-const POCKET_R = 24.5;
-const MAX_PULL_DIST = 185;
-const MAX_SHOT_POWER = 2650;
+const STRIKER_R = 23.5;
+const POCKET_R = 25;
+const MAX_PULL_DIST = 190;
+const BASE_SHOT_POWER = 2900;
 const POCKETS: [number, number][] = [
   [66, 66],
   [574, 66],
@@ -437,10 +439,14 @@ export const CarromGame: React.FC<Props> = ({
   const [localPlayerCount, setLocalPlayerCount] = useState<number>(
     () => localState.playerCount ?? 2
   );
+  const [shotSpeedMode, setShotSpeedMode] = useState<'normal' | 'turbo'>(() =>
+    getGamePref<'normal' | 'turbo'>('carrom_shot_speed', 'normal')
+  );
   const [strikerOffset, setStrikerOffset] = useState(0);
   const [isSimulating, setIsSimulating] = useState(false);
   const [dragAim, setDragAim] = useState<{ x: number; y: number } | null>(null);
   const dragModeRef = useRef<'slide' | 'aim' | null>(null);
+  const bottomSlideRef = useRef<HTMLDivElement | null>(null);
   const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winnerSeat !== null);
   const [moveNotice, setMoveNotice] = useState('');
   const localStateRef = useRef(localState);
@@ -1053,30 +1059,7 @@ export const CarromGame: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // Active Baseline Highlight Guide (unified slide-on-baseline + drag-to-shoot hint)
-      if (!isSimulating && state.winnerSeat === null && canShoot) {
-        const bCenter = getCanonicalStrikerPos(activeSide, 0);
-        const bStart = getCanonicalStrikerPos(activeSide, -SLIDER_MAX_OFFSET);
-        const bEnd = getCanonicalStrikerPos(activeSide, SLIDER_MAX_OFFSET);
-        ctx.save();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
-        ctx.lineWidth = 20;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(bStart.x, bStart.y);
-        ctx.lineTo(bEnd.x, bEnd.y);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 5]);
-        ctx.beginPath();
-        ctx.moveTo(bStart.x, bStart.y);
-        ctx.lineTo(bEnd.x, bEnd.y);
-        ctx.stroke();
-        void bCenter;
-        ctx.restore();
-      }
+      {/* Clean wooden playfield without flashing baseline signals */}
 
       // Helper to paint ornate tournament Carrom Striker
       const drawOrnateStriker = (x: number, y: number, blocked: boolean) => {
@@ -1161,86 +1144,38 @@ export const CarromGame: React.FC<Props> = ({
         const sx = activeStrikerCanonical.x;
         const sy = activeStrikerCanonical.y;
 
-        if (canShoot && !dragAim) {
-          // Subtle pulse handle ring around active striker to invite slide/pull
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(sx, sy, STRIKER_R + 6, 0, Math.PI * 2);
-          ctx.strokeStyle = isStrikerBlocked ? 'rgba(239, 68, 68, 0.7)' : 'rgba(251, 191, 36, 0.65)';
-          ctx.lineWidth = 2.2;
-          ctx.setLineDash([4, 4]);
-          ctx.stroke();
-          ctx.restore();
-        }
-
         if (dragAim && canShoot) {
           const dx = sx - dragAim.x;
           const dy = sy - dragAim.y;
           const pullDist = Math.min(MAX_PULL_DIST, Math.hypot(dx, dy));
-          if (pullDist > 12) {
+          if (pullDist > 10) {
             const ang = Math.atan2(dy, dx);
-            const pct = Math.round((pullDist / MAX_PULL_DIST) * 100);
-            const aimLen = 120 + pullDist * 2.3;
-            const aimEndX = sx + Math.cos(ang) * aimLen;
-            const aimEndY = sy + Math.sin(ang) * aimLen;
+            const pullEndX = sx - Math.cos(ang) * pullDist;
+            const pullEndY = sy - Math.sin(ang) * pullDist;
+            const tensionColor =
+              pullDist > MAX_PULL_DIST * 0.72
+                ? '#F97316'
+                : pullDist > MAX_PULL_DIST * 0.38
+                ? '#FBBF24'
+                : '#34D399';
 
             ctx.save();
-            // Slingshot pullback band line
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
-            ctx.lineWidth = 3;
+            // Subtle rear pullback band behind the striker only (no forward aiming arrows)
+            ctx.strokeStyle = tensionColor;
+            ctx.lineWidth = 3.2;
+            ctx.lineCap = 'round';
             ctx.beginPath();
             ctx.moveTo(sx, sy);
-            ctx.lineTo(sx - Math.cos(ang) * pullDist, sy - Math.sin(ang) * pullDist);
+            ctx.lineTo(pullEndX, pullEndY);
             ctx.stroke();
 
             ctx.beginPath();
-            ctx.arc(sx - Math.cos(ang) * pullDist, sy - Math.sin(ang) * pullDist, 7, 0, Math.PI * 2);
-            ctx.fillStyle = '#F59E0B';
+            ctx.arc(pullEndX, pullEndY, 7.5, 0, Math.PI * 2);
+            ctx.fillStyle = tensionColor;
             ctx.fill();
             ctx.lineWidth = 2;
             ctx.strokeStyle = '#FFFFFF';
             ctx.stroke();
-
-            // Forward aim trajectory
-            const powerColor = pullDist > MAX_PULL_DIST * 0.72 ? '#EF4444' : pullDist > MAX_PULL_DIST * 0.38 ? '#F59E0B' : '#10B981';
-            ctx.setLineDash([8, 6]);
-            ctx.strokeStyle = powerColor;
-            ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(aimEndX, aimEndY);
-            ctx.stroke();
-
-            // Target reticle
-            ctx.setLineDash([]);
-            ctx.beginPath();
-            ctx.arc(aimEndX, aimEndY, 6.5, 0, Math.PI * 2);
-            ctx.fillStyle = powerColor;
-            ctx.fill();
-            ctx.lineWidth = 1.8;
-            ctx.strokeStyle = '#FFFFFF';
-            ctx.stroke();
-
-            // Power ring around striker
-            ctx.strokeStyle = powerColor;
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(sx, sy, STRIKER_R + 4 + (pullDist / MAX_PULL_DIST) * 38, 0, Math.PI * 2);
-            ctx.stroke();
-
-            // Power percentage label upright
-            ctx.translate(sx, sy - STRIKER_R - 26);
-            ctx.rotate((-viewTurns * Math.PI) / 2);
-            ctx.fillStyle = 'rgba(18, 12, 8, 0.88)';
-            ctx.fillRect(-24, -11, 48, 22);
-            ctx.strokeStyle = powerColor;
-            ctx.lineWidth = 1.4;
-            ctx.strokeRect(-24, -11, 48, 22);
-            ctx.fillStyle = '#FEF3C7';
-            ctx.font = 'bold 12px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`${pct}%`, 0, 0);
             ctx.restore();
           }
         }
@@ -1263,9 +1198,9 @@ export const CarromGame: React.FC<Props> = ({
     return { ...unrotatePoint(vx, vy, viewTurns), vx, vy };
   };
 
-  // Unified on-board pointer control:
-  // - Touch near the striker -> slingshot pullback aiming & shooting
-  // - Touch anywhere along the bottom baseline strip -> smoothly slide striker left/right
+  // Board pointer control:
+  // - Touch & drag on striker -> pullback to set shot direction & speed (no arrows shown)
+  // - Touch along bottom region below striker -> slide striker smoothly without touching striker
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!canShoot) return;
     const pt = toCanonicalBoardCoord(e);
@@ -1274,9 +1209,9 @@ export const CarromGame: React.FC<Props> = ({
       pt.y - activeStrikerCanonical.y
     );
 
-    const onViewerBaselineBand =
-      Math.abs(pt.vy - (CENTER + BASELINE_DIST)) <= 46 &&
-      Math.abs(pt.vx - CENTER) <= SLIDER_MAX_OFFSET + 38;
+    const onLowerSlideZone =
+      pt.vy >= CENTER + BASELINE_DIST - 42 &&
+      Math.abs(pt.vx - CENTER) <= SLIDER_MAX_OFFSET + 65;
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1288,7 +1223,7 @@ export const CarromGame: React.FC<Props> = ({
       return;
     }
 
-    if (onViewerBaselineBand) {
+    if (onLowerSlideZone) {
       dragModeRef.current = 'slide';
       const nextOff = Math.max(-SLIDER_MAX_OFFSET, Math.min(SLIDER_MAX_OFFSET, pt.vx - CENTER));
       setStrikerOffset(nextOff);
@@ -1321,10 +1256,11 @@ export const CarromGame: React.FC<Props> = ({
     const dist = Math.hypot(dx, dy);
     setDragAim(null);
 
-    if (dist < 14) return;
+    if (dist < 10) return;
     const clampedPull = Math.min(MAX_PULL_DIST, dist);
     const ratio = clampedPull / MAX_PULL_DIST;
-    const power = Math.pow(ratio, 0.92) * MAX_SHOT_POWER;
+    const maxPower = shotSpeedMode === 'turbo' ? 3350 : BASE_SHOT_POWER;
+    const power = Math.pow(ratio, 0.88) * maxPower;
     const nx = dx / dist;
     const ny = dy / dist;
 
@@ -1340,6 +1276,15 @@ export const CarromGame: React.FC<Props> = ({
       state.coins,
       true
     );
+  };
+
+  const updateOffsetFromBottomRail = (clientX: number) => {
+    if (!canShoot || !bottomSlideRef.current) return;
+    const rect = bottomSlideRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const offset = Math.round((frac * 2 - 1) * SLIDER_MAX_OFFSET);
+    setStrikerOffset(offset);
   };
 
   const handleRestart = (count = localPlayerCount) => {
@@ -1467,11 +1412,11 @@ export const CarromGame: React.FC<Props> = ({
   return (
     <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Single-Row Action Bar */}
-      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
           type="button"
           onClick={onExit}
-          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border whitespace-nowrap shrink-0 cursor-pointer ${
             mode === 'online'
               ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
               : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
@@ -1484,6 +1429,12 @@ export const CarromGame: React.FC<Props> = ({
           <span>सेतो {state.scores[0]}</span>
           <span aria-hidden="true">·</span>
           <span>कालो {state.scores[1]}</span>
+          {mode === 'online' && room?.roomCode && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-300/90">{room.roomCode}</span>
+            </>
+          )}
           {state.queenPendingSeat !== null && (
             <>
               <span aria-hidden="true">·</span>
@@ -1492,37 +1443,65 @@ export const CarromGame: React.FC<Props> = ({
           )}
         </div>
 
-        {mode !== 'online' ? (
-          <div className="flex items-center gap-1 shrink-0">
-            <Users className="w-3.5 h-3.5 text-[#A89682] hidden sm:block" />
-            {[2, 4].map((cnt) => (
-              <button
-                key={cnt}
-                type="button"
-                onClick={() => handleRestart(cnt)}
-                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                  localPlayerCount === cnt
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-white/5 text-[#CBBBA6] hover:bg-white/10'
-                }`}
-              >
-                {cnt}P
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => handleRestart(localPlayerCount)}
-              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
-              title="नयाँ बोर्ड"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
-            {room?.roomCode}
-          </span>
-        )}
+        <GameTopMenu
+          gameType="carrom"
+          onRestart={mode !== 'online' ? () => handleRestart(localPlayerCount) : undefined}
+          restartLabel="नयाँ क्याराम बोर्ड"
+          settingsContent={
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                <span className="text-xs font-bold text-white">स्ट्राइकर बल</span>
+                <div className="flex items-center gap-1">
+                  {([
+                    ['normal', 'सामान्य'],
+                    ['turbo', 'तीव्र गति'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setShotSpeedMode(val);
+                        setGamePref('carrom_shot_speed', val);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                        shotSpeedMode === val
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mode !== 'online' && (
+                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Users className="h-3.5 w-3.5 text-amber-300" />
+                    खेलाडी संख्या
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[2, 4].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => handleRestart(cnt)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          localPlayerCount === cnt
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {cnt}P
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          }
+        />
       </div>
 
       {/* Board + 4-Side Bezel Plates */}
@@ -1535,8 +1514,8 @@ export const CarromGame: React.FC<Props> = ({
         {(() => {
           const hasSides = leftSeat !== null || rightSeat !== null;
           const boardSideExpr = hasSides
-            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 10.5rem))'
-            : 'min(95vw, calc(100dvh - 10.5rem))';
+            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13rem))'
+            : 'min(95vw, calc(100dvh - 13rem))';
           return (
             <>
               {topSeat !== null && (
@@ -1601,6 +1580,37 @@ export const CarromGame: React.FC<Props> = ({
                 </div>
 
                 {rightSeat !== null && renderVerticalBezelSeat(rightSeat, 'right')}
+              </div>
+
+              {/* Clean bottom-edge slide track below the board frame — moves striker smoothly without touching it */}
+              <div
+                ref={bottomSlideRef}
+                onPointerDown={(e) => {
+                  if (!canShoot) return;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {}
+                  updateOffsetFromBottomRail(e.clientX);
+                }}
+                onPointerMove={(e) => {
+                  if (e.buttons === 0 && e.pointerType === 'mouse') return;
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    updateOffsetFromBottomRail(e.clientX);
+                  }
+                }}
+                className="w-full h-7 rounded-xl bg-[#2A160B] border border-[#6E4427] shadow-inner touch-none cursor-ew-resize flex items-center justify-center px-3"
+                style={{ maxWidth: boardSideExpr }}
+                aria-label="स्ट्राइकर दायाँ वा बायाँ सार्ने क्षेत्र"
+              >
+                <div className="relative h-1.5 w-full rounded-full bg-[#190D06] border border-[#54321C]">
+                  <div
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-4 w-7 rounded-full bg-gradient-to-b from-[#F5E0B5] to-[#B47D3E] border border-[#451A03] shadow"
+                    style={{
+                      left: `${((strikerOffset / SLIDER_MAX_OFFSET + 1) / 2) * 100}%`,
+                      opacity: canShoot ? 1 : 0.45,
+                    }}
+                  />
+                </div>
               </div>
 
               {bottomSeat !== null && (

@@ -15,6 +15,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -652,19 +653,14 @@ export const CallBreakGame: React.FC<Props> = ({
             <Trophy className="h-3.5 w-3.5" />
             <span>तालिका</span>
           </button>
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={handleResetAi}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-slate-200 hover:bg-white/20"
-              title="नयाँ खेल"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {mode === 'online' && onSendInGameChat && (
             <InGameChatTrigger onSend={onSendInGameChat} />
           )}
+          <GameTopMenu
+            gameType="call_break"
+            compact
+            onRestart={mode === 'ai' ? handleResetAi : undefined}
+          />
         </div>
       </header>
 

@@ -741,7 +741,7 @@ export class GameRoomHub {
       const invitedUids: string[] = Array.isArray(gs._invitedUids) ? gs._invitedUids : [];
       const declinedSet = new Set<string>(Array.isArray(gs._declinedUids) ? gs._declinedUids : []);
       const currentPlayers: any[] = Array.isArray(room.players) ? [...room.players] : [];
-      const maxAllowed = ["bagh_chal","tayal_chal","snake_ladder","changa_chet","dandi_biyo","gatti","checkers","akshar_khel","hisab_daud","nepal_khoj"].includes(room.gameType) ? 2 : 4;
+      const maxAllowed = ["bagh_chal","tayal_chal","snake_ladder","checkers","akshar_khel","hisab_daud","nepal_khoj"].includes(room.gameType) ? 2 : 4;
       if (accept) {
         if (!invitedUids.includes(uid)) {
           return Response.json({ error: "तपाईं यो खेल निमन्त्रणामा पर्नुभएको छैन।" }, { status: 403 });

@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { ArrowLeft, CheckCircle2, HelpCircle, RotateCcw, Star } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, HelpCircle, Star } from 'lucide-react';
 import type { UserProfile } from '../../types/game';
 import { recordMatchResult } from '../../lib/cloudflareService';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   currentUser?: UserProfile | null;
@@ -260,17 +261,20 @@ export const BaghChalPuzzleGame: React.FC<Props> = ({ currentUser, onExit, onSco
           <p className="text-[11px] text-amber-300/80">{puzzle.title}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => setShowHint((h) => !h)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/15 text-amber-200 cursor-pointer" aria-label="संकेत">
+          <button type="button" onClick={() => setShowHint((h) => !h)} className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/15 text-amber-200 cursor-pointer" aria-label="संकेत">
             <HelpCircle className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => { setBoard([...puzzle.board]); setMovesUsed(0); setStatus('playing'); setSelectedTiger(null); }}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 cursor-pointer"
-            aria-label="पुनः सुरु"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
+          <GameTopMenu
+            gameType="baghchal_puzzle"
+            compact
+            onRestart={() => {
+              setBoard([...puzzle.board]);
+              setMovesUsed(0);
+              setStatus('playing');
+              setSelectedTiger(null);
+            }}
+            restartLabel="यो पजल पुनः सुरु गर्नुहोस्"
+          />
         </div>
       </header>
 

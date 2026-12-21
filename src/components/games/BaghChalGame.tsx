@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { RotateCcw, Shield, Swords, Trophy } from 'lucide-react';
+import { Shield, Swords, Trophy } from 'lucide-react';
 import { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { soundFX } from '../../lib/sound';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger, InGameSpeechBubble } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 export type Piece = 'T' | 'G' | null;
 
@@ -481,7 +482,7 @@ export const BaghChalGame: React.FC<Props> = ({
   const coord = (idx: number) => {
     const r = Math.floor(idx / 5);
     const c = idx % 5;
-    return { x: 55 + c * 97.5, y: 55 + r * 97.5 };
+    return { x: 55 + c * 97.5, y: 62 + r * 124 };
   };
 
   const renderSidePlate = (side: 'G' | 'T', edge: 'top' | 'bottom') => {
@@ -541,11 +542,11 @@ export const BaghChalGame: React.FC<Props> = ({
   return (
     <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Top Bar */}
-      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-9">
+      <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
           type="button"
           onClick={onExit}
-          className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border whitespace-nowrap shrink-0 cursor-pointer ${
             mode === 'online'
               ? 'border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200'
               : 'border-white/15 bg-[#1E1712] hover:bg-white/10 text-[#E6D9C7]'
@@ -558,66 +559,73 @@ export const BaghChalGame: React.FC<Props> = ({
           <span className="text-xs sm:text-sm font-display font-bold text-amber-200 truncate">
             बाघचाल
           </span>
-          <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/30 text-amber-200/90 whitespace-nowrap">
+          <span className="text-[10px] px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/30 text-amber-200/90 whitespace-nowrap">
             {state.goatsToPlace > 0 ? `चरण १ (${20 - state.goatsToPlace}/20)` : 'चरण २: चाल'}
           </span>
+          {mode === 'online' && room?.roomCode && (
+            <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
+              {room.roomCode}
+            </span>
+          )}
         </div>
 
-        {mode !== 'online' ? (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleRestart('G')}
-              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                aiPlayerSide === 'G' ? 'bg-amber-600 text-white shadow' : 'bg-white/5 text-[#CBBBA6]'
-              }`}
-            >
-              बाख्रा
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRestart('T')}
-              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                aiPlayerSide === 'T' ? 'bg-orange-600 text-white shadow' : 'bg-white/5 text-[#CBBBA6]'
-              }`}
-            >
-              बाघ
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRestart(aiPlayerSide)}
-              className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-[#CBBBA6] cursor-pointer"
-              title="नयाँ खेल"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <span className="text-[11px] font-mono text-amber-300/90 shrink-0">
-            {room?.roomCode}
-          </span>
-        )}
+        <GameTopMenu
+          gameType="bagh_chal"
+          onRestart={mode !== 'online' ? () => handleRestart(aiPlayerSide) : undefined}
+          restartLabel="नयाँ बाघचाल खेल"
+          settingsContent={
+            mode !== 'online' ? (
+              <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                <span className="text-xs font-bold text-white">तपाईंको पक्ष</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleRestart('G')}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                      aiPlayerSide === 'G'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    बाख्रा (२०)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRestart('T')}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                      aiPlayerSide === 'T'
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    बाघ (४)
+                  </button>
+                </div>
+              </div>
+            ) : null
+          }
+        />
       </div>
 
       {/* Board + Top/Bottom Side Plates */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
         {moveNotice && (
-          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}>
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}>
             {moveNotice}
           </div>
         )}
         <div
           className="w-full"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
         >
           {renderSidePlate(topSide, 'top')}
         </div>
 
         <div
-          className="w-full aspect-square bg-gradient-to-br from-[#3D2516] via-[#2C1B11] to-[#1C1009] border-2 border-[#A47141] rounded-2xl p-2 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
+          className="w-full aspect-[25/31] bg-gradient-to-br from-[#3D2516] via-[#2C1B11] to-[#1C1009] border-2 border-[#A47141] rounded-2xl p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
         >
-          <svg viewBox="0 0 500 500" className="w-full h-full">
+          <svg viewBox="0 0 500 620" className="w-full h-full">
             <defs>
               <radialGradient id="teakBoard" cx="50%" cy="45%" r="65%">
                 <stop offset="0%" stopColor="#563421" />
@@ -635,33 +643,34 @@ export const BaghChalGame: React.FC<Props> = ({
               </radialGradient>
             </defs>
 
-            <rect x="6" y="6" width="488" height="488" rx="18" fill="url(#teakBoard)" stroke="#C69259" strokeWidth="2.5" />
-            <rect x="16" y="16" width="468" height="468" rx="12" fill="none" stroke="#D4A36A" strokeWidth="1" opacity="0.25" />
+            <rect x="6" y="6" width="488" height="608" rx="18" fill="url(#teakBoard)" stroke="#C69259" strokeWidth="2.5" />
+            <rect x="16" y="16" width="468" height="588" rx="12" fill="none" stroke="#D4A36A" strokeWidth="1" opacity="0.25" />
 
             {/* Brass corner studs */}
             {[
-              [24, 24], [476, 24], [24, 476], [476, 476],
+              [24, 24], [476, 24], [24, 596], [476, 596],
             ].map(([bx, by], idx) => (
-              <circle key={idx} cx={bx} cy={by} r="3.8" fill="#EAB308" stroke="#78350F" strokeWidth="1" opacity="0.8" />
+              <circle key={idx} cx={bx} cy={by} r="4" fill="#EAB308" stroke="#78350F" strokeWidth="1" opacity="0.82" />
             ))}
 
             {[0, 1, 2, 3, 4].map((i) => {
-              const p = 55 + i * 97.5;
+              const py = 62 + i * 124;
+              const px = 55 + i * 97.5;
               return (
                 <g key={i}>
-                  <line x1={55} y1={p} x2={445} y2={p} stroke="#D9A76A" strokeWidth="3" strokeLinecap="round" opacity="0.72" />
-                  <line x1={p} y1={55} x2={p} y2={445} stroke="#D9A76A" strokeWidth="3" strokeLinecap="round" opacity="0.72" />
+                  <line x1={55} y1={py} x2={445} y2={py} stroke="#D9A76A" strokeWidth="3.2" strokeLinecap="round" opacity="0.75" />
+                  <line x1={px} y1={62} x2={px} y2={558} stroke="#D9A76A" strokeWidth="3.2" strokeLinecap="round" opacity="0.75" />
                 </g>
               );
             })}
 
-            <g stroke="#D9A76A" strokeWidth="2.8" strokeLinecap="round" opacity="0.68">
-              <line x1={55} y1={55} x2={445} y2={445} />
-              <line x1={445} y1={55} x2={55} y2={445} />
-              <line x1={250} y1={55} x2={55} y2={250} />
-              <line x1={250} y1={55} x2={445} y2={250} />
-              <line x1={55} y1={250} x2={250} y2={445} />
-              <line x1={445} y1={250} x2={250} y2={445} />
+            <g stroke="#D9A76A" strokeWidth="2.9" strokeLinecap="round" opacity="0.7">
+              <line x1={55} y1={62} x2={445} y2={558} />
+              <line x1={445} y1={62} x2={55} y2={558} />
+              <line x1={250} y1={62} x2={55} y2={310} />
+              <line x1={250} y1={62} x2={445} y2={310} />
+              <line x1={55} y1={310} x2={250} y2={558} />
+              <line x1={445} y1={310} x2={250} y2={558} />
             </g>
 
             {/* Last-move trail */}
@@ -699,13 +708,13 @@ export const BaghChalGame: React.FC<Props> = ({
                   onClick={() => void handleNodeClick(idx)}
                   className="cursor-pointer"
                 >
-                  {/* Generous invisible hit area for mobile touch (>=44px equivalent) */}
-                  <circle cx={x} cy={y} r={30} fill="transparent" />
+                  {/* Generous invisible hit area for mobile touch */}
+                  <circle cx={x} cy={y} r={36} fill="transparent" />
 
                   <circle
                     cx={x}
                     cy={y}
-                    r={isTarget ? 11.5 : 7}
+                    r={isTarget ? 13 : 8}
                     fill={isCaptureTarget ? '#F43F5E' : isTarget ? '#10B981' : isLast ? '#F59E0B' : '#C89B62'}
                     opacity={isTarget ? 0.95 : isPlaceHint ? 0.85 : 0.72}
                   />
@@ -714,12 +723,12 @@ export const BaghChalGame: React.FC<Props> = ({
                     <circle
                       cx={x}
                       cy={y}
-                      r={13}
+                      r={15}
                       fill="none"
                       stroke="#FDE68A"
-                      strokeWidth="1.2"
+                      strokeWidth="1.4"
                       strokeDasharray="2 3"
-                      opacity="0.45"
+                      opacity="0.48"
                     />
                   )}
 
@@ -727,55 +736,55 @@ export const BaghChalGame: React.FC<Props> = ({
                     <circle
                       cx={x}
                       cy={y}
-                      r={19}
+                      r={22}
                       fill="none"
                       stroke={isCaptureTarget ? '#FB7185' : '#34D399'}
-                      strokeWidth="2.8"
+                      strokeWidth="3"
                       strokeDasharray="5 3"
                     />
                   )}
 
                   {piece === 'T' && (
                     <g transform={`translate(${x}, ${y})`}>
-                      {isSelected && <circle r={27} fill="none" stroke="#FDE047" strokeWidth="2.5" opacity="0.85" />}
-                      <circle cx={0} cy={3} r={22} fill="rgba(0,0,0,0.45)" />
+                      {isSelected && <circle r={30} fill="none" stroke="#FDE047" strokeWidth="2.8" opacity="0.9" />}
+                      <circle cx={0} cy={3.5} r={25} fill="rgba(0,0,0,0.48)" />
                       <circle
-                        r={22}
+                        r={25}
                         fill="url(#tigerDisc)"
                         stroke={isSelected ? '#FDE047' : isCanSelect ? '#FED7AA' : '#D97706'}
-                        strokeWidth={isSelected ? 3.5 : 2}
+                        strokeWidth={isSelected ? 3.8 : 2.2}
                       />
                       {/* Sculpted Geometric Tiger Emblem */}
-                      <path d="M-11,-9 L-6,-14 L-3,-7 Z M11,-9 L6,-14 L3,-7 Z" fill="#FFF7ED" opacity="0.92" />
-                      <circle cx="0" cy="1" r="10.5" fill="#7C2D12" opacity="0.35" />
-                      <path d="M-8,-3 L-3,-1 M8,-3 L3,-1 M0,-8 L0,-3" stroke="#FEF3C7" strokeWidth="2" strokeLinecap="round" />
-                      <circle cx="-4.2" cy="1.2" r="1.8" fill="#FEF08A" />
-                      <circle cx="4.2" cy="1.2" r="1.8" fill="#FEF08A" />
-                      <polygon points="0,5.5 -2.8,3 2.8,3" fill="#FFF7ED" />
+                      <path d="M-12,-10 L-7,-16 L-3.5,-8 Z M12,-10 L7,-16 L3.5,-8 Z" fill="#FFF7ED" opacity="0.92" />
+                      <circle cx="0" cy="1" r="12" fill="#7C2D12" opacity="0.35" />
+                      <path d="M-9,-3.5 L-3.5,-1 M9,-3.5 L3.5,-1 M0,-9 L0,-3.5" stroke="#FEF3C7" strokeWidth="2.2" strokeLinecap="round" />
+                      <circle cx="-4.8" cy="1.2" r="2.1" fill="#FEF08A" />
+                      <circle cx="4.8" cy="1.2" r="2.1" fill="#FEF08A" />
+                      <polygon points="0,6.2 -3.2,3.4 3.2,3.4" fill="#FFF7ED" />
                     </g>
                   )}
 
                   {piece === 'G' && (
                     <g transform={`translate(${x}, ${y})`}>
-                      {isSelected && <circle r={22} fill="none" stroke="#FDE047" strokeWidth="2.5" opacity="0.85" />}
-                      <circle cx={0} cy={2.5} r={17} fill="rgba(0,0,0,0.4)" />
+                      {isSelected && <circle r={25} fill="none" stroke="#FDE047" strokeWidth="2.8" opacity="0.9" />}
+                      <circle cx={0} cy={3} r={20} fill="rgba(0,0,0,0.42)" />
                       <circle
-                        r={17}
+                        r={20}
                         fill="url(#goatDisc)"
                         stroke={isSelected ? '#FDE047' : isCanSelect ? '#86EFAC' : '#9C8263'}
-                        strokeWidth={isSelected ? 3.5 : 2}
+                        strokeWidth={isSelected ? 3.8 : 2.2}
                       />
                       {/* Sculpted Ivory Goat Crest */}
                       <path
-                        d="M-6,-4 Q-9,-10 -3,-9 M6,-4 Q9,-10 3,-9"
+                        d="M-7,-4.5 Q-10.5,-11.5 -3.5,-10 M7,-4.5 Q10.5,-11.5 3.5,-10"
                         fill="none"
                         stroke="#785B3C"
-                        strokeWidth="2"
+                        strokeWidth="2.2"
                         strokeLinecap="round"
                       />
-                      <ellipse cx="0" cy="2" rx="6.5" ry="7.2" fill="#D6C2A5" stroke="#856544" strokeWidth="1.2" />
-                      <circle cx="-2.4" cy="0.5" r="1.1" fill="#4A3520" />
-                      <circle cx="2.4" cy="0.5" r="1.1" fill="#4A3520" />
+                      <ellipse cx="0" cy="2.2" rx="7.5" ry="8.2" fill="#D6C2A5" stroke="#856544" strokeWidth="1.4" />
+                      <circle cx="-2.8" cy="0.6" r="1.3" fill="#4A3520" />
+                      <circle cx="2.8" cy="0.6" r="1.3" fill="#4A3520" />
                     </g>
                   )}
                 </g>
@@ -822,7 +831,7 @@ export const BaghChalGame: React.FC<Props> = ({
 
         <div
           className="w-full"
-          style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
         >
           {renderSidePlate(bottomSide, 'bottom')}
         </div>
@@ -831,11 +840,8 @@ export const BaghChalGame: React.FC<Props> = ({
       {/* Slim Bottom Event Hint */}
       <div
         className="w-full bg-[#1E1712] border border-amber-500/20 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 shrink-0"
-        style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}
+        style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
       >
-        <span className="sm:hidden text-[10px] px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/30 text-amber-200 whitespace-nowrap shrink-0">
-          {state.goatsToPlace > 0 ? `चरण १ (${20 - state.goatsToPlace}/20)` : 'चरण २'}
-        </span>
         <p className="text-xs text-[#E6D9C7] truncate text-center flex-1">{state.lastEvent}</p>
       </div>
     </div>

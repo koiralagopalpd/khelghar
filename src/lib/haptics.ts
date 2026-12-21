@@ -1,3 +1,5 @@
+import { isHapticsEnabled } from './gameSettings';
+
 export type HapticStyle = 'light' | 'medium' | 'heavy' | 'success';
 
 type HapticBridgeWindow = Window & {
@@ -8,6 +10,7 @@ type HapticBridgeWindow = Window & {
 
 export function triggerHaptic(style: HapticStyle = 'light'): void {
   if (typeof window === 'undefined') return;
+  if (!isHapticsEnabled()) return;
   try {
     const nativeBridge = (window as HapticBridgeWindow).GChautariAndroid;
     if (nativeBridge && typeof nativeBridge.hapticImpact === 'function') {

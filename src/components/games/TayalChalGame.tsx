@@ -6,6 +6,7 @@ import { soundFX } from '../../lib/sound';
 import { getServerNowMs, recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
 import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 export type TayalTile = { id: string; x: number; y: number; z: number; face: string; label: string; removed: boolean };
 type HistoryItem = { removedIds: string[]; seat: number; delta: number; byUid: string };
@@ -427,9 +428,24 @@ export const TayalChalGame: React.FC<Props> = ({
           <div className="text-[11px] text-amber-300">नेपाली टायल जोडी खेल</div>
           <h2 className="font-display text-lg sm:text-2xl font-bold text-amber-100">टायलचाल</h2>
         </div>
-        <div className="text-right text-[11px] text-[#B9A58E]">
-          चरण <b className="text-amber-200">{levelNumber}</b>
-          <div>{mode === 'online' ? 'अनलाइन' : 'AI सँग'}</div>
+        <div className="flex items-center gap-2">
+          <div className="text-right text-[11px] text-[#B9A58E] hidden sm:block">
+            चरण <b className="text-amber-200">{levelNumber}</b>
+            <div>{mode === 'online' ? 'अनलाइन' : 'AI सँग'}</div>
+          </div>
+          <GameTopMenu
+            gameType="tayal_chal"
+            compact
+            onRestart={
+              mode === 'ai'
+                ? () => {
+                    setLocalState(createInitialTayalChalState(state.level));
+                    setSelected([]);
+                    scoreLock.current = false;
+                  }
+                : undefined
+            }
+          />
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { ArrowLeft, BookOpen, CheckCircle2, RotateCcw, Sparkles, Trophy, Volume2, XCircle } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, Sparkles, Trophy, Volume2, XCircle } from 'lucide-react';
 import type { GameRoom, PlayMode, UserProfile } from '../../types/game';
 import { createInitialAksharKhelState, type AksharKhelState } from '../../lib/gameInitialStates';
 import { recordMatchResult, submitRoomMove } from '../../lib/cloudflareService';
@@ -8,6 +8,7 @@ import { loadAiGameState, saveAiGameState } from '../../lib/sessionStorage';
 import { soundFX } from '../../lib/sound';
 import { triggerHaptic } from '../../lib/haptics';
 import { InGameChatTrigger } from '../InGameChatCorner';
+import { GameTopMenu } from './GameTopMenu';
 
 interface Props {
   mode: PlayMode;
@@ -201,26 +202,25 @@ export const AksharKhelGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setTab((t) => (t === 'play' ? 'learn' : 'play'))}
-              className="flex h-10 items-center gap-1 rounded-xl bg-white/20 px-2.5 text-[11px] font-black cursor-pointer"
+              className="flex h-9 items-center gap-1 rounded-xl bg-white/20 px-2.5 text-[11px] font-black cursor-pointer"
             >
               <BookOpen className="h-3.5 w-3.5" />
               <span>{tab === 'play' ? 'वर्णमाला' : 'खेल'}</span>
             </button>
           )}
-          {mode === 'ai' && (
-            <button
-              type="button"
-              onClick={() => {
-                scoreClaimedRef.current = false;
-                setLocalState(createInitialAksharKhelState(1));
-              }}
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 cursor-pointer"
-              aria-label="पुनः सुरु"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          )}
           {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          <GameTopMenu
+            gameType="akshar_khel"
+            compact
+            onRestart={
+              mode === 'ai'
+                ? () => {
+                    scoreClaimedRef.current = false;
+                    setLocalState(createInitialAksharKhelState(1));
+                  }
+                : undefined
+            }
+          />
         </div>
       </header>
 
