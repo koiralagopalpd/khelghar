@@ -4,6 +4,7 @@ import {
   Bomb,
   ChevronRight,
   Hammer,
+  Map as MapIcon,
   RefreshCw,
   Rocket,
   ShoppingBag,
@@ -144,6 +145,13 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   const [earnedStars, setEarnedStars] = useState(1);
   const [muted, setMuted] = useState(() => soundFX.muted);
   const [showShop, setShowShop] = useState(false);
+  const [mapPeek, setMapPeek] = useState(false);
+  const [swappingPair, setSwappingPair] = useState<{
+    a: number;
+    b: number;
+    dx: number;
+    dy: number;
+  } | null>(null);
 
   // Visual FX states
   const [particles, setParticles] = useState<ParticleFX[]>([]);
@@ -170,8 +178,8 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
 
   const fxSeq = useRef(1);
   const runTokenRef = useRef(0);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ index: number; x: number; y: number; fired: boolean } | null>(null);
-  const suppressNextClickRef = useRef(false);
 
   // Persist progress
   useEffect(() => {
@@ -438,6 +446,8 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
       setResolving(false);
       setSugarCrushing(false);
       setShowShop(false);
+      setMapPeek(false);
+      setSwappingPair(null);
       setComboBanner('');
       setParticles([]);
       setBeams([]);
@@ -812,6 +822,15 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
       setSelected(null);
       setHintPair(null);
       soundFX.swap();
+
+      // Smooth slide animation between the two adjacent candies
+      const ar = Math.floor(a / 8);
+      const ac = a % 8;
+      const br = Math.floor(bIdx / 8);
+      const bc = bIdx % 8;
+      setSwappingPair({ a, b: bIdx, dx: bc - ac, dy: br - ar });
+      await sleep(85);
+      setSwappingPair(null);
 
       const next: BoardState = cur.map((c) => (c ? { ...c, isNew: false } : null));
       next[a] = pb;
@@ -1277,7 +1296,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
   // Screen 2: Full-Screen Live Nepal Map BEHIND the Translucent Candy Crush Board
   return (
     <div className="relative h-full w-full bg-[#101c18] text-white flex flex-col overflow-hidden">
-      {/* Full-Viewport Background Map Layer (Always live & interactive!) */}
+      {/* Full-Viewport Background Map Layer (Live behind board & clear during Win or Map Peek!) */}
       <div className="absolute inset-0 z-0 pointer-events-auto">
         <RouteMap
           district={district}
@@ -1291,60 +1310,74 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
           onPlayNextLevel={nextStage}
           onMapError={setMapStatus}
         />
-        {/* Subtle edge vignette only when playing so map roads remain crisp behind & around the board */}
-        {!won && (
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-black/15 to-black/55" />
+        {/* Rich Royal Sugar Kingdom translucent veil while playing so glossy candies pop sharply */}
+        {!won && !mapPeek && (
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(69,22,126,0.82)_0%,rgba(28,10,60,0.88)_65%,rgba(14,4,34,0.92)_100%)]" />
         )}
       </div>
 
-      {/* Slim Top Header */}
-      <header className="relative z-20 shrink-0 flex items-center justify-between gap-3 px-3 md:px-6 py-2.5 bg-gradient-to-r from-[#5d218a]/90 via-[#9b2b7b]/85 to-[#5d218a]/90 backdrop-blur-md border-b-2 border-amber-300/80 shadow-lg">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Slim Royal Top Header */}
+      <header className="relative z-20 shrink-0 flex items-center justify-between gap-2 px-3 md:px-5 py-1.5 bg-gradient-to-r from-[#4b187a]/95 via-[#88216c]/90 to-[#4b187a]/95 backdrop-blur-md border-b border-amber-300/60 shadow-lg">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={handleBackToSelect}
-            className="p-2 rounded-xl bg-black/30 hover:bg-black/50 transition-colors cursor-pointer shrink-0"
+            className="p-1.5 rounded-xl bg-black/30 hover:bg-black/50 transition-colors cursor-pointer shrink-0"
             aria-label="जिल्ला छनोटमा फर्कनुहोस्"
           >
-            <ArrowLeft size={18} />
+            <ArrowLeft size={17} />
           </button>
           <div className="min-w-0">
-            <div className="font-black text-base md:text-lg leading-tight truncate">
-              यात्रा क्रश · <span className="text-amber-200">{district.ne} → काठमाडौं</span>
+            <div className="font-black text-sm md:text-base leading-tight truncate">
+              यात्रा क्रश · <span className="text-amber-200">{district.ne}</span>
             </div>
-            <div className="text-[11px] text-purple-100/90 truncate">
+            <div className="text-[10px] text-purple-100/90 truncate">
               चरण {level}/100 · {difficultyLabel}
               {currentCp ? ` · ${currentCp.name}` : ''}
-              {loadingRoute ? ' · नक्सा लोड हुँदैछ…' : ''}
+              {loadingRoute ? ' · नक्सा लोड…' : ''}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!won && (
+            <button
+              type="button"
+              onClick={() => setMapPeek((v) => !v)}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                mapPeek
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-black/30 hover:bg-black/50 text-sky-200'
+              }`}
+              title="सडक नक्सा हेर्नुहोस्"
+            >
+              <MapIcon size={14} />
+              <span className="hidden xs:inline">{mapPeek ? 'बोर्ड' : 'नक्सा'}</span>
+            </button>
+          )}
           <button
             onClick={() => setShowShop((v) => !v)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/30 hover:bg-black/50 text-amber-200 text-xs font-bold cursor-pointer"
+            className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-black/30 hover:bg-black/50 text-amber-200 text-xs font-bold cursor-pointer"
             title="स्टार पसल"
           >
             <ShoppingBag size={14} />
-            <span className="hidden sm:inline">पसल</span>
           </button>
-          <div className="flex items-center gap-1.5 rounded-xl bg-black/35 px-3 py-1.5 text-amber-300 text-sm font-black tabular-nums">
-            <Star size={15} fill="currentColor" />
+          <div className="flex items-center gap-1 rounded-xl bg-black/35 px-2.5 py-1.5 text-amber-300 text-xs font-black tabular-nums">
+            <Star size={14} fill="currentColor" />
             <span>{stars}</span>
           </div>
           <button
             onClick={toggleMute}
-            className="p-2 rounded-xl bg-black/30 hover:bg-black/50 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl bg-black/30 hover:bg-black/50 transition-colors cursor-pointer"
             aria-label={muted ? 'आवाज खोल्नुहोस्' : 'आवाज बन्द गर्नुहोस्'}
           >
-            {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           </button>
         </div>
       </header>
 
       {/* Star Shop Popover */}
       {showShop && (
-        <div className="fixed right-3 top-16 z-[650] w-72 rounded-2xl bg-[#240f44]/95 backdrop-blur-xl border-2 border-amber-300/70 p-4 shadow-2xl">
+        <div className="fixed right-3 top-14 z-[650] w-72 rounded-2xl bg-[#240f44]/95 backdrop-blur-xl border-2 border-amber-300/70 p-4 shadow-2xl">
           <div className="flex items-center justify-between mb-3">
             <span className="font-black text-amber-300 text-sm">स्टार पसल ({stars} ⭐)</span>
             <button
@@ -1388,15 +1421,28 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
         </div>
       )}
 
-      {/* Playing Overlay: Floating Translucent HUD + Glass Candy Crush Board over Live Map */}
-      {!won && (
-        <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-between px-2.5 sm:px-6 py-2.5 sm:py-3 pointer-events-none">
-          {/* Top HUD */}
-          <div className="pointer-events-auto w-full max-w-[520px] shrink-0 rounded-2xl bg-[#230e44]/78 backdrop-blur-md border border-pink-200/30 px-3.5 py-2.5 shadow-xl">
-            <div className="flex items-center justify-between gap-2 mb-2">
+      {/* Map Peek Floating Return Pill */}
+      {!won && mapPeek && (
+        <div className="pointer-events-none absolute inset-x-3 bottom-4 z-[600] flex justify-center">
+          <button
+            type="button"
+            onClick={() => setMapPeek(false)}
+            className="pointer-events-auto px-5 py-2.5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 font-black text-sm shadow-2xl border-2 border-white cursor-pointer"
+          >
+            🍬 खेलमा फर्कनुहोस्
+          </button>
+        </div>
+      )}
+
+      {/* Playing Overlay: Slim HUD + Large Responsive Candy Crush Board */}
+      {!won && !mapPeek && (
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-between px-2 sm:px-4 py-1.5 sm:py-2 pointer-events-none">
+          {/* Compact Candy Objective & Moves HUD */}
+          <div className="pointer-events-auto w-full max-w-[560px] shrink-0 rounded-2xl bg-[#240b49]/88 backdrop-blur-md border border-pink-300/35 px-3 py-1.5 shadow-xl">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
               <div className="min-w-0 flex items-center gap-2">
                 {levelConfig.mode === 'collect' || levelConfig.mode === 'both' ? (
-                  <div className="w-7 h-7 shrink-0">
+                  <div className="w-6 h-6 shrink-0">
                     <CandySVG piece={{ id: 0, color: levelConfig.targetColor, special: 'none' }} />
                   </div>
                 ) : null}
@@ -1405,12 +1451,12 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="px-2.5 py-1 rounded-xl bg-amber-300 text-slate-950 font-black text-xs sm:text-sm tabular-nums shadow">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="px-2.5 py-0.5 rounded-lg bg-amber-300 text-slate-950 font-black text-xs tabular-nums shadow">
                   {score.toLocaleString()}
                 </div>
                 <div
-                  className={`px-3 py-1 rounded-xl font-black text-xs sm:text-sm tabular-nums shadow ${
+                  className={`px-2.5 py-0.5 rounded-lg font-black text-xs tabular-nums shadow ${
                     moves <= 5 ? 'bg-rose-500 text-white animate-pulse' : 'bg-pink-500 text-white'
                   }`}
                 >
@@ -1419,8 +1465,8 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
               </div>
             </div>
 
-            {/* 3-Star Progress Bar */}
-            <div className="relative h-3.5 rounded-full bg-[#140729]/85 border border-white/20 overflow-visible">
+            {/* 3-Star Sugar Progress Bar */}
+            <div className="relative h-2.5 rounded-full bg-[#120526]/90 border border-white/20 overflow-visible">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 transition-all duration-300"
                 style={{ width: `${scorePct}%` }}
@@ -1436,8 +1482,8 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                   style={{ left: `${s.pct}%` }}
                 >
                   <Star
-                    size={15}
-                    className={s.reached ? 'text-amber-300 drop-shadow-[0_0_6px_rgba(253,224,71,0.9)]' : 'text-white/35'}
+                    size={13}
+                    className={s.reached ? 'text-amber-300 drop-shadow-[0_0_6px_rgba(253,224,71,0.95)]' : 'text-white/35'}
                     fill={s.reached ? 'currentColor' : 'none'}
                   />
                 </div>
@@ -1445,15 +1491,15 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             </div>
           </div>
 
-          {/* Active Booster Hint Pill */}
+          {/* Active Booster Hint Banner */}
           {booster && (
-            <div className="pointer-events-auto mb-1 px-4 py-1.5 rounded-full bg-amber-300 text-slate-950 font-black text-xs shadow-lg flex items-center gap-2">
+            <div className="pointer-events-auto my-0.5 px-3.5 py-1 rounded-full bg-amber-300 text-slate-950 font-black text-xs shadow-lg flex items-center gap-2">
               <span>
                 {booster === 'hammer'
                   ? '🔨 हथौडा तयार छ — फोड्ने मिठाईमा टच गर्नुहोस्'
                   : booster === 'bomb'
-                  ? '💣 बम तयार छ — ३×३ क्षेत्र फोड्न मिठाईमा टच गर्नुहोस्'
-                  : '🚀 रकेट तयार छ — पङ्क्ति र स्तम्भ उडाउन टच गर्नुहोस्'}
+                  ? '💣 बम तयार छ — ३×३ क्षेत्र फोड्न टच गर्नुहोस्'
+                  : '🚀 रकेट तयार छ — पङ्क्ति/स्तम्भ उडाउन टच गर्नुहोस्'}
               </span>
               <button
                 type="button"
@@ -1465,16 +1511,67 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             </div>
           )}
 
-          {/* 8x8 Translucent Candy Crush Board (Live Map shines behind it!) */}
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center py-1.5">
+          {/* Full-Presence 8x8 Royal Candy Crush Board */}
+          <div className="flex-1 min-h-0 w-full flex items-center justify-center py-1">
             <div
-              className={`pointer-events-auto relative w-[min(94vw,480px,calc(100dvh-18rem))] max-w-full aspect-square p-2 sm:p-2.5 rounded-[26px] bg-[#2a124e]/58 backdrop-blur-[2px] border-[4px] ${
+              className={`pointer-events-auto relative w-[min(97vw,560px,calc(100dvh-10.4rem))] max-w-full aspect-square p-1.5 sm:p-2 rounded-[22px] bg-gradient-to-b from-[#341463]/95 to-[#1f0a3f]/95 border-[3.5px] ${
                 booster ? 'border-emerald-300 ring-4 ring-amber-300/60' : 'border-amber-300/90'
-              } shadow-[0_16px_42px_rgba(0,0,0,0.58),inset_0_2px_10px_rgba(255,255,255,0.22)] ${
+              } shadow-[0_18px_46px_rgba(0,0,0,0.68),inset_0_2px_12px_rgba(255,255,255,0.22)] ${
                 boardShaking ? 'animate-board-shake' : ''
               }`}
             >
-              <div className="grid grid-cols-8 grid-rows-8 gap-[3px] sm:gap-1 w-full h-full">
+              <div
+                ref={gridRef}
+                role="grid"
+                style={{ touchAction: 'none' }}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (resolving || won || lost || sugarCrushing) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const col = Math.max(0, Math.min(7, Math.floor(((e.clientX - rect.left) / rect.width) * 8)));
+                  const row = Math.max(0, Math.min(7, Math.floor(((e.clientY - rect.top) / rect.height) * 8)));
+                  const idx = row * 8 + col;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {}
+                  dragRef.current = { index: idx, x: e.clientX, y: e.clientY, fired: false };
+                }}
+                onPointerMove={(e) => {
+                  const drag = dragRef.current;
+                  if (!drag || drag.fired || resolving || won || lost || sugarCrushing || booster) return;
+                  const dx = e.clientX - drag.x;
+                  const dy = e.clientY - drag.y;
+                  if (Math.hypot(dx, dy) < 11) return;
+
+                  drag.fired = true;
+                  const r = Math.floor(drag.index / 8);
+                  const c = drag.index % 8;
+                  let target = -1;
+                  if (Math.abs(dx) > Math.abs(dy)) {
+                    if (dx > 0 && c < 7) target = drag.index + 1;
+                    else if (dx < 0 && c > 0) target = drag.index - 1;
+                  } else {
+                    if (dy > 0 && r < 7) target = drag.index + 8;
+                    else if (dy < 0 && r > 0) target = drag.index - 8;
+                  }
+                  if (target >= 0) {
+                    void performSwap(drag.index, target);
+                  }
+                }}
+                onPointerUp={() => {
+                  if (dragRef.current && !dragRef.current.fired) {
+                    const clicked = dragRef.current.index;
+                    dragRef.current = null;
+                    handleCellClick(clicked);
+                    return;
+                  }
+                  dragRef.current = null;
+                }}
+                onPointerCancel={() => {
+                  dragRef.current = null;
+                }}
+                className="grid grid-cols-8 grid-rows-8 gap-[2.5px] sm:gap-1 w-full h-full touch-none select-none cursor-pointer"
+              >
                 {board.map((piece, idx) => {
                   const isSelected = selected === idx;
                   const isInvalid = invalidPair?.includes(idx);
@@ -1482,78 +1579,35 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                   const jellyLayers = jelly[idx] || 0;
                   const isDarkTile = (Math.floor(idx / 8) + (idx % 8)) % 2 === 1;
 
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      data-candy-index={idx}
-                      onContextMenu={(e) => e.preventDefault()}
-                      onPointerDown={(e) => {
-                        if (resolving || won || lost || sugarCrushing) return;
-                        e.preventDefault();
-                        try {
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                        } catch {}
-                        dragRef.current = { index: idx, x: e.clientX, y: e.clientY, fired: false };
-                      }}
-                      onPointerMove={(e) => {
-                        const drag = dragRef.current;
-                        if (!drag || drag.fired || resolving || won || lost || sugarCrushing || booster) return;
-                        const dx = e.clientX - drag.x;
-                        const dy = e.clientY - drag.y;
-                        if (Math.hypot(dx, dy) < 18) return;
+                  let swapTransform = '';
+                  if (swappingPair) {
+                    if (swappingPair.a === idx) {
+                      swapTransform = `translate(${swappingPair.dx * 105}%, ${swappingPair.dy * 105}%)`;
+                    } else if (swappingPair.b === idx) {
+                      swapTransform = `translate(${-swappingPair.dx * 105}%, ${-swappingPair.dy * 105}%)`;
+                    }
+                  }
 
-                        drag.fired = true;
-                        suppressNextClickRef.current = true;
-                        const r = Math.floor(drag.index / 8);
-                        const c = drag.index % 8;
-                        let target = -1;
-                        if (Math.abs(dx) > Math.abs(dy)) {
-                          if (dx > 0 && c < 7) target = drag.index + 1;
-                          else if (dx < 0 && c > 0) target = drag.index - 1;
-                        } else {
-                          if (dy > 0 && r < 7) target = drag.index + 8;
-                          else if (dy < 0 && r > 0) target = drag.index - 8;
-                        }
-                        if (target >= 0) {
-                          void performSwap(drag.index, target);
-                        }
-                      }}
-                      onPointerUp={() => {
-                        if (dragRef.current && !dragRef.current.fired) {
-                          const clicked = dragRef.current.index;
-                          dragRef.current = null;
-                          suppressNextClickRef.current = true;
-                          handleCellClick(clicked);
-                          return;
-                        }
-                        dragRef.current = null;
-                      }}
-                      onPointerCancel={() => {
-                        dragRef.current = null;
-                      }}
-                      onClick={() => {
-                        if (suppressNextClickRef.current) {
-                          suppressNextClickRef.current = false;
-                          return;
-                        }
-                        handleCellClick(idx);
-                      }}
-                      className={`relative rounded-xl flex items-center justify-center transition-transform duration-150 touch-none select-none cursor-pointer ${
-                        isDarkTile ? 'bg-[#2a144c]/58' : 'bg-[#41236e]/52'
-                      } border border-white/20 shadow-[inset_0_1px_3px_rgba(255,255,255,0.22)] ${
-                        isSelected ? 'ring-3 ring-amber-300 scale-92 brightness-125 z-10' : ''
-                      } ${isInvalid ? 'animate-invalid-shake ring-2 ring-rose-400' : ''} ${
-                        booster ? 'hover:ring-2 hover:ring-amber-300 hover:scale-95 cursor-crosshair' : ''
-                      }`}
+                  return (
+                    <div
+                      key={idx}
+                      role="gridcell"
+                      data-candy-index={idx}
                       aria-label={`टायल ${idx + 1}`}
+                      className={`pointer-events-none relative rounded-xl flex items-center justify-center transition-transform duration-100 select-none ${
+                        isDarkTile ? 'bg-[#361666]/85' : 'bg-[#522491]/78'
+                      } border border-white/15 shadow-[inset_0_1px_4px_rgba(255,255,255,0.2)] ${
+                        isSelected ? 'ring-3 ring-amber-300 scale-94 brightness-125 z-10' : ''
+                      } ${isInvalid ? 'animate-invalid-shake ring-2 ring-rose-400' : ''} ${
+                        booster ? 'ring-1 ring-amber-300/40' : ''
+                      }`}
                     >
                       {jellyLayers > 0 && (
                         <span
-                          className={`pointer-events-none absolute inset-[2px] rounded-[10px] border-2 ${
+                          className={`pointer-events-none absolute inset-[2px] rounded-[9px] border-2 ${
                             jellyLayers === 2
-                              ? 'border-pink-200 bg-pink-400/45 shadow-[inset_0_0_10px_rgba(255,255,255,0.85)]'
-                              : 'border-cyan-100/85 bg-cyan-300/30 shadow-[inset_0_0_6px_rgba(255,255,255,0.65)]'
+                              ? 'border-pink-200 bg-pink-400/50 shadow-[inset_0_0_10px_rgba(255,255,255,0.9)]'
+                              : 'border-cyan-100/90 bg-cyan-300/35 shadow-[inset_0_0_6px_rgba(255,255,255,0.7)]'
                           }`}
                         />
                       )}
@@ -1561,6 +1615,10 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                       {piece && (
                         <div
                           key={piece.id}
+                          style={{
+                            transform: swapTransform || undefined,
+                            transition: swapTransform ? 'transform 85ms cubic-bezier(0.22, 1, 0.36, 1)' : undefined,
+                          }}
                           className={`w-full h-full flex items-center justify-center ${
                             isHint ? 'animate-candy-hint' : ''
                           }`}
@@ -1568,7 +1626,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                           <CandySVG piece={piece} />
                         </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1584,8 +1642,8 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             </div>
           </div>
 
-          {/* Bottom Boosters Bar */}
-          <div className="pointer-events-auto w-full max-w-[520px] shrink-0 flex items-center justify-between gap-2 rounded-2xl bg-[#230e44]/82 backdrop-blur-md border border-white/20 px-3 py-2 shadow-lg">
+          {/* Slim Bottom Boosters Bar */}
+          <div className="pointer-events-auto w-full max-w-[560px] shrink-0 flex items-center justify-between gap-2 rounded-2xl bg-[#240b49]/90 backdrop-blur-md border border-white/20 px-2.5 py-1.5 shadow-lg">
             <div className="flex items-center gap-1.5 overflow-x-auto">
               <button
                 type="button"
@@ -1597,7 +1655,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                   }
                   setBooster(booster === 'hammer' ? null : 'hammer');
                 }}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                   booster === 'hammer'
                     ? 'bg-amber-400 text-slate-950 ring-2 ring-white'
                     : inventory.hammer <= 0
@@ -1605,7 +1663,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                     : 'bg-white/10 hover:bg-white/20 text-white'
                 }`}
               >
-                <Hammer size={14} />
+                <Hammer size={13} />
                 <span>हथौडा {inventory.hammer}</span>
               </button>
               <button
@@ -1618,7 +1676,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                   }
                   setBooster(booster === 'bomb' ? null : 'bomb');
                 }}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                   booster === 'bomb'
                     ? 'bg-amber-400 text-slate-950 ring-2 ring-white'
                     : inventory.bomb <= 0
@@ -1626,7 +1684,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                     : 'bg-white/10 hover:bg-white/20 text-white'
                 }`}
               >
-                <Bomb size={14} />
+                <Bomb size={13} />
                 <span>बम {inventory.bomb}</span>
               </button>
               <button
@@ -1639,7 +1697,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                   }
                   setBooster(booster === 'rocket' ? null : 'rocket');
                 }}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                   booster === 'rocket'
                     ? 'bg-amber-400 text-slate-950 ring-2 ring-white'
                     : inventory.rocket <= 0
@@ -1647,12 +1705,12 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                     : 'bg-white/10 hover:bg-white/20 text-white'
                 }`}
               >
-                <Rocket size={14} />
+                <Rocket size={13} />
                 <span>रकेट {inventory.rocket}</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={handleShuffleBoard}
                 disabled={resolving || won || lost}
@@ -1660,7 +1718,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                 title="बोर्ड मिलाउनुहोस्"
                 aria-label="बोर्ड मिलाउनुहोस्"
               >
-                <Shuffle size={16} />
+                <Shuffle size={15} />
               </button>
               <button
                 onClick={() => {
@@ -1670,7 +1728,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
                 title="फेरि सुरु गर्नुहोस्"
                 aria-label="फेरि सुरु गर्नुहोस्"
               >
-                <RefreshCw size={16} />
+                <RefreshCw size={15} />
               </button>
             </div>
           </div>

@@ -358,6 +358,297 @@ export function createInitialQuizState(
   };
 }
 
+export interface ChangaChetState {
+  strings: [number, number];
+  positions: [number, number];
+  wind: number;
+  round: number;
+  turn: number;
+  lastMove: { seat: number; action: 'pull' | 'loose' | 'cut' | 'dodge'; dmg: number; text: string } | null;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialChangaChetState(): ChangaChetState {
+  return {
+    strings: [100, 100],
+    positions: [36, 64],
+    wind: 1,
+    round: 1,
+    turn: 0,
+    lastMove: null,
+    winnerSeat: null,
+    lastEvent: 'चङ्गा उडाउनुहोस्! हावाको वेग हेरेर झट्का वा ढिल दिनुहोस्।',
+  };
+}
+
+export interface DandiBiyoState {
+  round: number;
+  maxRounds: number;
+  scores: [number, number];
+  turn: number;
+  lastShot: { seat: number; flipQuality: number; strikeQuality: number; distance: number } | null;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialDandiBiyoState(): DandiBiyoState {
+  return {
+    round: 1,
+    maxRounds: 5,
+    scores: [0, 0],
+    turn: 0,
+    lastShot: null,
+    winnerSeat: null,
+    lastEvent: 'डन्डी बियो सुरु! बियो उछालेर ठीक समयमा प्रहार गर्नुहोस्।',
+  };
+}
+
+export interface GattiState {
+  levels: [number, number];
+  scores: [number, number];
+  round: number;
+  turn: number;
+  lastAttempt: { seat: number; level: number; cleared: boolean; scoreGain: number } | null;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialGattiState(): GattiState {
+  return {
+    levels: [1, 1],
+    scores: [0, 0],
+    round: 1,
+    turn: 0,
+    lastAttempt: null,
+    winnerSeat: null,
+    lastEvent: 'गट्टी सुरु! पहिले चरण १ (एक-एक गट्टी समेट्ने) खेल्नुहोस्।',
+  };
+}
+
+export type Suit29 = 'S' | 'H' | 'D' | 'C';
+export interface Card29 {
+  suit: Suit29;
+  rank: 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14; // 11=J, 12=Q, 13=K, 14=A
+}
+
+export interface TwentyNineState {
+  round: number;
+  dealerSeat: number;
+  hands: Card29[][];
+  phase: 'bid' | 'trump_pick' | 'play' | 'round_summary' | 'finished';
+  turn: number;
+  bids: (number | 'pass' | null)[];
+  highBid: number;
+  bidderSeat: number | null;
+  trumpSuit: Suit29 | null;
+  trumpRevealed: boolean;
+  trick: { seat: number; card: Card29 }[];
+  lastTrick: { seat: number; card: Card29 }[];
+  lastTrickWinner: number | null;
+  cardPoints: [number, number];
+  teamScores: [number, number];
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createTwentyNineHands(seed = Date.now()): Card29[][] {
+  const suits: Suit29[] = ['S', 'H', 'D', 'C'];
+  const ranks: Card29['rank'][] = [7, 8, 9, 10, 11, 12, 13, 14];
+  const deck: Card29[] = [];
+  for (const suit of suits) {
+    for (const rank of ranks) deck.push({ suit, rank });
+  }
+  let s = Math.floor(seed % 2147483647) || 123456;
+  const rnd = () => {
+    s = (s * 48271) % 2147483647;
+    return s / 2147483647;
+  };
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return [deck.slice(0, 8), deck.slice(8, 16), deck.slice(16, 24), deck.slice(24, 32)];
+}
+
+export function createInitialTwentyNineState(now = Date.now()): TwentyNineState {
+  return {
+    round: 1,
+    dealerSeat: 0,
+    hands: createTwentyNineHands(now),
+    phase: 'bid',
+    turn: 1,
+    bids: [null, null, null, null],
+    highBid: 15,
+    bidderSeat: null,
+    trumpSuit: null,
+    trumpRevealed: false,
+    trick: [],
+    lastTrick: [],
+    lastTrickWinner: null,
+    cardPoints: [0, 0],
+    teamScores: [0, 0],
+    winnerSeat: null,
+    lastEvent: 'चरण १ · सुरुका ४ पत्ती हेरेर १६–२८ बीच बोल (Bid) लगाउनुहोस्!',
+  };
+}
+
+export interface CheckersState {
+  board: number[]; // 64 cells: 0 empty, 1/-1 man, 2/-2 king
+  turn: number;
+  mustContinueFrom: number | null;
+  captures: [number, number];
+  lastMove: { from: number; to: number; jumped: number[] } | null;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialCheckersState(): CheckersState {
+  const board = Array(64).fill(0);
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if ((r + c) % 2 === 1) {
+        if (r < 3) board[r * 8 + c] = -1;
+        else if (r > 4) board[r * 8 + c] = 1;
+      }
+    }
+  }
+  return {
+    board,
+    turn: 0,
+    mustContinueFrom: null,
+    captures: [0, 0],
+    lastMove: null,
+    winnerSeat: null,
+    lastEvent: 'चेकर्स सुरु भयो — रातो गोटीको पालो।',
+  };
+}
+
+export interface AksharKhelState {
+  questionIds: number[];
+  currentQ: number;
+  phase: 'question' | 'reveal' | 'finished';
+  scores: number[];
+  answers: Record<string, { choiceIdx: number; correct: boolean; points: number }>[];
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialAksharKhelState(playerCount = 2, now = Date.now()): AksharKhelState {
+  const count = Math.max(1, Math.min(2, playerCount));
+  const pool = Array.from({ length: 24 }, (_, i) => i);
+  let s = Math.floor(now % 2147483647) || 4321;
+  for (let i = pool.length - 1; i > 0; i--) {
+    s = (s * 48271) % 2147483647;
+    const j = s % (i + 1);
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const questionIds = pool.slice(0, 10);
+  return {
+    questionIds,
+    currentQ: 0,
+    phase: 'question',
+    scores: Array.from({ length: count }, () => 0),
+    answers: questionIds.map(() => ({})),
+    winnerSeat: null,
+    lastEvent: 'अक्षर खेल सुरु भयो — चित्र हेरेर सही नेपाली अक्षर वा शब्द छान्नुहोस्!',
+  };
+}
+
+export interface HisabProblem {
+  a: number;
+  b: number;
+  op: '+' | '-' | '×';
+  ans: number;
+  options: number[];
+  emoji: string;
+}
+
+export interface HisabDaudState {
+  problems: HisabProblem[];
+  currentQ: number;
+  phase: 'question' | 'reveal' | 'finished';
+  positions: number[];
+  scores: number[];
+  answers: Record<string, { choiceIdx: number; correct: boolean; points: number }>[];
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialHisabDaudState(playerCount = 2, now = Date.now()): HisabDaudState {
+  const count = Math.max(1, Math.min(2, playerCount));
+  const emojis = ['🍎', '🥭', '🍌', '🍊', '⭐', '🦋', '🌸', '🍓', '🧸', '🎈'];
+  let s = Math.floor(now % 2147483647) || 9876;
+  const rnd = () => {
+    s = (s * 48271) % 2147483647;
+    return s;
+  };
+  const problems: HisabProblem[] = [];
+  for (let i = 0; i < 10; i++) {
+    const mode = i < 4 ? '+' : i < 7 ? '-' : '×';
+    let a = 1 + (rnd() % 9);
+    let b = 1 + (rnd() % 9);
+    if (mode === '-' && b > a) [a, b] = [b, a];
+    if (mode === '×') {
+      a = 2 + (rnd() % 7);
+      b = 2 + (rnd() % 6);
+    }
+    const ans = mode === '+' ? a + b : mode === '-' ? a - b : a * b;
+    const opts = new Set<number>([ans]);
+    while (opts.size < 4) {
+      const delta = (rnd() % 7) - 3;
+      const cand = Math.max(0, ans + (delta === 0 ? 4 : delta));
+      opts.add(cand);
+    }
+    const arr = Array.from(opts);
+    for (let k = arr.length - 1; k > 0; k--) {
+      const j = rnd() % (k + 1);
+      [arr[k], arr[j]] = [arr[j], arr[k]];
+    }
+    problems.push({ a, b, op: mode, ans, options: arr, emoji: emojis[i % emojis.length] });
+  }
+  return {
+    problems,
+    currentQ: 0,
+    phase: 'question',
+    positions: Array.from({ length: count }, () => 0),
+    scores: Array.from({ length: count }, () => 0),
+    answers: problems.map(() => ({})),
+    winnerSeat: null,
+    lastEvent: 'हिसाब दौड सुरु! सगरमाथा पुग्न छिटो र सही उत्तर दिनुहोस्!',
+  };
+}
+
+export interface NepalKhojState {
+  cards: { id: number; pairId: string; flipped: boolean; matchedBy: number | null }[];
+  turn: number;
+  scores: [number, number];
+  flippedIndices: number[];
+  lastFact: string;
+  winnerSeat: number | null;
+  lastEvent: string;
+}
+
+export function createInitialNepalKhojState(now = Date.now()): NepalKhojState {
+  const pairIds = ['danphe', 'gurans', 'sagarmatha', 'gainda', 'lumbini', 'sarangi', 'dhaka', 'khukuri'];
+  const raw = [...pairIds, ...pairIds];
+  let s = Math.floor(now % 2147483647) || 5555;
+  for (let i = raw.length - 1; i > 0; i--) {
+    s = (s * 48271) % 2147483647;
+    const j = s % (i + 1);
+    [raw[i], raw[j]] = [raw[j], raw[i]];
+  }
+  return {
+    cards: raw.map((pairId, idx) => ({ id: idx, pairId, flipped: false, matchedBy: null })),
+    turn: 0,
+    scores: [0, 0],
+    flippedIndices: [],
+    lastFact: 'नेपालका प्रसिद्ध प्रतीकहरूको जोडा मिलाएर ज्ञान बटुल्नुहोस्!',
+    winnerSeat: null,
+    lastEvent: 'नेपाल खोज सुरु भयो — पहिलो कार्ड पल्टाउनुहोस्!',
+  };
+}
+
 export function buildRoomInitialState(gameType: GameType, maxPlayers: number, now = Date.now()): Record<string, unknown> {
   if (gameType === 'pasa_ludo') {
     return createInitialPasaLudoState(maxPlayers) as unknown as Record<string, unknown>;
@@ -376,6 +667,30 @@ export function buildRoomInitialState(gameType: GameType, maxPlayers: number, no
   }
   if (gameType === 'quiz') {
     return createInitialQuizState(maxPlayers, 'mixed', now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'changa_chet') {
+    return createInitialChangaChetState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'dandi_biyo') {
+    return createInitialDandiBiyoState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'gatti') {
+    return createInitialGattiState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'twenty_nine') {
+    return createInitialTwentyNineState(now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'checkers') {
+    return createInitialCheckersState() as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'akshar_khel') {
+    return createInitialAksharKhelState(maxPlayers, now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'hisab_daud') {
+    return createInitialHisabDaudState(maxPlayers, now) as unknown as Record<string, unknown>;
+  }
+  if (gameType === 'nepal_khoj') {
+    return createInitialNepalKhojState(now) as unknown as Record<string, unknown>;
   }
   return createInitialCarromState(maxPlayers) as unknown as Record<string, unknown>;
 }

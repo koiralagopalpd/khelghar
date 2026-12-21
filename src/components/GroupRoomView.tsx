@@ -138,7 +138,7 @@ const QUICK_REPLIES = [
   'सुरु गरौँ!',
 ];
 
-const GROUP_GAMES = GAMES_CATALOG.filter((g) => g.id !== 'yatra');
+const GROUP_GAMES = GAMES_CATALOG.filter((g) => g.playerCounts.some((c) => c >= 2));
 const GROUP_REACTIONS = ['❤️', '🔥', '😂', '👍', '🙏'] as const;
 
 interface RichGroupMediaMeta {

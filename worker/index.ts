@@ -101,7 +101,7 @@ function normalizePrivateChatMime(raw:string):string{
  if(!base||ACTIVE_CONTENT_TYPES.has(base)||base.includes("svg")||base.includes("html"))return"application/octet-stream";
  return String(raw||"application/octet-stream").slice(0,160);
 }
-const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","changa_chet","dandi_biyo","gatti","twenty_nine","checkers","akshar_khel","hisab_daud","nepal_khoj","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 function sanitizeWallpaperCssInput(raw:unknown):string{
  const s=String(raw||"").replace(/[\r\n\t]+/g," ").trim().slice(0,400);
  if(!s||/[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s))return"linear-gradient(180deg,#0E141B 0%,#12202E 100%)";
@@ -562,16 +562,24 @@ function groupGameTitleNe(gameType:string){
  if(gameType==="pasa_ludo")return "लुडो";
  if(gameType==="snake_ladder")return "सर्प र सिँढी";
  if(gameType==="bagh_chal")return "बाघचाल";
- if(gameType==="carrom")return "क्यारम";
+ if(gameType==="carrom")return "क्याराम";
  if(gameType==="tayal_chal")return "टायलचाल";
  if(gameType==="call_break")return "कॉल ब्रेक";
  if(gameType==="quiz")return "हाजिरी जवाफ";
+ if(gameType==="changa_chet")return "चङ्गा चेट";
+ if(gameType==="dandi_biyo")return "डन्डी बियो";
+ if(gameType==="gatti")return "गट्टी";
+ if(gameType==="twenty_nine")return "२९ तास";
+ if(gameType==="checkers")return "चेकर्स";
+ if(gameType==="akshar_khel")return "अक्षर खेल";
+ if(gameType==="hisab_daud")return "हिसाब दौड";
+ if(gameType==="nepal_khoj")return "नेपाल खोज";
  return gameType||"खेल";
 }
 function isValidGroupGamePlayerCount(gameType:string,count:number){
- if(gameType==="bagh_chal"||gameType==="tayal_chal"||gameType==="snake_ladder")return count===2;
+ if(["bagh_chal","tayal_chal","snake_ladder","changa_chet","dandi_biyo","gatti","checkers","akshar_khel","hisab_daud","nepal_khoj"].includes(gameType))return count===2;
  if(gameType==="carrom")return count===2||count===4;
- if(gameType==="call_break")return count===4;
+ if(gameType==="call_break"||gameType==="twenty_nine")return count===4;
  if(gameType==="quiz")return count>=2&&count<=4;
  return count>=2&&count<=4;
 }
@@ -1793,7 +1801,7 @@ export default {
         familyContext,
         savedNotes.length?"सम्झिएका मुख्य कुरा:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार मायालु र सुरक्षित दाइ/दिदी वा साथीझैँ व्यवहार गर। गोप्य विवरण (पासवर्ड, ठेगाना, फोन) नसोध।":"यो वयस्क मोड हो। मिल्ने साथीको सहज र आत्मीय शैलीमा कुरा गर।",
-        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, snake_ladder, call_break, quiz, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
+        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, snake_ladder, call_break, quiz, yatra, changa_chet, dandi_biyo, gatti, twenty_nine, baghchal_puzzle, checkers, akshar_khel, hisab_daud, nepal_khoj, rang_aakar। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
         memoryEnabled?"स्थायी महत्वपूर्ण जानकारी (नाम, रुचि, लक्ष्य) बताए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख।":"",
         "नजानेको कुरा बनावटी नभन।"
       ].filter(Boolean).join("\n");
@@ -1809,7 +1817,7 @@ export default {
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
       if(!rawAnswer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
-      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","snake_ladder","call_break","quiz","yatra"]);
+      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","snake_ladder","call_break","quiz","yatra","changa_chet","dandi_biyo","gatti","twenty_nine","baghchal_puzzle","checkers","akshar_khel","hisab_daud","nepal_khoj","rang_aakar"]);
       const gameMatch=rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame=gameMatch&&validGames.has(gameMatch[1].toLowerCase())?gameMatch[1].toLowerCase():"";
       const memMatch=rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -2140,7 +2148,7 @@ export default {
       const gameType=String(b.gameType||"");
       const existingRoomId=String(b.existingRoomId||"").trim();
       const requireInChat=!existingRoomId||b.requireInChat===true;
-      const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","quiz"];
+      const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","quiz","changa_chet","dandi_biyo","gatti","checkers","akshar_khel","hisab_daud","nepal_khoj"];
       if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
       if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({error:"यो साथीसँग खेल अनुरोध पठाउन मिल्दैन।"},403);
       const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
@@ -2671,7 +2679,7 @@ export default {
         if(req.method==="POST"){
           if(!appFeatures.gamesEnabled)return json({error:"खेल कोठा सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
           const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
-          const input=body.room||body;const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"];
+          const input=body.room||body;const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","changa_chet","dandi_biyo","gatti","twenty_nine","checkers","akshar_khel","hisab_daud","nepal_khoj"];
           if(!input||! /^[A-Z0-9]{6}$/.test(String(input.id||""))||input.roomCode!==input.id||!allowedGames.includes(input.gameType)||input.status!=="waiting"||!Number.isInteger(input.maxPlayers)||input.maxPlayers<2||input.maxPlayers>4||!Array.isArray(input.playerUids)||input.playerUids.length!==1||input.playerUids[0]!==user.uid||!Array.isArray(input.players)||input.players.length!==1||input.players[0].uid!==user.uid||input.players[0].seatIndex!==0||!input.gameState||typeof input.gameState!=="object")return json({error:"Invalid room creation data"},400);
           const host=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!host)return json({error:"Profile setup required"},409);
           const room={...input,hostUid:user.uid,hostName:host.display_name,players:[{uid:user.uid,username:host.username,displayName:host.display_name,avatarColor:host.avatar_color,seatIndex:0}],playerUids:[user.uid],currentTurnSeat:0,winnerUid:"",winnerName:"",moveCount:0,createdAt:now,updatedAt:now};
@@ -2684,7 +2692,7 @@ export default {
       if(table==="scoreClaims"&&req.method==="POST"){
         const claim=body.claim||body;if(!claim||claim.uid!==user.uid)return json({error:"Forbidden"},403);
         const claimId=String(claim.id||"").trim(),gameType=String(claim.gameType||"").trim();
-        const allowedGames=new Set(["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"]);
+        const allowedGames=new Set(["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","yatra","changa_chet","dandi_biyo","gatti","twenty_nine","baghchal_puzzle","checkers","akshar_khel","hisab_daud","nepal_khoj","rang_aakar"]);
         if(!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId)||!allowedGames.has(gameType))return json({error:"अमान्य अङ्क दाबी डेटा।"},400);
         const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claimId).first();if(exists)return json({points:0});
         const won=Boolean(claim.won);
@@ -2701,7 +2709,7 @@ export default {
           if(Array.isArray(room.gameState?._forfeitedUids)&&room.gameState._forfeitedUids.includes(user.uid))return json({error:"खेल बीचमै छोड्नुभएकोले अङ्क दाबी गर्न मिल्दैन।"},403);
           const player=room.players?.find((p:any)=>p.uid===user.uid),winner=room.players?.find((p:any)=>p.uid===room.winnerUid);
           if(!player)return json({error:"Player not found"},403);
-          const actualWon=gameType==="carrom"&&winner?player.seatIndex%2===winner.seatIndex%2:room.winnerUid===user.uid;
+          const actualWon=(gameType==="carrom"||gameType==="twenty_nine")&&winner?player.seatIndex%2===winner.seatIndex%2:room.winnerUid===user.uid;
           if(won!==actualWon)return json({error:"नतिजा मिलेन।"},403);
         }else{
           if(await consumeApiRateLimit(env.DB,user.uid,"ai_score_cooldown",1,20000)){
@@ -3676,7 +3684,7 @@ export default {
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const gameType=String(b.gameType||"");
-        const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"];
+        const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","changa_chet","dandi_biyo","gatti","twenty_nine","checkers","akshar_khel","hisab_daud","nepal_khoj"];
         if(!allowedGames.includes(gameType))return json({error:"मान्य खेल छान्नुहोस्।"},400);
         const requestedUids:string[]=Array.isArray(b.playerUids)?[...new Set<string>(b.playerUids.map((x:any)=>String(x||"").trim()).filter(Boolean))]:[];
         const snapBefore=await loadGroupSnapshot(groupId);

@@ -4,9 +4,11 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Flame,
   HelpCircle,
   RotateCcw,
   Sparkles,
+  Timer,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -69,7 +71,12 @@ export const QuizGame: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [fiftyUsed, setFiftyUsed] = useState(false);
+  const [timeBoostUsed, setTimeBoostUsed] = useState(false);
+  const [bonusMsForQ, setBonusMsForQ] = useState(0);
   const [hiddenOptions, setHiddenOptions] = useState<number[]>([]);
+  // Hard synchronous lock per question index so a second option can NEVER be tapped after first click
+  const [optimisticPick, setOptimisticPick] = useState<{ qIdx: number; choiceIdx: number; lockedRemainingMs: number } | null>(null);
+  const lockedChoiceRef = useRef<{ qIdx: number; choiceIdx: number } | null>(null);
   const aiAnsweredQRef = useRef<number>(-1);
   const phaseLockRef = useRef<string>('');
   const scoreLockRef = useRef(mode === 'ai' && localState.phase === 'finished');
@@ -142,12 +149,42 @@ export const QuizGame: React.FC<Props> = ({
 
   useEffect(() => {
     setHiddenOptions([]);
+    setBonusMsForQ(0);
+    setOptimisticPick(null);
+    lockedChoiceRef.current = null;
   }, [state.currentQ]);
 
+  const effectiveQuestionMs = QUESTION_MS + bonusMsForQ;
   const currentNow = mode === 'online' ? getServerNowMs() : nowTick;
   const elapsedMs = Math.max(0, currentNow - (state.questionStartedAtMs || currentNow));
-  const remainingMs = Math.max(0, QUESTION_MS - elapsedMs);
-  const remainingPct = Math.max(0, Math.min(100, (remainingMs / QUESTION_MS) * 100));
+  const rawRemainingMs = Math.max(0, effectiveQuestionMs - elapsedMs);
+
+  const hasOptimisticForQ = optimisticPick?.qIdx === state.currentQ;
+  const hasLockedAnswer = Boolean(myAnswer || hasOptimisticForQ);
+  const lockedTimeMs = myAnswer
+    ? Math.max(0, effectiveQuestionMs - Math.max(0, myAnswer.answeredAtMs - (state.questionStartedAtMs || myAnswer.answeredAtMs)))
+    : hasOptimisticForQ
+    ? optimisticPick!.lockedRemainingMs
+    : rawRemainingMs;
+
+  // Freeze displayed countdown timer immediately once player picks an answer!
+  const remainingMs = state.phase === 'question' && hasLockedAnswer ? lockedTimeMs : rawRemainingMs;
+  const remainingPct = Math.max(0, Math.min(100, (remainingMs / effectiveQuestionMs) * 100));
+
+  // Consecutive correct streak for excitement multiplier
+  const currentStreak = useMemo(() => {
+    let streak = 0;
+    for (let i = state.currentQ; i >= 0; i--) {
+      const ans = state.answers[i]?.[String(effectiveSeat)];
+      if (!ans) {
+        if (i === state.currentQ) continue;
+        break;
+      }
+      if (ans.correct) streak += 1;
+      else break;
+    }
+    return streak;
+  }, [state.answers, state.currentQ, effectiveSeat]);
 
   const getWinnerSeat = (scores: number[]): number => {
     let bestSeat = activeSeats[0] ?? 0;
@@ -180,10 +217,20 @@ export const QuizGame: React.FC<Props> = ({
     if (!question || state.phase !== 'question') return;
     if (seat < 0) return;
 
+    const isHumanActor = seat === effectiveSeat && !isSpectator;
+    if (isHumanActor) {
+      // Hard synchronous single-attempt guard: once locked on this question, NEVER allow another pick!
+      if (myAnswer) return;
+      if (lockedChoiceRef.current?.qIdx === state.currentQ) return;
+      lockedChoiceRef.current = { qIdx: state.currentQ, choiceIdx };
+      setOptimisticPick({ qIdx: state.currentQ, choiceIdx, lockedRemainingMs: rawRemainingMs });
+    }
+
     const now = mode === 'online' ? getServerNowMs() : Date.now();
     const isCorrect = choiceIdx === question.correctIndex;
-    const leftMs = Math.max(0, QUESTION_MS - Math.max(0, now - state.questionStartedAtMs));
-    const pts = computePoints(isCorrect, leftMs);
+    const leftMs = Math.max(0, effectiveQuestionMs - Math.max(0, now - state.questionStartedAtMs));
+    const streakBonus = isHumanActor && isCorrect && currentStreak >= 1 ? Math.min(6, currentStreak * 2) : 0;
+    const pts = computePoints(isCorrect, Math.min(QUESTION_MS, leftMs)) + streakBonus;
 
     if (seat === effectiveSeat) {
       if (isCorrect) {
@@ -244,7 +291,7 @@ export const QuizGame: React.FC<Props> = ({
           0,
           QUESTION_MS - Math.max(0, getServerNowMs() - gs.questionStartedAtMs)
         );
-        const freshPts = computePoints(isCorrect, freshLeftMs);
+        const freshPts = computePoints(isCorrect, freshLeftMs) + streakBonus;
         const updatedMap: Record<string, QuizSeatAnswer> = {
           ...qMap,
           [String(seat)]: {
@@ -283,19 +330,24 @@ export const QuizGame: React.FC<Props> = ({
         }
       }
     } catch (err) {
+      if (isHumanActor) {
+        lockedChoiceRef.current = null;
+        setOptimisticPick(null);
+      }
       setNotice(err instanceof Error ? err.message : 'उत्तर पठाउन सकिएन।');
     } finally {
       setBusy(false);
     }
   };
 
-  // AI companion answer simulation
+  // AI companion answer simulation — responds swiftly once player has locked their answer so clock never drags!
   useEffect(() => {
     if (mode !== 'ai' || !question || state.phase !== 'question') return;
     if (currentAnswers['1']) return;
     if (aiAnsweredQRef.current === state.currentQ) return;
 
-    const delay = 3200 + ((question.id * 977) % 4500);
+    const humanAnswered = Boolean(currentAnswers['0'] || hasOptimisticForQ);
+    const delay = humanAnswered ? 420 : 3400 + ((question.id * 977) % 4200);
     const timer = window.setTimeout(() => {
       aiAnsweredQRef.current = state.currentQ;
       const aiCorrect = (question.id + state.currentQ) % 4 !== 0; // ~75% accuracy
@@ -307,11 +359,11 @@ export const QuizGame: React.FC<Props> = ({
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [mode, state.phase, state.currentQ, question?.id]);
+  }, [mode, state.phase, state.currentQ, question?.id, currentAnswers['0'], currentAnswers['1'], hasOptimisticForQ]);
 
   const advanceToRevealOrNext = async () => {
     if (mode === 'online' && (isSpectator || effectiveSeat !== controllerSeat || !room)) return;
-    if (state.phase === 'question' && remainingMs <= 0) {
+    if (state.phase === 'question' && rawRemainingMs <= 0) {
       const lockKey = `rev-${state.currentQ}-${state.questionStartedAtMs}`;
       if (phaseLockRef.current === lockKey) return;
       phaseLockRef.current = lockKey;
@@ -411,17 +463,28 @@ export const QuizGame: React.FC<Props> = ({
     scoreLockRef.current = false;
     phaseLockRef.current = '';
     aiAnsweredQRef.current = -1;
+    lockedChoiceRef.current = null;
+    setOptimisticPick(null);
     setFiftyUsed(false);
+    setTimeBoostUsed(false);
+    setBonusMsForQ(0);
     setHiddenOptions([]);
     setLocalState(createInitialQuizState(2, category, Date.now()));
     soundFX.playStep();
   };
 
   const handleUseFiftyFifty = () => {
-    if (mode !== 'ai' || fiftyUsed || state.phase !== 'question' || myAnswer || !question) return;
+    if (mode !== 'ai' || fiftyUsed || state.phase !== 'question' || hasLockedAnswer || !question) return;
     const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== question.correctIndex);
     setHiddenOptions(wrongIndices.slice(0, 2));
     setFiftyUsed(true);
+    soundFX.playStep();
+  };
+
+  const handleUseTimeBoost = () => {
+    if (mode !== 'ai' || timeBoostUsed || state.phase !== 'question' || hasLockedAnswer) return;
+    setBonusMsForQ((v) => v + 5_000);
+    setTimeBoostUsed(true);
     soundFX.playStep();
   };
 
@@ -585,38 +648,65 @@ export const QuizGame: React.FC<Props> = ({
         ) : question ? (
           <div className="flex flex-1 flex-col justify-between gap-3">
             {/* Timer & Question Card */}
-            <div className="rounded-3xl border border-indigo-400/30 bg-[#141E46]/90 p-4 shadow-xl">
+            <div className="rounded-3xl border border-indigo-400/35 bg-gradient-to-b from-[#172352]/95 to-[#10183B]/95 p-4 shadow-2xl">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-200">
-                  <Clock className="h-3.5 w-3.5 text-amber-300" />
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-200">
+                  <Clock
+                    className={`h-3.5 w-3.5 ${
+                      hasLockedAnswer
+                        ? 'text-emerald-300'
+                        : remainingPct < 30 && state.phase === 'question'
+                        ? 'text-rose-400 animate-pulse'
+                        : 'text-amber-300'
+                    }`}
+                  />
                   <span>
                     {state.phase === 'reveal'
                       ? 'सही उत्तर'
+                      : hasLockedAnswer
+                      ? 'उत्तर लक भयो ✓'
                       : `${Math.ceil(remainingMs / 1000)} सेकेन्ड बाँकी`}
                   </span>
+                  {currentStreak >= 2 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-black text-amber-300">
+                      <Flame className="h-3 w-3 text-orange-400" />
+                      ×{currentStreak}
+                    </span>
+                  )}
                 </div>
-                {mode === 'ai' && state.phase === 'question' && !myAnswer && (
-                  <button
-                    type="button"
-                    disabled={fiftyUsed}
-                    onClick={handleUseFiftyFifty}
-                    className="inline-flex items-center gap-1 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-40"
-                  >
-                    <HelpCircle className="h-3 w-3" />
-                    <span>५०-५०</span>
-                  </button>
+                {mode === 'ai' && state.phase === 'question' && !hasLockedAnswer && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={fiftyUsed}
+                      onClick={handleUseFiftyFifty}
+                      className="inline-flex items-center gap-1 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-35"
+                    >
+                      <HelpCircle className="h-3 w-3" />
+                      <span>५०-५०</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={timeBoostUsed}
+                      onClick={handleUseTimeBoost}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-35"
+                    >
+                      <Timer className="h-3 w-3" />
+                      <span>+५ से.</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
-              {/* Countdown Bar */}
-              <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-white/10">
+              {/* Countdown Bar (freezes immediately when locked) */}
+              <div className="mb-4 h-2.5 w-full overflow-hidden rounded-full bg-white/10">
                 <div
                   className={`h-full rounded-full transition-[width] duration-100 ${
-                    state.phase === 'reveal'
+                    state.phase === 'reveal' || hasLockedAnswer
                       ? 'bg-emerald-400'
                       : remainingPct < 30
                       ? 'bg-rose-500'
-                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                      : 'bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400'
                   }`}
                   style={{ width: state.phase === 'reveal' ? '100%' : `${remainingPct}%` }}
                 />
@@ -626,27 +716,31 @@ export const QuizGame: React.FC<Props> = ({
                 {question.question}
               </h3>
 
-              {/* Options */}
+              {/* Options — permanently locked after first tap! */}
               <div className="mt-4 grid gap-2.5">
                 {question.options.map((opt, idx) => {
                   const isHidden = hiddenOptions.includes(idx);
-                  const isPickedByMe = myAnswer?.choiceIdx === idx;
+                  const pickedIdx = myAnswer?.choiceIdx ?? (hasOptimisticForQ ? optimisticPick?.choiceIdx : undefined);
+                  const isPickedByMe = pickedIdx === idx;
                   const isCorrectOpt = idx === question.correctIndex;
-                  const showReveal = state.phase === 'reveal';
+                  const showInstantFeedback = state.phase === 'reveal' || (mode === 'ai' && hasLockedAnswer);
 
                   let cardClass =
                     'border-white/15 bg-white/[0.06] text-white hover:border-indigo-400/60 hover:bg-indigo-500/15';
-                  if (showReveal) {
+                  if (showInstantFeedback) {
                     if (isCorrectOpt) {
                       cardClass =
-                        'border-emerald-400 bg-emerald-500/25 text-emerald-100 shadow-[0_0_20px_rgba(16,185,129,0.22)]';
+                        'border-emerald-400 bg-emerald-500/25 text-emerald-100 shadow-[0_0_20px_rgba(16,185,129,0.28)]';
                     } else if (isPickedByMe) {
-                      cardClass = 'border-rose-400 bg-rose-500/25 text-rose-100';
+                      cardClass =
+                        'border-rose-400 bg-rose-500/25 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.25)]';
                     } else {
-                      cardClass = 'border-white/10 bg-white/[0.03] text-slate-400 opacity-65';
+                      cardClass = 'border-white/10 bg-white/[0.03] text-slate-400 opacity-55';
                     }
                   } else if (isPickedByMe) {
-                    cardClass = 'border-amber-400 bg-amber-500/20 text-amber-100';
+                    cardClass = 'border-amber-400 bg-amber-500/20 text-amber-100 ring-2 ring-amber-400/40';
+                  } else if (hasLockedAnswer) {
+                    cardClass = 'border-white/10 bg-white/[0.03] text-slate-400 opacity-60';
                   }
 
                   return (
@@ -657,24 +751,32 @@ export const QuizGame: React.FC<Props> = ({
                         isHidden ||
                         isSpectator ||
                         state.phase !== 'question' ||
-                        Boolean(myAnswer) ||
+                        hasLockedAnswer ||
                         busy
                       }
                       onClick={() => void submitAnswer(effectiveSeat, idx)}
-                      className={`flex min-h-[48px] items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-sm font-semibold transition active:scale-[0.99] ${
-                        isHidden ? 'pointer-events-none opacity-20' : cardClass
+                      className={`flex min-h-[50px] items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-sm font-semibold transition active:scale-[0.99] disabled:cursor-default ${
+                        isHidden ? 'pointer-events-none opacity-15' : cardClass
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/35 text-xs font-black text-amber-300">
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-black ${
+                            showInstantFeedback && isCorrectOpt
+                              ? 'bg-emerald-500 text-slate-950'
+                              : showInstantFeedback && isPickedByMe && !isCorrectOpt
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-black/40 text-amber-300'
+                          }`}
+                        >
                           {OPTION_LABELS[idx]}
                         </span>
                         <span>{opt}</span>
                       </div>
-                      {showReveal && isCorrectOpt && (
+                      {showInstantFeedback && isCorrectOpt && (
                         <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
                       )}
-                      {showReveal && isPickedByMe && !isCorrectOpt && (
+                      {showInstantFeedback && isPickedByMe && !isCorrectOpt && (
                         <XCircle className="h-5 w-5 shrink-0 text-rose-400" />
                       )}
                     </button>
@@ -685,17 +787,21 @@ export const QuizGame: React.FC<Props> = ({
 
             {/* Educational Fact Banner / Waiting Indicator */}
             {state.phase === 'reveal' ? (
-              <div className="rounded-2xl border border-emerald-400/30 bg-emerald-950/45 p-3.5 text-xs leading-relaxed text-emerald-100">
+              <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/50 p-3.5 text-xs leading-relaxed text-emerald-100 shadow-lg">
                 <div className="mb-1 flex items-center justify-between font-bold text-emerald-300">
                   <span className="inline-flex items-center gap-1">
                     <Sparkles className="h-3.5 w-3.5" />
-                    जानकारी
+                    {myAnswer
+                      ? myAnswer.correct
+                        ? `सही! (+${myAnswer.points} अङ्क)`
+                        : 'यसपालि उत्तर मिलेन'
+                      : 'समय समाप्त · जानकारी'}
                   </span>
                   {!isSpectator && (mode === 'ai' || effectiveSeat === controllerSeat) && (
                     <button
                       type="button"
                       onClick={() => void handleNextQuestion()}
-                      className="rounded-full bg-emerald-400 px-3 py-1 text-[11px] font-black text-slate-950"
+                      className="rounded-xl bg-emerald-400 px-3 py-1.5 text-[11px] font-black text-slate-950 shadow"
                     >
                       {state.currentQ + 1 >= state.questionIds.length
                         ? 'नतिजा हेर्नुहोस् ▶'
@@ -706,12 +812,12 @@ export const QuizGame: React.FC<Props> = ({
                 <p>{question.factNe}</p>
               </div>
             ) : (
-              <div className="rounded-xl bg-black/30 px-3 py-2 text-center text-xs text-indigo-200/80">
-                {myAnswer
-                  ? myAnswer.correct
-                    ? `✅ सही उत्तर! (+${myAnswer.points} अङ्क) — अरूको उत्तर पर्खिँदै...`
-                    : '❌ यसपालि मिलेन — अरूको उत्तर पर्खिँदै...'
-                  : 'छिटो सही उत्तर छान्दा थप गति-बोनस (+१० सम्म) मिल्छ!'}
+              <div className="rounded-2xl border border-white/10 bg-black/35 px-3 py-2.5 text-center text-xs font-medium text-indigo-100/90">
+                {hasLockedAnswer
+                  ? (myAnswer?.correct ?? (optimisticPick?.choiceIdx === question.correctIndex))
+                    ? `✅ सही उत्तर!${myAnswer ? ` (+${myAnswer.points} अङ्क)` : ''} — नतिजा खुल्दैछ...`
+                    : '❌ गलत उत्तर — सही उत्तर माथि हरियोमा देखाइएको छ...'
+                  : 'छिटो सही उत्तर छान्दा गति-बोनस (+१० सम्म) र लगातार सहीमा स्ट्रीक बोनस मिल्छ!'}
               </div>
             )}
           </div>

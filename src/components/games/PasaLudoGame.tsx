@@ -20,10 +20,10 @@ export interface PasaLudoState {
 }
 
 const COLOR_THEMES = [
-  { nameNe: 'लाल', nameEn: 'Red', hex: '#DC2626', mid: '#EF4444', light: '#FCA5A5', dark: '#7F1D1D', pad: '#FEE2E2', startIdx: 0 },
-  { nameNe: 'हरियो', nameEn: 'Green', hex: '#16A34A', mid: '#22C55E', light: '#86EFAC', dark: '#14532D', pad: '#DCFCE7', startIdx: 13 },
-  { nameNe: 'पहेँलो', nameEn: 'Yellow', hex: '#EAB308', mid: '#FACC15', light: '#FEF08A', dark: '#854D0E', pad: '#FEF9C3', startIdx: 26 },
-  { nameNe: 'नीलो', nameEn: 'Blue', hex: '#2563EB', mid: '#3B82F6', light: '#93C5FD', dark: '#1E3A8A', pad: '#DBEAFE', startIdx: 39 },
+  { nameNe: 'लाल', nameEn: 'Red', hex: '#DC2626', mid: '#EF4444', light: '#FECACA', dark: '#7F1D1D', pad: '#FEE2E2', rim: '#450A0A', startIdx: 0 },
+  { nameNe: 'हरियो', nameEn: 'Green', hex: '#16A34A', mid: '#22C55E', light: '#BBF7D0', dark: '#14532D', pad: '#DCFCE7', rim: '#052E16', startIdx: 13 },
+  { nameNe: 'पहेँलो', nameEn: 'Yellow', hex: '#F59E0B', mid: '#FBBF24', light: '#FEF08A', dark: '#92400E', pad: '#FEF3C7', rim: '#451A03', startIdx: 26 },
+  { nameNe: 'नीलो', nameEn: 'Blue', hex: '#2563EB', mid: '#3B82F6', light: '#BFDBFE', dark: '#1E3A8A', pad: '#DBEAFE', rim: '#172554', startIdx: 39 },
 ];
 
 const MAIN_TRACK: [number, number][] = [
@@ -183,27 +183,73 @@ const PIP_LAYOUTS: Record<number, [number, number][]> = {
   6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
 };
 
-const PipDie: React.FC<{ value: number | null; rolling: boolean }> = ({ value, rolling }) => {
+const PipDie: React.FC<{
+  value: number | null;
+  rolling: boolean;
+  canRoll?: boolean;
+  onClick?: () => void;
+  disabled?: boolean;
+}> = ({ value, rolling, canRoll = false, onClick, disabled = false }) => {
   const face = value ?? 5;
   const pips = PIP_LAYOUTS[face] || PIP_LAYOUTS[1];
   return (
-    <div
-      className={`relative w-9 h-9 rounded-lg bg-gradient-to-br from-[#FFFDF7] via-[#F7EBCE] to-[#DFC89A] border border-[#9E7B46] shadow-[0_2px_0_#78592C,0_4px_10px_rgba(0,0,0,0.45)] flex items-center justify-center shrink-0 transition-transform ${
-        rolling ? 'animate-spin' : ''
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label="पासा"
+      className={`group relative flex flex-col items-center justify-center shrink-0 focus:outline-none ${
+        canRoll && !disabled ? 'cursor-pointer' : 'cursor-default'
       }`}
     >
-      <svg viewBox="0 0 100 100" className="w-7 h-7">
-        {pips.map(([cx, cy], idx) => (
-          <circle
-            key={idx}
-            cx={cx}
-            cy={cy}
-            r={face === 1 ? 15 : 10.5}
-            fill={face === 1 ? '#DC2626' : '#261A10'}
-          />
-        ))}
-      </svg>
-    </div>
+      {/* Dynamic ground shadow reacting to bounce */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute -bottom-1.5 h-2.5 w-11 rounded-full bg-black/55 blur-[2px] transition-all ${
+          rolling ? 'ludo-dice-shadow' : canRoll ? 'opacity-85 scale-100' : 'opacity-50 scale-90'
+        }`}
+      />
+      {/* Active turn halo glow */}
+      {canRoll && !rolling && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1.5 rounded-[20px] bg-amber-400/35 blur-[3px] animate-pulse"
+        />
+      )}
+      <div
+        className={`relative w-13 h-13 rounded-2xl border-2 flex items-center justify-center transition-transform ${
+          rolling
+            ? 'ludo-dice-jump border-amber-300 bg-gradient-to-br from-[#FFFFFF] via-[#FFF4D6] to-[#E6C78A] shadow-[0_6px_0_#926323,0_12px_22px_rgba(0,0,0,0.55)]'
+            : canRoll
+            ? 'border-amber-300 bg-gradient-to-br from-[#FFFFFF] via-[#FFF7E2] to-[#EED39B] shadow-[0_4px_0_#926323,0_8px_18px_rgba(251,191,36,0.42)] group-hover:-translate-y-0.5 group-active:translate-y-0.5 group-active:scale-95'
+            : 'border-[#7C6342] bg-gradient-to-br from-[#F3EBDC] via-[#E5D6BC] to-[#C8B28E] shadow-[0_3px_0_#5E492E,0_5px_12px_rgba(0,0,0,0.45)] opacity-75'
+        }`}
+      >
+        {/* Top glossy bevel highlight */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1.5 top-1 h-2 rounded-full bg-white/75 blur-[0.5px]"
+        />
+        <svg viewBox="0 0 100 100" className="w-10 h-10 drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]">
+          {pips.map(([cx, cy], idx) => (
+            <g key={idx}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={face === 1 ? 16 : 10.8}
+                fill={face === 1 ? '#DC2626' : face === 6 ? '#0F766E' : '#1E1610'}
+              />
+              <circle
+                cx={cx - (face === 1 ? 3.5 : 2)}
+                cy={cy - (face === 1 ? 3.5 : 2)}
+                r={face === 1 ? 3.5 : 2.1}
+                fill="rgba(255,255,255,0.35)"
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+    </button>
   );
 };
 
@@ -731,7 +777,26 @@ export const PasaLudoGame: React.FC<Props> = ({
           className="w-full aspect-square bg-gradient-to-br from-[#3D2818] via-[#2A1B10] to-[#1C1109] border-2 border-[#7C5330] rounded-2xl p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
         >
-          <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#F8EFE0] rounded-xl overflow-hidden border border-[#5B3D24] relative">
+          <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#FFF6E5] rounded-xl overflow-hidden border-2 border-[#6B4423] relative shadow-inner">
+            <style>{`
+              @keyframes ludoDiceJump {
+                0% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+                18% { transform: translateY(-20px) rotate(-145deg) scale(1.16, 1.16); }
+                38% { transform: translateY(-26px) rotate(-320deg) scale(1.08, 1.22); }
+                58% { transform: translateY(-8px) rotate(-510deg) scale(1.14, 0.92); }
+                76% { transform: translateY(-14px) rotate(-655deg) scale(1.06, 1.08); }
+                90% { transform: translateY(2px) rotate(-715deg) scale(1.12, 0.88); }
+                100% { transform: translateY(0) rotate(-720deg) scale(1, 1); }
+              }
+              @keyframes ludoDiceShadow {
+                0%, 100% { transform: scale(1); opacity: 0.7; }
+                35% { transform: scale(0.52); opacity: 0.25; }
+                60% { transform: scale(0.88); opacity: 0.6; }
+                78% { transform: scale(0.66); opacity: 0.35; }
+              }
+              .ludo-dice-jump { animation: ludoDiceJump 0.56s cubic-bezier(0.28, 0.84, 0.42, 1) infinite; }
+              .ludo-dice-shadow { animation: ludoDiceShadow 0.56s ease-in-out infinite; }
+            `}</style>
             {/* 4-Triangle SVG Center Home Pocket (aligned to visual rotation) */}
             <div
               className="pointer-events-none absolute z-[5]"
@@ -749,12 +814,12 @@ export const PasaLudoGame: React.FC<Props> = ({
                       key={tri.colorIdx}
                       points={tri.points}
                       fill={tri.fill}
-                      stroke="#FFF8EE"
-                      strokeWidth="2.5"
+                      stroke="#FFFBF2"
+                      strokeWidth="2.8"
                     />
                   ))}
                 </g>
-                <circle cx="50" cy="50" r="17" fill="#1F160F" stroke="#FBBF24" strokeWidth="2.5" />
+                <circle cx="50" cy="50" r="18" fill="#1B120B" stroke="#FBBF24" strokeWidth="2.8" />
               </svg>
               <Crown className="w-3.5 h-3.5 text-amber-300 absolute inset-0 m-auto drop-shadow" />
             </div>
@@ -770,39 +835,42 @@ export const PasaLudoGame: React.FC<Props> = ({
               const isBlueYard = r > 8 && c < 6;
               const isCenter = r >= 6 && r <= 8 && c >= 6 && c <= 8;
 
-              let bgClass = 'bg-[#FAF4E8]';
+              const isCheckerAlt = (r + c) % 2 === 1;
+              let bgClass = isCheckerAlt ? 'bg-[#F5E6CD]' : 'bg-[#FFF9ED]';
               let isStar = false;
               let entryColorHex: string | null = null;
               let entryArrowRot = 0;
 
-              if (isRedYard) bgClass = 'bg-[#B91C1C]';
-              else if (isGreenYard) bgClass = 'bg-[#15803D]';
-              else if (isYellowYard) bgClass = 'bg-[#CA8A04]';
-              else if (isBlueYard) bgClass = 'bg-[#1D4ED8]';
+              if (isRedYard) bgClass = 'bg-gradient-to-br from-[#EF4444] to-[#B91C1C]';
+              else if (isGreenYard) bgClass = 'bg-gradient-to-br from-[#22C55E] to-[#15803D]';
+              else if (isYellowYard) bgClass = 'bg-gradient-to-br from-[#FBBF24] to-[#D97706]';
+              else if (isBlueYard) bgClass = 'bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8]';
               else if (isCenter) bgClass = 'bg-transparent';
               else {
-                if (r === 7 && c >= 1 && c <= 5) bgClass = 'bg-[#FCA5A5]';
-                if (c === 7 && r >= 1 && r <= 5) bgClass = 'bg-[#86EFAC]';
-                if (r === 7 && c >= 9 && c <= 13) bgClass = 'bg-[#FDE047]';
-                if (c === 7 && r >= 9 && r <= 13) bgClass = 'bg-[#93C5FD]';
+                // Rich saturated home stretch lanes
+                if (r === 7 && c >= 1 && c <= 5) bgClass = 'bg-[#F87171]';
+                if (c === 7 && r >= 1 && r <= 5) bgClass = 'bg-[#4ADE80]';
+                if (r === 7 && c >= 9 && c <= 13) bgClass = 'bg-[#FACC15]';
+                if (c === 7 && r >= 9 && r <= 13) bgClass = 'bg-[#60A5FA]';
 
+                // Bold colored start tiles
                 if (r === 6 && c === 1) bgClass = 'bg-[#DC2626]';
                 if (r === 1 && c === 8) bgClass = 'bg-[#16A34A]';
-                if (r === 8 && c === 13) bgClass = 'bg-[#EAB308]';
+                if (r === 8 && c === 13) bgClass = 'bg-[#D97706]';
                 if (r === 13 && c === 6) bgClass = 'bg-[#2563EB]';
 
                 // Home-stretch entry arrow indicators
                 if (r === 7 && c === 0) {
-                  entryColorHex = '#DC2626';
+                  entryColorHex = '#B91C1C';
                   entryArrowRot = (0 + viewTurns * 90) % 360;
                 } else if (r === 0 && c === 7) {
-                  entryColorHex = '#16A34A';
+                  entryColorHex = '#15803D';
                   entryArrowRot = (90 + viewTurns * 90) % 360;
                 } else if (r === 7 && c === 14) {
-                  entryColorHex = '#CA8A04';
+                  entryColorHex = '#B45309';
                   entryArrowRot = (180 + viewTurns * 90) % 360;
                 } else if (r === 14 && c === 7) {
-                  entryColorHex = '#2563EB';
+                  entryColorHex = '#1D4ED8';
                   entryArrowRot = (270 + viewTurns * 90) % 360;
                 }
 
@@ -826,6 +894,21 @@ export const PasaLudoGame: React.FC<Props> = ({
                 : rawCellTokens;
               const selectableInCell = cellTokens.filter((tk) => tk.selectable);
 
+              const isPlainTrack =
+                !isRedYard &&
+                !isGreenYard &&
+                !isYellowYard &&
+                !isBlueYard &&
+                !isCenter &&
+                !bgClass.includes('#DC2626') &&
+                !bgClass.includes('#16A34A') &&
+                !bgClass.includes('#D97706') &&
+                !bgClass.includes('#2563EB') &&
+                !bgClass.includes('#F87171') &&
+                !bgClass.includes('#4ADE80') &&
+                !bgClass.includes('#FACC15') &&
+                !bgClass.includes('#60A5FA');
+
               return (
                 <div
                   key={`${vr}-${vc}`}
@@ -837,21 +920,24 @@ export const PasaLudoGame: React.FC<Props> = ({
                   className={`relative flex items-center justify-center ${
                     isRedYard || isGreenYard || isYellowYard || isBlueYard || isCenter
                       ? bgClass
-                      : `${bgClass} border-[0.5px] border-[#C9B79C]`
+                      : `${bgClass} border-[0.75px] border-[#A78259]`
                   }`}
                 >
                   {isYardInner && yardColorIdx >= 0 && (
                     <div
                       className="w-full h-full flex items-center justify-center"
-                      style={{ backgroundColor: '#FFFDF8' }}
+                      style={{
+                        backgroundColor: '#FFFDF7',
+                        boxShadow: `inset 0 0 0 0.5px ${COLOR_THEMES[yardColorIdx].hex}22`,
+                      }}
                     >
                       {(r === 2 || r === 3 || r === 11 || r === 12) &&
                         (c === 2 || c === 3 || c === 11 || c === 12) && (
                           <div
-                            className="w-[76%] h-[76%] rounded-full border-2 shadow-inner"
+                            className="w-[78%] h-[78%] rounded-full border-2 shadow-[inset_0_2px_4px_rgba(0,0,0,0.18)]"
                             style={{
                               backgroundColor: COLOR_THEMES[yardColorIdx].pad,
-                              borderColor: `${COLOR_THEMES[yardColorIdx].hex}55`,
+                              borderColor: COLOR_THEMES[yardColorIdx].hex,
                             }}
                           />
                         )}
@@ -859,13 +945,13 @@ export const PasaLudoGame: React.FC<Props> = ({
                   )}
 
                   {isStar && (
-                    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 pointer-events-none opacity-75">
+                    <svg viewBox="0 0 24 24" className="w-[64%] h-[64%] pointer-events-none">
                       <polygon
                         points="12,2 14.9,8.6 22,9.3 16.6,14 18.2,21 12,17.3 5.8,21 7.4,14 2,9.3 9.1,8.6"
-                        fill={bgClass === 'bg-[#FAF4E8]' ? '#926B41' : '#FFFFFF'}
-                        fillOpacity={bgClass === 'bg-[#FAF4E8]' ? '0.28' : '0.45'}
-                        stroke={bgClass === 'bg-[#FAF4E8]' ? '#6B4A27' : '#FFFFFF'}
-                        strokeWidth="1.5"
+                        fill={isPlainTrack ? '#D97706' : '#FFFFFF'}
+                        fillOpacity={isPlainTrack ? '0.28' : '0.42'}
+                        stroke={isPlainTrack ? '#92400E' : '#FFFFFF'}
+                        strokeWidth="1.8"
                       />
                     </svg>
                   )}
@@ -873,14 +959,14 @@ export const PasaLudoGame: React.FC<Props> = ({
                   {entryColorHex && (
                     <svg
                       viewBox="0 0 24 24"
-                      className="w-3 h-3 pointer-events-none opacity-85"
+                      className="w-[62%] h-[62%] pointer-events-none opacity-90"
                       style={{ transform: `rotate(${entryArrowRot}deg)` }}
                     >
                       <path
                         d="M5 12h12m0 0-4-4m4 4-4 4"
                         fill="none"
                         stroke={entryColorHex}
-                        strokeWidth="3"
+                        strokeWidth="3.4"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
@@ -893,10 +979,10 @@ export const PasaLudoGame: React.FC<Props> = ({
                         const theme = COLOR_THEMES[tk.colorIdx];
                         const isStacked = cellTokens.length > 1;
                         const sizeClass = !isStacked
-                          ? 'w-[80%] h-[80%]'
+                          ? 'w-[86%] h-[86%]'
                           : tk.selectable
-                          ? 'w-[66%] h-[66%] z-30'
-                          : 'w-[46%] h-[46%]';
+                          ? 'w-[70%] h-[70%] z-30'
+                          : 'w-[50%] h-[50%]';
                         return (
                           <button
                             key={`${tk.seat}-${tk.tokenIdx}`}
@@ -907,17 +993,30 @@ export const PasaLudoGame: React.FC<Props> = ({
                             }}
                             disabled={!tk.selectable}
                             aria-label={`${theme.nameEn} token ${tk.tokenIdx + 1}`}
-                            className={`${sizeClass} rounded-full border-[1.75px] border-white shadow-[0_2px_4px_rgba(0,0,0,0.45)] transition-transform duration-150 flex items-center justify-center ${
+                            className={`relative ${sizeClass} rounded-full transition-transform duration-150 flex items-center justify-center ${
                               tk.selectable
-                                ? 'scale-110 ring-2 ring-amber-300 animate-bounce cursor-pointer z-30'
+                                ? 'scale-115 ring-[2.5px] ring-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.95)] animate-bounce cursor-pointer z-30'
                                 : 'cursor-default'
                             }`}
                             style={{
-                              background: `radial-gradient(circle at 32% 28%, ${theme.light}, ${theme.hex} 62%, ${theme.dark})`,
-                              marginLeft: isStacked && cellTokens.length === 2 && stackIdx === 1 ? '-2px' : undefined,
+                              backgroundColor: '#FFFFFF',
+                              border: `2px solid ${theme.rim}`,
+                              boxShadow: tk.selectable
+                                ? '0 3px 6px rgba(0,0,0,0.65), 0 0 10px rgba(251,191,36,0.95)'
+                                : '0 2.5px 4px rgba(0,0,0,0.62)',
+                              marginLeft: isStacked && cellTokens.length === 2 && stackIdx === 1 ? '-3px' : undefined,
                             }}
                           >
-                            <span className="w-[34%] h-[34%] rounded-full bg-white/85 shadow-inner" />
+                            {/* Glossy 3D Pin Dome inside White Contrast Collar */}
+                            <span
+                              className="w-[80%] h-[80%] rounded-full flex items-center justify-center shadow-inner"
+                              style={{
+                                background: `radial-gradient(circle at 30% 26%, ${theme.light} 0%, ${theme.hex} 52%, ${theme.dark} 100%)`,
+                                border: '1px solid rgba(255,255,255,0.6)',
+                              }}
+                            >
+                              <span className="w-[42%] h-[42%] rounded-full bg-white/95 border border-black/25 shadow-sm" />
+                            </span>
                           </button>
                         );
                       })}
@@ -1002,40 +1101,31 @@ export const PasaLudoGame: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Compact Bottom Dice Action Bar */}
+      {/* Compact Bottom Tactile Dice Bar (no text button clutter) */}
       <div
-        className="w-full bg-[#1E1712] border border-amber-500/25 rounded-xl px-3 py-1.5 flex items-center justify-between gap-3 shrink-0"
+        className="w-full bg-[#1E1712]/95 border border-amber-500/25 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-3 shrink-0"
         style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span
-            className="w-2.5 h-2.5 rounded-full shrink-0"
+            className="w-3 h-3 rounded-full shrink-0 ring-2 ring-white/40 shadow"
             style={{ backgroundColor: activeTheme.hex }}
           />
-          <p className="text-xs text-[#E6D9C7] truncate">{state.lastEvent}</p>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[#F5EDE0] truncate">{state.lastEvent}</p>
+            {state.phase === 'move' && canActNow && (
+              <p className="text-[11px] font-bold text-amber-300">गोटी छान्नुहोस्</p>
+            )}
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRollDice}
+        <PipDie
+          value={isRolling ? rollingPreview : state.dice}
+          rolling={isRolling}
+          canRoll={canActNow && state.phase === 'roll' && !isRolling}
           disabled={!canActNow || state.phase !== 'roll' || isRolling}
-          className={`px-3 py-1.5 rounded-xl border flex items-center gap-2 shrink-0 transition-all ${
-            canActNow && state.phase === 'roll'
-              ? 'bg-gradient-to-b from-amber-500 to-amber-700 hover:brightness-110 border-amber-300 text-white shadow-lg cursor-pointer active:scale-95'
-              : 'bg-[#2A2018] border-white/15 text-[#A89682] cursor-not-allowed'
-          }`}
-        >
-          <PipDie value={isRolling ? rollingPreview : state.dice} rolling={isRolling} />
-          <span className="text-xs font-bold whitespace-nowrap">
-            {isRolling
-              ? 'घुम्दै...'
-              : state.phase === 'move'
-              ? 'गोटी छान्नुहोस्'
-              : canActNow
-              ? 'पासा फाल्नुहोस्'
-              : 'प्रतीक्षा'}
-          </span>
-        </button>
+          onClick={handleRollDice}
+        />
       </div>
     </div>
   );

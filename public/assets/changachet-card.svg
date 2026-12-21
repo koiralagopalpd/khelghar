@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0284c7"/><stop offset="65%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#fef3c7"/></linearGradient>
+</defs>
+<rect width="900" height="600" rx="40" fill="url(#sky)"/>
+<path d="M0 440 L190 250 L330 370 L500 210 L690 380 L900 240 V600 H0Z" fill="#cbd5e1" opacity="0.55"/>
+<path d="M0 500 L140 420 L310 475 L490 400 L690 480 L900 410 V600 H0Z" fill="#0f172a" opacity="0.85"/>
+<circle cx="745" cy="118" r="46" fill="#fde047"/>
+<path d="M265 235 C220 350 240 450 215 540" fill="none" stroke="#fef08a" stroke-width="4" stroke-dasharray="10 6"/>
+<path d="M595 215 C640 340 600 430 675 540" fill="none" stroke="#f43f5e" stroke-width="4" stroke-dasharray="10 6"/>
+<g transform="translate(265 190) rotate(-18)">
+  <polygon points="0,-78 68,0 0,78 -68,0" fill="#e11d48" stroke="#fff" stroke-width="5"/>
+  <polygon points="0,-78 68,0 0,0" fill="#fbbf24"/>
+  <path d="M-68 0 Q0 -26 68 0 M0 -78 V78" fill="none" stroke="#fff" stroke-width="3"/>
+  <polygon points="-16,78 16,78 0,104" fill="#fbbf24"/>
+</g>
+<g transform="translate(600 185) rotate(16)">
+  <polygon points="0,-76 66,0 0,76 -66,0" fill="#10b981" stroke="#fff" stroke-width="5"/>
+  <polygon points="0,-76 -66,0 0,0" fill="#38bdf8"/>
+  <path d="M-66 0 Q0 -26 66 0 M0 -76 V76" fill="none" stroke="#fff" stroke-width="3"/>
+  <polygon points="-15,76 15,76 0,102" fill="#fde047"/>
+</g>
+<text x="450" y="312" font-family="sans-serif" font-size="38" font-weight="900" text-anchor="middle" fill="#fff" stroke="#0f172a" stroke-width="6" paint-order="stroke">⚡ झट्का!</text>
+<text x="450" y="542" font-family="sans-serif" font-size="60" font-weight="900" text-anchor="middle" fill="#fef3c7">चङ्गा चेट</text>
+</svg>

@@ -557,6 +557,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [chatHistoryEpoch, setChatHistoryEpoch] = useState(0);
   const [showKhelgharGamePicker, setShowKhelgharGamePicker] = useState(false);
+  const [gameFilterCategory, setGameFilterCategory] = useState<'all' | 'nepali' | 'board_cards' | 'kids'>('all');
   const [peerTyping, setPeerTyping] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatReplyPreview | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
@@ -2907,7 +2908,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                   onClick={() => setShowInvitePicker(false)}
                                 />
                                 <div className="animate-sheet-up relative z-[1] max-h-[75dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-emerald-300/25 bg-[#101B2A] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-sm sm:rounded-2xl sm:p-3.5">
-                                  <div className="mb-3 flex items-center justify-between">
+                                  <div className="mb-2.5 flex items-center justify-between">
                                     <span className="text-sm font-bold text-white">खेल छान्नुहोस्</span>
                                     <button
                                       type="button"
@@ -2917,8 +2918,31 @@ export const SocialDrawer: React.FC<Props> = ({
                                       बन्द ✕
                                     </button>
                                   </div>
+                                  <div className="mb-2.5 flex gap-1 overflow-x-auto pb-1">
+                                    {[
+                                      { id: 'all', label: 'सबै' },
+                                      { id: 'nepali', label: 'नेपाली' },
+                                      { id: 'board_cards', label: 'बोर्ड/तास' },
+                                      { id: 'kids', label: 'केटाकेटी' },
+                                    ].map((cat) => (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        onClick={() => setGameFilterCategory(cat.id as 'all' | 'nepali' | 'board_cards' | 'kids')}
+                                        className={`shrink-0 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                                          gameFilterCategory === cat.id
+                                            ? 'bg-emerald-500 text-slate-950'
+                                            : 'bg-white/10 text-slate-300 hover:bg-white/15'
+                                        }`}
+                                      >
+                                        {cat.label}
+                                      </button>
+                                    ))}
+                                  </div>
                                   <div className="grid grid-cols-2 gap-2.5">
-                                    {GAMES_CATALOG.filter((g) => g.playerCounts.includes(2)).map((g) => (
+                                    {GAMES_CATALOG.filter(
+                                      (g) => g.playerCounts.includes(2) && (gameFilterCategory === 'all' || g.category === gameFilterCategory)
+                                    ).map((g) => (
                                       <button
                                         key={g.id}
                                         type="button"
@@ -2990,29 +3014,54 @@ export const SocialDrawer: React.FC<Props> = ({
                               : '🎮 G सँग खेल्नुहोस्'}
                           </button>
                           {showKhelgharGamePicker && (
-                            <div className="relative z-20 grid grid-cols-2 gap-2 rounded-2xl border border-violet-300/30 bg-[#171B31] p-2.5 shadow-xl">
-                              {GAMES_CATALOG.map((game) => (
-                                <button
-                                  key={game.id}
-                                  type="button"
-                                  disabled={!gProfileComplete || (childMode && childGameLocked)}
-                                  onClick={() => {
-                                    onStartAiGame(game.id);
-                                    onClose();
-                                  }}
-                                  className="group flex items-center gap-2 rounded-xl border border-violet-500/25 bg-sky-600/15 p-2 text-left text-xs text-violet-50 transition hover:border-violet-300/60 hover:bg-violet-500/20 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
-                                >
-                                  <img
-                                    src={game.image}
-                                    alt=""
-                                    className="h-10 w-10 shrink-0 rounded-lg border border-white/15 object-cover"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="truncate font-bold">{game.titleNe}</div>
-                                    <div className="truncate text-[10px] text-violet-200/75">{game.playersLabel}</div>
-                                  </div>
-                                </button>
-                              ))}
+                            <div className="relative z-20 space-y-2 rounded-2xl border border-violet-300/30 bg-[#171B31] p-2.5 shadow-xl">
+                              <div className="flex gap-1 overflow-x-auto pb-0.5">
+                                {[
+                                  { id: 'all', label: `सबै (${GAMES_CATALOG.length})` },
+                                  { id: 'nepali', label: 'नेपाली' },
+                                  { id: 'board_cards', label: 'बोर्ड/तास' },
+                                  { id: 'kids', label: 'केटाकेटी' },
+                                ].map((cat) => (
+                                  <button
+                                    key={cat.id}
+                                    type="button"
+                                    onClick={() => setGameFilterCategory(cat.id as 'all' | 'nepali' | 'board_cards' | 'kids')}
+                                    className={`shrink-0 rounded-xl px-2.5 py-1 text-[10px] font-bold transition cursor-pointer ${
+                                      gameFilterCategory === cat.id
+                                        ? 'bg-violet-500 text-white'
+                                        : 'bg-white/10 text-violet-200/80 hover:bg-white/15'
+                                    }`}
+                                  >
+                                    {cat.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="grid max-h-[48dvh] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                                {GAMES_CATALOG.filter(
+                                  (game) => gameFilterCategory === 'all' || game.category === gameFilterCategory
+                                ).map((game) => (
+                                  <button
+                                    key={game.id}
+                                    type="button"
+                                    disabled={!gProfileComplete || (childMode && childGameLocked)}
+                                    onClick={() => {
+                                      onStartAiGame(game.id);
+                                      onClose();
+                                    }}
+                                    className="group flex items-center gap-2 rounded-xl border border-violet-500/25 bg-sky-600/15 p-2 text-left text-xs text-violet-50 transition hover:border-violet-300/60 hover:bg-violet-500/20 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
+                                  >
+                                    <img
+                                      src={game.image}
+                                      alt=""
+                                      className="h-10 w-10 shrink-0 rounded-lg border border-white/15 object-cover"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate font-bold">{game.titleNe}</div>
+                                      <div className="truncate text-[10px] text-violet-200/75">{game.playersLabel}</div>
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </div>

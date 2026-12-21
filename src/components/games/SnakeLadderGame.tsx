@@ -161,30 +161,70 @@ function getPawnCoord(pos: number, seat: number, sameSquare: boolean): { x: numb
   };
 }
 
-const StoryDiceFace: React.FC<{ value: number; rolling: boolean; active: boolean }> = ({
-  value,
-  rolling,
-  active,
-}) => {
+const StoryDiceFace: React.FC<{
+  value: number;
+  rolling: boolean;
+  active: boolean;
+  onClick?: () => void;
+  disabled?: boolean;
+}> = ({ value, rolling, active, onClick, disabled = false }) => {
   const pips = PIP_LAYOUTS[value] || PIP_LAYOUTS[1];
   return (
-    <div
-      className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border-2 border-[#B45309] bg-gradient-to-br from-[#FFFDF7] via-[#FEF3C7] to-[#FDE68A] shadow-[0_3px_0_#92400E,0_6px_14px_rgba(0,0,0,0.35)] transition-transform ${
-        rolling ? 'sl-dice-tumble' : active ? 'scale-105' : ''
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label="पासा"
+      className={`group relative flex flex-col items-center justify-center shrink-0 focus:outline-none ${
+        active && !disabled ? 'cursor-pointer' : 'cursor-default'
       }`}
     >
-      <svg viewBox="0 0 100 100" className="h-9 w-9" aria-hidden="true">
-        {pips.map(([cx, cy], idx) => (
-          <circle
-            key={idx}
-            cx={cx}
-            cy={cy}
-            r={value === 1 ? 16 : 10.5}
-            fill={value === 1 ? '#E11D48' : value === 6 ? '#059669' : '#1E293B'}
-          />
-        ))}
-      </svg>
-    </div>
+      {/* Dynamic ground shadow reacting to dice bounce */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute -bottom-1.5 h-2.5 w-12 rounded-full bg-black/55 blur-[2px] transition-all ${
+          rolling ? 'sl-dice-shadow' : active ? 'opacity-85 scale-100' : 'opacity-45 scale-90'
+        }`}
+      />
+      {active && !rolling && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1.5 rounded-[22px] bg-amber-300/40 blur-[4px] animate-pulse"
+        />
+      )}
+      <div
+        className={`relative flex h-14 w-14 items-center justify-center rounded-2xl border-2 transition-transform ${
+          rolling
+            ? 'sl-dice-tumble border-amber-300 bg-gradient-to-br from-[#FFFFFF] via-[#FEF5D4] to-[#E6C57E] shadow-[0_6px_0_#92400E,0_14px_24px_rgba(0,0,0,0.5)]'
+            : active
+            ? 'border-amber-200 bg-gradient-to-br from-[#FFFFFF] via-[#FFF8DC] to-[#F3D27A] shadow-[0_5px_0_#92400E,0_10px_20px_rgba(251,191,36,0.45)] group-hover:-translate-y-0.5 group-active:translate-y-0.5 group-active:scale-95'
+            : 'border-[#92400E]/60 bg-gradient-to-br from-[#F7F0DF] via-[#E8DBB8] to-[#C8B282] shadow-[0_3px_0_#6B3F12,0_5px_12px_rgba(0,0,0,0.35)] opacity-75'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-2 top-1 h-2 rounded-full bg-white/80 blur-[0.5px]"
+        />
+        <svg viewBox="0 0 100 100" className="h-10 w-10 drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]" aria-hidden="true">
+          {pips.map(([cx, cy], idx) => (
+            <g key={idx}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={value === 1 ? 16 : 10.8}
+                fill={value === 1 ? '#E11D48' : value === 6 ? '#059669' : '#1E293B'}
+              />
+              <circle
+                cx={cx - (value === 1 ? 3.5 : 2)}
+                cy={cy - (value === 1 ? 3.5 : 2)}
+                r={value === 1 ? 3.5 : 2.1}
+                fill="rgba(255,255,255,0.35)"
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+    </button>
   );
 };
 
@@ -835,11 +875,19 @@ export const SnakeLadderGame: React.FC<Props> = ({
     >
       <style>{`
         @keyframes slDiceTumble {
-          0% { transform: rotate(0deg) scale(1); }
-          25% { transform: rotate(-18deg) scale(1.14) translateY(-3px); }
-          50% { transform: rotate(16deg) scale(0.95); }
-          75% { transform: rotate(-10deg) scale(1.1) translateY(-2px); }
-          100% { transform: rotate(0deg) scale(1); }
+          0% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+          18% { transform: translateY(-20px) rotate(135deg) scale(1.16, 1.16); }
+          38% { transform: translateY(-26px) rotate(315deg) scale(1.08, 1.22); }
+          58% { transform: translateY(-7px) rotate(500deg) scale(1.14, 0.92); }
+          78% { transform: translateY(-13px) rotate(650deg) scale(1.06, 1.08); }
+          92% { transform: translateY(2px) rotate(715deg) scale(1.12, 0.88); }
+          100% { transform: translateY(0) rotate(720deg) scale(1, 1); }
+        }
+        @keyframes slDiceShadow {
+          0%, 100% { transform: scale(1); opacity: 0.72; }
+          36% { transform: scale(0.5); opacity: 0.25; }
+          60% { transform: scale(0.88); opacity: 0.6; }
+          78% { transform: scale(0.66); opacity: 0.35; }
         }
         @keyframes slMomentPop {
           0% { opacity: 0; transform: translate(-50%, 10px) scale(0.84); }
@@ -847,7 +895,8 @@ export const SnakeLadderGame: React.FC<Props> = ({
           85% { opacity: 1; transform: translate(-50%, 0) scale(1); }
           100% { opacity: 0; transform: translate(-50%, -8px) scale(0.96); }
         }
-        .sl-dice-tumble { animation: slDiceTumble 0.42s ease-in-out infinite; }
+        .sl-dice-tumble { animation: slDiceTumble 0.56s cubic-bezier(0.28, 0.84, 0.42, 1) infinite; }
+        .sl-dice-shadow { animation: slDiceShadow 0.56s ease-in-out infinite; }
         .sl-moment-pop { animation: slMomentPop 2.2s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
       `}</style>
 
@@ -1221,22 +1270,27 @@ export const SnakeLadderGame: React.FC<Props> = ({
               return (
                 <div
                   key={seat}
-                  className={`pointer-events-none absolute z-10 flex h-[8.5%] w-[8.5%] items-center justify-center rounded-full border-2 bg-gradient-to-br ${pawn.grad} text-[clamp(14px,3.8vw,24px)] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
-                    isTurnSeat ? 'ring-2 ring-amber-300/90' : ''
+                  className={`pointer-events-none absolute z-10 flex h-[9.2%] w-[9.2%] items-center justify-center rounded-full border-[2.5px] bg-gradient-to-br ${pawn.grad} text-[clamp(15px,4vw,25px)] ${
+                    isTurnSeat
+                      ? 'ring-[3px] ring-amber-300 shadow-[0_6px_14px_rgba(0,0,0,0.68),0_0_14px_rgba(251,191,36,0.9)]'
+                      : 'shadow-[0_4px_10px_rgba(0,0,0,0.6)]'
                   }`}
                   style={{
                     left: `${pt.x}%`,
                     top: `${pt.y}%`,
-                    borderColor: pawn.ring,
-                    transform: `translate(-50%, -50%) translateY(${isHop ? '-24%' : '0%'}) scale(${
-                      isHop ? 1.18 : isStartPos ? 0.78 : 1
+                    borderColor: '#FFFFFF',
+                    boxShadow: isTurnSeat
+                      ? '0 5px 12px rgba(0,0,0,0.72), 0 0 0 2px #1B120B, 0 0 14px rgba(251,191,36,0.95)'
+                      : '0 4px 8px rgba(0,0,0,0.62), 0 0 0 1.5px #1B120B',
+                    transform: `translate(-50%, -50%) translateY(${isHop ? '-30%' : '0%'}) scale(${
+                      isHop ? 1.22 : isStartPos ? 0.8 : 1.04
                     })`,
                     transition: override
                       ? 'none'
                       : 'left 145ms cubic-bezier(0.22, 1, 0.36, 1), top 145ms cubic-bezier(0.22, 1, 0.36, 1), transform 145ms ease',
                   }}
                 >
-                  {pawn.icon}
+                  <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]">{pawn.icon}</span>
                 </div>
               );
             })}
@@ -1312,18 +1366,27 @@ export const SnakeLadderGame: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bottom Tactile 3D Dice + Action Bar */}
-      <div className="mx-auto flex w-full max-w-[600px] shrink-0 items-center gap-3 rounded-2xl border border-white/15 bg-black/30 px-3 py-2 backdrop-blur-sm">
-        <StoryDiceFace value={diceFace} rolling={rolling} active={canRoll} />
-        <div className="min-w-0 flex-1">
-          <p className="line-clamp-2 text-xs font-bold leading-snug text-amber-50">
-            {state.lastEvent}
-          </p>
-          {!online && soloSubMode === 'ai' && state.turn === 1 && state.winnerSeat === null && (
-            <p className="mt-0.5 text-[10px] font-semibold text-emerald-300">
-              G साथीले पासा फाल्दैछ…
+      {/* Bottom Tactile 3D Dice Bar (tap dice directly — no roll text button) */}
+      <div className="mx-auto flex w-full max-w-[600px] shrink-0 items-center justify-between gap-3 rounded-2xl border border-white/15 bg-black/35 px-3.5 py-2 backdrop-blur-sm">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 bg-gradient-to-br ${
+              seatPawns[state.turn]?.grad || 'from-amber-400 to-orange-600'
+            } text-lg shadow`}
+            style={{ borderColor: '#FFFFFF' }}
+          >
+            {seatPawns[state.turn]?.icon}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 text-xs font-bold leading-snug text-amber-50">
+              {state.lastEvent}
             </p>
-          )}
+            {!online && soloSubMode === 'ai' && state.turn === 1 && state.winnerSeat === null && (
+              <p className="mt-0.5 text-[10px] font-semibold text-emerald-300">
+                G साथी चल्दैछ…
+              </p>
+            )}
+          </div>
         </div>
 
         {state.winnerSeat !== null ? (
@@ -1335,24 +1398,13 @@ export const SnakeLadderGame: React.FC<Props> = ({
             {online ? 'बाहिर जाऔँ' : 'फेरि खेलौँ'}
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={() => void makeMove(activeSeatForRoll)}
+          <StoryDiceFace
+            value={diceFace}
+            rolling={rolling}
+            active={canRoll}
             disabled={!canRoll}
-            className={`min-h-[48px] shrink-0 rounded-xl px-4 py-2 text-xs sm:text-sm font-black shadow-lg whitespace-nowrap transition-all ${
-              canRoll
-                ? 'bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-amber-950 hover:brightness-105 active:scale-95'
-                : 'bg-white/10 text-slate-300 opacity-60 cursor-not-allowed'
-            }`}
-          >
-            {busy
-              ? 'चल्दैछ…'
-              : canRoll
-              ? '🎲 पासा फाल्नुहोस्'
-              : spectator
-              ? 'हेर्दै'
-              : 'प्रतीक्षा'}
-          </button>
+            onClick={() => void makeMove(activeSeatForRoll)}
+          />
         )}
       </div>
 

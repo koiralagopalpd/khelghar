@@ -274,6 +274,30 @@ function validateGameStateTransition(
     return null;
   }
 
+  if (gameType === "checkers") {
+    const board = newBoard?.board;
+    if (!Array.isArray(board) || board.length !== 64) return "Invalid Checkers board";
+    for (const c of board) {
+      if (![-2, -1, 0, 1, 2].includes(Number(c))) return "Invalid Checkers piece";
+    }
+    if (nextRoom.status === "finished" || (newBoard.winnerSeat !== null && newBoard.winnerSeat !== undefined)) {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount) return "Invalid Checkers winner seat";
+    }
+    return null;
+  }
+
+  if (gameType === "twenty_nine") {
+    const hands = newBoard?.hands;
+    const teamScores = newBoard?.teamScores;
+    if (!Array.isArray(hands) || hands.length !== 4) return "Invalid 29 hands";
+    if (!Array.isArray(teamScores) || teamScores.length !== 2) return "Invalid 29 team scores";
+    if (!["bid", "trump_pick", "play", "round_summary", "finished"].includes(String(newBoard?.phase || ""))) {
+      return "Invalid 29 phase";
+    }
+    return null;
+  }
+
   return null;
 }
 
@@ -603,7 +627,7 @@ export class GameRoomHub {
                   return new Response("Invalid Tayal Chal turn state",{status:409});
                 }
               }
-            } else if (existing.gameType === "quiz") {
+            } else if (existing.gameType === "quiz" || existing.gameType === "akshar_khel" || existing.gameType === "hisab_daud") {
               const actorPlayer = existing.players?.find((p: any) => p.uid === actor);
               const isHostAiAdvance = existing.players?.some((p: any) => String(p.uid).startsWith("khelghar-ai")) && actor === existing.hostUid;
               if (!actorPlayer && !isHostAiAdvance) return new Response("तपाईं यो खेलको सदस्य हुनुहुन्न।", { status: 403 });
@@ -611,7 +635,6 @@ export class GameRoomHub {
               const oldQ = Number(oldBoard.currentQ || 0);
               const newQ = Number(newBoard.currentQ || 0);
               if (oldBoard.phase === "question" && newBoard.phase === "question" && oldQ === newQ) {
-                // Concurrent answer recording on the live question: actor may only write their own seat answer (or AI seats if host)
                 const prevQMap = (oldBoard.answers?.[oldQ] && typeof oldBoard.answers[oldQ] === "object") ? oldBoard.answers[oldQ] : {};
                 const nextQMap = (newBoard.answers?.[oldQ] && typeof newBoard.answers[oldQ] === "object") ? newBoard.answers[oldQ] : {};
                 for (let s = 0; s < existing.players.length; s++) {
@@ -628,7 +651,7 @@ export class GameRoomHub {
                   }
                 }
               }
-            } else if (existing.gameType === "call_break" && oldBoard.phase === "round_summary" && newBoard.phase === "bid") {
+            } else if ((existing.gameType === "call_break" || existing.gameType === "twenty_nine") && oldBoard.phase === "round_summary" && newBoard.phase === "bid") {
               const actorPlayer = existing.players?.find((p: any) => p.uid === actor);
               if (!actorPlayer) return new Response("तपाईं यो खेलको सदस्य हुनुहुन्न।", { status: 403 });
             } else if (active.uid!==actor && !(active.uid.startsWith("khelghar-ai") && actor===existing.hostUid)) {
@@ -718,7 +741,7 @@ export class GameRoomHub {
       const invitedUids: string[] = Array.isArray(gs._invitedUids) ? gs._invitedUids : [];
       const declinedSet = new Set<string>(Array.isArray(gs._declinedUids) ? gs._declinedUids : []);
       const currentPlayers: any[] = Array.isArray(room.players) ? [...room.players] : [];
-      const maxAllowed = (room.gameType === "bagh_chal" || room.gameType === "tayal_chal" || room.gameType === "snake_ladder") ? 2 : 4;
+      const maxAllowed = ["bagh_chal","tayal_chal","snake_ladder","changa_chet","dandi_biyo","gatti","checkers","akshar_khel","hisab_daud","nepal_khoj"].includes(room.gameType) ? 2 : 4;
       if (accept) {
         if (!invitedUids.includes(uid)) {
           return Response.json({ error: "तपाईं यो खेल निमन्त्रणामा पर्नुभएको छैन।" }, { status: 403 });
@@ -834,7 +857,7 @@ export class GameRoomHub {
       gs._spectatorUids = Array.from(spectators);
 
       const remainingPlayers = room.players.filter((p: any) => !forfeitedUids.has(p.uid));
-      const isCarromForfeit = room.gameType === "carrom";
+      const isCarromForfeit = room.gameType === "carrom" || room.gameType === "twenty_nine";
       const opposingCarromPlayer = isCarromForfeit
         ? remainingPlayers.find((p: any) => Number(p.seatIndex) % 2 !== Number(playerObj.seatIndex) % 2) || remainingPlayers[0]
         : null;

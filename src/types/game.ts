@@ -1,4 +1,24 @@
-export type GameType = 'pasa_ludo' | 'snake_ladder' | 'bagh_chal' | 'carrom' | 'tayal_chal' | 'call_break' | 'quiz' | 'yatra';
+export type GameType =
+  | 'pasa_ludo'
+  | 'snake_ladder'
+  | 'bagh_chal'
+  | 'carrom'
+  | 'tayal_chal'
+  | 'call_break'
+  | 'quiz'
+  | 'yatra'
+  | 'changa_chet'
+  | 'dandi_biyo'
+  | 'gatti'
+  | 'twenty_nine'
+  | 'baghchal_puzzle'
+  | 'checkers'
+  | 'akshar_khel'
+  | 'hisab_daud'
+  | 'nepal_khoj'
+  | 'rang_aakar';
+
+export type GameCategory = 'nepali' | 'board_cards' | 'kids';
 
 export type PlayMode = 'ai' | 'online';
 
@@ -391,6 +411,7 @@ export interface GameMeta {
   playersLabel: string;
   /** Exact player counts supported by this game's current engine. */
   playerCounts: number[];
+  category: GameCategory;
   image: string;
   accentColor: string;
 }
@@ -403,6 +424,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'परम्परागत ४-रङको डाइस लुडो · छक्का र गोटी पिट्ने नियम',
     playersLabel: '२–४ खेलाडी',
     playerCounts: [2, 3, 4],
+    category: 'board_cards',
     image: '/src/assets/images/card_pasa_ludo_1795956146066.jpg',
     accentColor: '#E11D48',
   },
@@ -413,6 +435,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'बालमैत्री नेपाली बोर्ड गेम · पासा, सिँढी र रमाइलो सर्प',
     playersLabel: '२ खेलाडी',
     playerCounts: [2],
+    category: 'board_cards',
     image: '/assets/snake-ladder-card.svg',
     accentColor: '#F59E0B',
   },
@@ -423,6 +446,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: '४ बाघ विरुद्ध २० बाख्रा · नेपालको मौलिक रणनीतिक खेल',
     playersLabel: '२ खेलाडी',
     playerCounts: [2],
+    category: 'nepali',
     image: '/src/assets/images/card_bagh_chal_1795956147272.jpg',
     accentColor: '#EA580C',
   },
@@ -433,6 +457,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'रानी (Queen) र स्ट्राइकर भौतिकशास्त्र · सटीक निशाना',
     playersLabel: '२–४ खेलाडी',
     playerCounts: [2, 4],
+    category: 'board_cards',
     image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
     accentColor: '#10B981',
   },
@@ -443,6 +468,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'नेपाली कला र संस्कृतिका टायल मिलाउनुहोस् · १५ सेकेन्डको पालो',
     playersLabel: '२ खेलाडी',
     playerCounts: [2],
+    category: 'nepali',
     image: '/assets/tayalchal-card.svg',
     accentColor: '#D4A64A',
   },
@@ -453,6 +479,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'नेपाली ४-खेलाडी लोकप्रिय तास · हुकुम (Spade) र बोलको रणनीति',
     playersLabel: '४ खेलाडी',
     playerCounts: [4],
+    category: 'board_cards',
     image: '/assets/callbreak-card.svg',
     accentColor: '#059669',
   },
@@ -463,6 +490,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     subtitle: 'नेपाल र विश्व सामान्य ज्ञान · १५ सेकेन्डमा छिटो उत्तर प्रतिस्पर्धा',
     playersLabel: '१–४ खेलाडी',
     playerCounts: [1, 2, 3, 4],
+    category: 'kids',
     image: '/assets/quiz-card.svg',
     accentColor: '#38BDF8',
   },
@@ -470,10 +498,121 @@ export const GAMES_CATALOG: GameMeta[] = [
     id: 'yatra',
     titleNe: 'यात्रा',
     titleEn: 'Nepal Journey',
-    subtitle: 'आफ्नो जिल्लाबाट काठमाडौंसम्म वास्तविक सडक नक्सामा Candy Match यात्रा · १००+ चौतारी',
+    subtitle: 'आफ्नो जिल्लाबाट काठमाडौंसम्म वास्तविक सडक नक्सामा Candy Match यात्रा',
     playersLabel: 'एकल खेल',
     playerCounts: [1],
+    category: 'nepali',
     image: '/assets/yatra-card.svg',
     accentColor: '#16A34A',
+  },
+  {
+    id: 'changa_chet',
+    titleNe: 'चङ्गा चेट',
+    titleEn: 'Kite Battle',
+    subtitle: 'दशैँ छतमा हावा र लट्टाइको तान-छोड भिडन्त · विपक्षीको धागो काट्नुहोस्',
+    playersLabel: '२ खेलाडी',
+    playerCounts: [2],
+    category: 'nepali',
+    image: '/assets/changachet-card.svg',
+    accentColor: '#0284C7',
+  },
+  {
+    id: 'dandi_biyo',
+    titleNe: 'डन्डी बियो',
+    titleEn: 'Dandi Biyo',
+    subtitle: 'गाउँको चौतारीमा डन्डीले बियो उफारेर टाढा हान्ने परम्परागत खेल',
+    playersLabel: '२ खेलाडी',
+    playerCounts: [2],
+    category: 'nepali',
+    image: '/assets/dandibiyo-card.svg',
+    accentColor: '#D97706',
+  },
+  {
+    id: 'gatti',
+    titleNe: 'गट्टी (५ ढुङ्गा)',
+    titleEn: 'Gatti Five Stones',
+    subtitle: 'माउ ढुङ्गा आकाशमा फालेर भुइँका गट्टी समेट्ने बाल्यकालको रमाइलो खेल',
+    playersLabel: '२ खेलाडी',
+    playerCounts: [2],
+    category: 'nepali',
+    image: '/assets/gatti-card.svg',
+    accentColor: '#EA580C',
+  },
+  {
+    id: 'twenty_nine',
+    titleNe: '२९ तास (29)',
+    titleEn: '29 Card Game',
+    subtitle: '४ खेलाडी जोडी तास · J(३), 9(२) र लुकेको ट्रम्पको गम्भीर चाल',
+    playersLabel: '४ खेलाडी',
+    playerCounts: [4],
+    category: 'board_cards',
+    image: '/assets/twentynine-card.svg',
+    accentColor: '#2563EB',
+  },
+  {
+    id: 'baghchal_puzzle',
+    titleNe: 'बाघचाल पजल',
+    titleEn: 'Bagh-Chal Puzzles',
+    subtitle: '१२ दिमागी चुनौती · सीमित चालमा बाघ थुन्नुहोस् वा बाख्रा शिकार गर्नुहोस्',
+    playersLabel: 'एकल खेल',
+    playerCounts: [1],
+    category: 'nepali',
+    image: '/assets/baghchal-puzzle-card.svg',
+    accentColor: '#B45309',
+  },
+  {
+    id: 'checkers',
+    titleNe: 'चेकर्स',
+    titleEn: 'Checkers',
+    subtitle: '८×८ बोर्डमा फड्को, दोहोरो शिकार र राजा (King) बनाउने क्लासिक रणनीति',
+    playersLabel: '२ खेलाडी',
+    playerCounts: [2],
+    category: 'board_cards',
+    image: '/assets/checkers-card.svg',
+    accentColor: '#DC2626',
+  },
+  {
+    id: 'akshar_khel',
+    titleNe: 'अक्षर खेल',
+    titleEn: 'Nepali Alphabet Fun',
+    subtitle: 'केटाकेटीका लागि चित्र, स्वर/व्यञ्जन क–ज्ञ र रमाइलो शब्द निर्माण',
+    playersLabel: '१–२ खेलाडी',
+    playerCounts: [1, 2],
+    category: 'kids',
+    image: '/assets/akshar-khel-card.svg',
+    accentColor: '#E11D48',
+  },
+  {
+    id: 'hisab_daud',
+    titleNe: 'हिसाब दौड',
+    titleEn: 'Kids Math Sprint',
+    subtitle: 'चित्र गन्ती, जोड-घटाउ र गुणन मिलाउँदै सगरमाथा पुग्ने रमाइलो दौड',
+    playersLabel: '१–२ खेलाडी',
+    playerCounts: [1, 2],
+    category: 'kids',
+    image: '/assets/hisab-daud-card.svg',
+    accentColor: '#2563EB',
+  },
+  {
+    id: 'nepal_khoj',
+    titleNe: 'नेपाल खोज',
+    titleEn: 'Nepal Explorer Memory',
+    subtitle: 'डाँफे, लालीगुराँस, हिमाल र चाडपर्व जोडा मिलाउने स्मरण र ज्ञान खेल',
+    playersLabel: '१–२ खेलाडी',
+    playerCounts: [1, 2],
+    category: 'kids',
+    image: '/assets/nepal-khoj-card.svg',
+    accentColor: '#0D9488',
+  },
+  {
+    id: 'rang_aakar',
+    titleNe: 'रङ र आकार',
+    titleEn: 'Colors & Shapes Lab',
+    subtitle: 'साना नानीबाबुका लागि रङ मिसावट, ज्यामितीय आकार र क्रम चिन्ने खेल',
+    playersLabel: 'एकल खेल',
+    playerCounts: [1],
+    category: 'kids',
+    image: '/assets/rang-aakar-card.svg',
+    accentColor: '#9333EA',
   },
 ];

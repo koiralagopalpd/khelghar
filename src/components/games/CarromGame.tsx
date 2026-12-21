@@ -46,8 +46,10 @@ const RIM = 44;
 const INNER_MIN = RIM;
 const INNER_MAX = BOARD_SIZE - RIM;
 const COIN_R = 13.5;
-const STRIKER_R = 17.5;
-const POCKET_R = 22.5;
+const STRIKER_R = 21.5;
+const POCKET_R = 24.5;
+const MAX_PULL_DIST = 185;
+const MAX_SHOT_POWER = 2650;
 const POCKETS: [number, number][] = [
   [66, 66],
   [574, 66],
@@ -438,6 +440,7 @@ export const CarromGame: React.FC<Props> = ({
   const [strikerOffset, setStrikerOffset] = useState(0);
   const [isSimulating, setIsSimulating] = useState(false);
   const [dragAim, setDragAim] = useState<{ x: number; y: number } | null>(null);
+  const dragModeRef = useRef<'slide' | 'aim' | null>(null);
   const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winnerSeat !== null);
   const [moveNotice, setMoveNotice] = useState('');
   const localStateRef = useRef(localState);
@@ -663,7 +666,7 @@ export const CarromGame: React.FC<Props> = ({
           vx: shot.vx,
           vy: shot.vy,
           r: STRIKER_R,
-          mass: 2.1,
+          mass: 2.5,
           pocketed: false,
         },
       ];
@@ -1050,46 +1053,159 @@ export const CarromGame: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // Striker
-      const strikerBody = activeBodies?.find((b) => b.type === 'S');
-      if (strikerBody && !strikerBody.pocketed) {
-        const sg = ctx.createRadialGradient(
-          strikerBody.x - 5,
-          strikerBody.y - 5,
-          3,
-          strikerBody.x,
-          strikerBody.y,
-          STRIKER_R
-        );
-        sg.addColorStop(0, '#FFFBEB');
-        sg.addColorStop(0.65, '#FDE68A');
-        sg.addColorStop(1, '#D97706');
+      // Active Baseline Highlight Guide (unified slide-on-baseline + drag-to-shoot hint)
+      if (!isSimulating && state.winnerSeat === null && canShoot) {
+        const bCenter = getCanonicalStrikerPos(activeSide, 0);
+        const bStart = getCanonicalStrikerPos(activeSide, -SLIDER_MAX_OFFSET);
+        const bEnd = getCanonicalStrikerPos(activeSide, SLIDER_MAX_OFFSET);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
+        ctx.lineWidth = 20;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.arc(strikerBody.x, strikerBody.y, STRIKER_R, 0, Math.PI * 2);
+        ctx.moveTo(bStart.x, bStart.y);
+        ctx.lineTo(bEnd.x, bEnd.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(bStart.x, bStart.y);
+        ctx.lineTo(bEnd.x, bEnd.y);
+        ctx.stroke();
+        void bCenter;
+        ctx.restore();
+      }
+
+      // Helper to paint ornate tournament Carrom Striker
+      const drawOrnateStriker = (x: number, y: number, blocked: boolean) => {
+        ctx.save();
+        // Elevated soft shadow
+        ctx.beginPath();
+        ctx.arc(x + 2, y + 3.2, STRIKER_R + 0.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.36)';
+        ctx.fill();
+
+        // Outer metallic gold/bronze chamfer rim
+        const sg = ctx.createRadialGradient(x - 6, y - 6, 3, x, y, STRIKER_R);
+        if (blocked) {
+          sg.addColorStop(0, '#FECACA');
+          sg.addColorStop(0.65, '#EF4444');
+          sg.addColorStop(1, '#991B1B');
+        } else {
+          sg.addColorStop(0, '#FFFFFF');
+          sg.addColorStop(0.58, '#FEF3C7');
+          sg.addColorStop(0.86, '#F59E0B');
+          sg.addColorStop(1, '#78350F');
+        }
+        ctx.beginPath();
+        ctx.arc(x, y, STRIKER_R, 0, Math.PI * 2);
         ctx.fillStyle = sg;
         ctx.fill();
         ctx.lineWidth = 2.6;
-        ctx.strokeStyle = '#78350F';
+        ctx.strokeStyle = blocked ? '#7F1D1D' : '#451A03';
         ctx.stroke();
+
+        // Ivory inner pearl disc
+        ctx.beginPath();
+        ctx.arc(x, y, STRIKER_R * 0.74, 0, Math.PI * 2);
+        ctx.fillStyle = blocked ? '#FEE2E2' : '#FFFDF7';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = blocked ? '#B91C1C' : '#B45309';
+        ctx.stroke();
+
+        // Geometric 8-point mandala star in center
+        ctx.save();
+        ctx.translate(x, y);
+        for (let k = 0; k < 8; k++) {
+          ctx.rotate(Math.PI / 4);
+          ctx.beginPath();
+          ctx.moveTo(0, -STRIKER_R * 0.2);
+          ctx.lineTo(STRIKER_R * 0.14, -STRIKER_R * 0.45);
+          ctx.lineTo(0, -STRIKER_R * 0.68);
+          ctx.lineTo(-STRIKER_R * 0.14, -STRIKER_R * 0.45);
+          ctx.closePath();
+          ctx.fillStyle = blocked
+            ? 'rgba(185, 28, 28, 0.7)'
+            : k % 2 === 0
+            ? 'rgba(185, 28, 28, 0.85)'
+            : 'rgba(217, 119, 6, 0.85)';
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Center jewel dot
+        ctx.beginPath();
+        ctx.arc(x, y, STRIKER_R * 0.22, 0, Math.PI * 2);
+        ctx.fillStyle = blocked ? '#991B1B' : '#B91C1C';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#FDE047';
+        ctx.stroke();
+
+        // Top-left glossy specular highlight
+        ctx.beginPath();
+        ctx.ellipse(x - STRIKER_R * 0.34, y - STRIKER_R * 0.36, STRIKER_R * 0.32, STRIKER_R * 0.16, -Math.PI / 4, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+        ctx.fill();
+        ctx.restore();
+      };
+
+      // Striker
+      const strikerBody = activeBodies?.find((b) => b.type === 'S');
+      if (strikerBody && !strikerBody.pocketed) {
+        drawOrnateStriker(strikerBody.x, strikerBody.y, false);
       } else if (!isSimulating && state.winnerSeat === null) {
         const sx = activeStrikerCanonical.x;
         const sy = activeStrikerCanonical.y;
 
+        if (canShoot && !dragAim) {
+          // Subtle pulse handle ring around active striker to invite slide/pull
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sx, sy, STRIKER_R + 6, 0, Math.PI * 2);
+          ctx.strokeStyle = isStrikerBlocked ? 'rgba(239, 68, 68, 0.7)' : 'rgba(251, 191, 36, 0.65)';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         if (dragAim && canShoot) {
           const dx = sx - dragAim.x;
           const dy = sy - dragAim.y;
-          const pullDist = Math.min(140, Math.hypot(dx, dy));
-          if (pullDist > 10) {
+          const pullDist = Math.min(MAX_PULL_DIST, Math.hypot(dx, dy));
+          if (pullDist > 12) {
             const ang = Math.atan2(dy, dx);
-            const pct = Math.round((pullDist / 140) * 100);
-            const aimEndX = sx + Math.cos(ang) * (pullDist * 2.4);
-            const aimEndY = sy + Math.sin(ang) * (pullDist * 2.4);
+            const pct = Math.round((pullDist / MAX_PULL_DIST) * 100);
+            const aimLen = 120 + pullDist * 2.3;
+            const aimEndX = sx + Math.cos(ang) * aimLen;
+            const aimEndY = sy + Math.sin(ang) * aimLen;
 
             ctx.save();
-            // Forward aim trajectory
-            ctx.setLineDash([7, 6]);
-            ctx.strokeStyle = '#059669';
+            // Slingshot pullback band line
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
             ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx - Math.cos(ang) * pullDist, sy - Math.sin(ang) * pullDist);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(sx - Math.cos(ang) * pullDist, sy - Math.sin(ang) * pullDist, 7, 0, Math.PI * 2);
+            ctx.fillStyle = '#F59E0B';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.stroke();
+
+            // Forward aim trajectory
+            const powerColor = pullDist > MAX_PULL_DIST * 0.72 ? '#EF4444' : pullDist > MAX_PULL_DIST * 0.38 ? '#F59E0B' : '#10B981';
+            ctx.setLineDash([8, 6]);
+            ctx.strokeStyle = powerColor;
+            ctx.lineWidth = 3.2;
             ctx.beginPath();
             ctx.moveTo(sx, sy);
             ctx.lineTo(aimEndX, aimEndY);
@@ -1098,60 +1214,38 @@ export const CarromGame: React.FC<Props> = ({
             // Target reticle
             ctx.setLineDash([]);
             ctx.beginPath();
-            ctx.arc(aimEndX, aimEndY, 6, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(16, 185, 129, 0.85)';
+            ctx.arc(aimEndX, aimEndY, 6.5, 0, Math.PI * 2);
+            ctx.fillStyle = powerColor;
             ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.stroke();
 
             // Power ring around striker
-            const powerColor = pullDist > 105 ? '#DC2626' : pullDist > 60 ? '#D97706' : '#10B981';
             ctx.strokeStyle = powerColor;
-            ctx.lineWidth = 2.5;
+            ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.arc(sx, sy, STRIKER_R + pullDist * 0.35, 0, Math.PI * 2);
+            ctx.arc(sx, sy, STRIKER_R + 4 + (pullDist / MAX_PULL_DIST) * 38, 0, Math.PI * 2);
             ctx.stroke();
 
             // Power percentage label upright
-            ctx.translate(sx, sy - STRIKER_R - 22);
+            ctx.translate(sx, sy - STRIKER_R - 26);
             ctx.rotate((-viewTurns * Math.PI) / 2);
-            ctx.fillStyle = 'rgba(18, 12, 8, 0.85)';
-            ctx.fillRect(-20, -10, 40, 18);
-            ctx.fillStyle = '#FDE68A';
-            ctx.font = 'bold 11px sans-serif';
+            ctx.fillStyle = 'rgba(18, 12, 8, 0.88)';
+            ctx.fillRect(-24, -11, 48, 22);
+            ctx.strokeStyle = powerColor;
+            ctx.lineWidth = 1.4;
+            ctx.strokeRect(-24, -11, 48, 22);
+            ctx.fillStyle = '#FEF3C7';
+            ctx.font = 'bold 12px sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(`${pct}%`, 0, -1);
+            ctx.fillText(`${pct}%`, 0, 0);
             ctx.restore();
           }
         }
 
-        // Striker shadow & pearl finish
-        ctx.beginPath();
-        ctx.arc(sx + 1.5, sy + 2, STRIKER_R, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0,0,0,0.3)';
-        ctx.fill();
-
-        const sg = ctx.createRadialGradient(sx - 5, sy - 5, 3, sx, sy, STRIKER_R);
-        if (canShoot && isStrikerBlocked) {
-          sg.addColorStop(0, '#FCA5A5');
-          sg.addColorStop(1, '#DC2626');
-        } else {
-          sg.addColorStop(0, '#FFFFFF');
-          sg.addColorStop(0.65, '#FEF3C7');
-          sg.addColorStop(1, '#D97706');
-        }
-        ctx.beginPath();
-        ctx.arc(sx, sy, STRIKER_R, 0, Math.PI * 2);
-        ctx.fillStyle = sg;
-        ctx.fill();
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#991B1B' : '#92400E';
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(sx, sy, STRIKER_R * 0.45, 0, Math.PI * 2);
-        ctx.strokeStyle = canShoot && isStrikerBlocked ? '#FEE2E2' : '#B45309';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
+        drawOrnateStriker(sx, sy, canShoot && isStrikerBlocked);
       }
 
       ctx.restore();
@@ -1160,33 +1254,63 @@ export const CarromGame: React.FC<Props> = ({
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [state, activeStrikerCanonical, isSimulating, dragAim, canShoot, isStrikerBlocked, viewTurns]);
+  }, [state, activeStrikerCanonical, activeSide, isSimulating, dragAim, canShoot, isStrikerBlocked, viewTurns]);
 
   const toCanonicalBoardCoord = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const vx = ((e.clientX - rect.left) / rect.width) * BOARD_SIZE;
     const vy = ((e.clientY - rect.top) / rect.height) * BOARD_SIZE;
-    return unrotatePoint(vx, vy, viewTurns);
+    return { ...unrotatePoint(vx, vy, viewTurns), vx, vy };
   };
 
+  // Unified on-board pointer control:
+  // - Touch near the striker -> slingshot pullback aiming & shooting
+  // - Touch anywhere along the bottom baseline strip -> smoothly slide striker left/right
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canShoot || isStrikerBlocked) return;
+    if (!canShoot) return;
     const pt = toCanonicalBoardCoord(e);
-    if (Math.hypot(pt.x - activeStrikerCanonical.x, pt.y - activeStrikerCanonical.y) <= STRIKER_R + 52) {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {}
-      setDragAim(pt);
+    const distFromStriker = Math.hypot(
+      pt.x - activeStrikerCanonical.x,
+      pt.y - activeStrikerCanonical.y
+    );
+
+    const onViewerBaselineBand =
+      Math.abs(pt.vy - (CENTER + BASELINE_DIST)) <= 46 &&
+      Math.abs(pt.vx - CENTER) <= SLIDER_MAX_OFFSET + 38;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+
+    if (distFromStriker <= STRIKER_R + 28 && !isStrikerBlocked) {
+      dragModeRef.current = 'aim';
+      setDragAim({ x: pt.x, y: pt.y });
+      return;
+    }
+
+    if (onViewerBaselineBand) {
+      dragModeRef.current = 'slide';
+      const nextOff = Math.max(-SLIDER_MAX_OFFSET, Math.min(SLIDER_MAX_OFFSET, pt.vx - CENTER));
+      setStrikerOffset(nextOff);
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragAim) return;
-    setDragAim(toCanonicalBoardCoord(e));
+    const modeKind = dragModeRef.current;
+    if (!modeKind) return;
+    const pt = toCanonicalBoardCoord(e);
+    if (modeKind === 'slide') {
+      const nextOff = Math.max(-SLIDER_MAX_OFFSET, Math.min(SLIDER_MAX_OFFSET, pt.vx - CENTER));
+      setStrikerOffset(nextOff);
+    } else if (modeKind === 'aim') {
+      setDragAim({ x: pt.x, y: pt.y });
+    }
   };
 
   const handlePointerUp = () => {
-    if (!dragAim || !canShoot || isStrikerBlocked) {
+    const modeKind = dragModeRef.current;
+    dragModeRef.current = null;
+    if (modeKind !== 'aim' || !dragAim || !canShoot || isStrikerBlocked) {
       setDragAim(null);
       return;
     }
@@ -1198,7 +1322,9 @@ export const CarromGame: React.FC<Props> = ({
     setDragAim(null);
 
     if (dist < 14) return;
-    const power = Math.min(140, dist) * 10.5;
+    const clampedPull = Math.min(MAX_PULL_DIST, dist);
+    const ratio = clampedPull / MAX_PULL_DIST;
+    const power = Math.pow(ratio, 0.92) * MAX_SHOT_POWER;
     const nx = dx / dist;
     const ny = dy / dist;
 
@@ -1409,8 +1535,8 @@ export const CarromGame: React.FC<Props> = ({
         {(() => {
           const hasSides = leftSeat !== null || rightSeat !== null;
           const boardSideExpr = hasSides
-            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13.5rem))'
-            : 'min(94vw, calc(100dvh - 13.5rem))';
+            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 10.5rem))'
+            : 'min(95vw, calc(100dvh - 10.5rem))';
           return (
             <>
               {topSeat !== null && (
@@ -1485,35 +1611,6 @@ export const CarromGame: React.FC<Props> = ({
             </>
           );
         })()}
-      </div>
-
-      {/* Slim Bottom Striker Slider */}
-      <div
-        className="w-full bg-[#1E1712] border border-amber-500/25 rounded-xl px-3.5 py-2 flex items-center gap-3 shrink-0"
-        style={{
-          maxWidth:
-            leftSeat !== null || rightSeat !== null
-              ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13.5rem))'
-              : 'min(94vw, calc(100dvh - 13.5rem))',
-        }}
-      >
-        <input
-          type="range"
-          min={-SLIDER_MAX_OFFSET}
-          max={SLIDER_MAX_OFFSET}
-          value={strikerOffset}
-          disabled={!canShoot}
-          aria-label="स्ट्राइकर सार्नुहोस्"
-          onChange={(e) => setStrikerOffset(Number(e.target.value))}
-          className="w-full accent-amber-500 cursor-pointer disabled:opacity-40"
-        />
-        <span className="text-[11px] font-medium text-amber-200 whitespace-nowrap shrink-0">
-          {!canShoot
-            ? 'प्रतीक्षा'
-            : isStrikerBlocked
-            ? 'अवरोध!'
-            : 'तानेर हान्नुहोस्'}
-        </span>
       </div>
     </div>
   );

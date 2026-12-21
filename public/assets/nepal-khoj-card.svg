@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<defs>
+  <linearGradient id="nepalbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#059669"/><stop offset="55%" stop-color="#0d9488"/><stop offset="100%" stop-color="#0f766e"/></linearGradient>
+</defs>
+<rect width="900" height="600" rx="40" fill="url(#nepalbg)"/>
+<g transform="translate(155 95)">
+  <rect width="265" height="260" rx="28" fill="#fef3c7" stroke="#fde047" stroke-width="6"/>
+  <text x="132" y="150" font-size="112" text-anchor="middle">🦚</text>
+  <text x="132" y="220" font-family="sans-serif" font-size="34" font-weight="900" text-anchor="middle" fill="#92400e">डाँफे</text>
+</g>
+<g transform="translate(480 95)">
+  <rect width="265" height="260" rx="28" fill="#fff1f2" stroke="#fda4af" stroke-width="6"/>
+  <text x="132" y="150" font-size="112" text-anchor="middle">🌺</text>
+  <text x="132" y="220" font-family="sans-serif" font-size="34" font-weight="900" text-anchor="middle" fill="#be123c">लालीगुराँस</text>
+</g>
+<text x="450" y="468" font-family="sans-serif" font-size="60" font-weight="900" text-anchor="middle" fill="#fff">नेपाल खोज</text>
+<text x="450" y="525" font-family="sans-serif" font-size="27" font-weight="bold" text-anchor="middle" fill="#ccfbf1">स्मरण शक्ति र नेपाल चिनाउने ज्ञान कार्ड</text>
+</svg>

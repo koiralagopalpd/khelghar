@@ -112,6 +112,36 @@ const QuizGame = lazy(() =>
 const JourneyGame = lazy(() =>
   import('./components/games/JourneyGame').then((m) => ({ default: m.JourneyGame }))
 );
+const ChangaChetGame = lazy(() =>
+  import('./components/games/ChangaChetGame').then((m) => ({ default: m.ChangaChetGame }))
+);
+const DandiBiyoGame = lazy(() =>
+  import('./components/games/DandiBiyoGame').then((m) => ({ default: m.DandiBiyoGame }))
+);
+const GattiGame = lazy(() =>
+  import('./components/games/GattiGame').then((m) => ({ default: m.GattiGame }))
+);
+const TwentyNineGame = lazy(() =>
+  import('./components/games/TwentyNineGame').then((m) => ({ default: m.TwentyNineGame }))
+);
+const BaghChalPuzzleGame = lazy(() =>
+  import('./components/games/BaghChalPuzzleGame').then((m) => ({ default: m.BaghChalPuzzleGame }))
+);
+const CheckersGame = lazy(() =>
+  import('./components/games/CheckersGame').then((m) => ({ default: m.CheckersGame }))
+);
+const AksharKhelGame = lazy(() =>
+  import('./components/games/AksharKhelGame').then((m) => ({ default: m.AksharKhelGame }))
+);
+const HisabDaudGame = lazy(() =>
+  import('./components/games/HisabDaudGame').then((m) => ({ default: m.HisabDaudGame }))
+);
+const NepalKhojGame = lazy(() =>
+  import('./components/games/NepalKhojGame').then((m) => ({ default: m.NepalKhojGame }))
+);
+const RangAakarGame = lazy(() =>
+  import('./components/games/RangAakarGame').then((m) => ({ default: m.RangAakarGame }))
+);
 const GroupRoomsHub = lazy(() =>
   import('./components/GroupRoomsHub').then((m) => ({ default: m.GroupRoomsHub }))
 );
@@ -2513,6 +2543,90 @@ function GameShell() {
                 currentUser={profile}
                 onExit={handleExitGame}
                 onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'changa_chet' && (
+              <ChangaChetGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'dandi_biyo' && (
+              <DandiBiyoGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'gatti' && (
+              <GattiGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'twenty_nine' && (
+              <TwentyNineGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'baghchal_puzzle' && (
+              <BaghChalPuzzleGame
+                currentUser={profile}
+                onExit={handleExitGame}
+              />
+            )}
+            {activeGame === 'checkers' && (
+              <CheckersGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'akshar_khel' && (
+              <AksharKhelGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'hisab_daud' && (
+              <HisabDaudGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'nepal_khoj' && (
+              <NepalKhojGame
+                mode={playMode}
+                room={activeRoom}
+                currentUser={profile}
+                onExit={handleExitGame}
+                onSendInGameChat={handleSendInGameChat}
+              />
+            )}
+            {activeGame === 'rang_aakar' && (
+              <RangAakarGame
+                currentUser={profile}
+                onExit={handleExitGame}
               />
             )}
           </Suspense>

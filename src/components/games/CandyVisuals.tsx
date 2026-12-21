@@ -7,26 +7,27 @@ export function CandySVG({ piece }: { piece: CandyPieceData }) {
 
   if (special === 'color-bomb' || color === 'rainbow') {
     return (
-      <div className={`relative w-[84%] h-[84%] flex items-center justify-center ${animClass}`}>
-        <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-[0_4px_6px_rgba(0,0,0,0.55)]">
+      <div className={`relative w-[92%] h-[92%] flex items-center justify-center ${animClass}`}>
+        <div className="pointer-events-none absolute inset-0 rounded-full bg-amber-300/25 blur-[4px] animate-pulse" />
+        <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-[0_4px_7px_rgba(0,0,0,0.65)]">
           <defs>
-            <radialGradient id="cb-choco" cx="35%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#78422c" />
-              <stop offset="55%" stopColor="#3f1d12" />
-              <stop offset="100%" stopColor="#1e0b05" />
+            <radialGradient id="cb-choco" cx="34%" cy="28%" r="72%">
+              <stop offset="0%" stopColor="#9c563a" />
+              <stop offset="52%" stopColor="#4c2113" />
+              <stop offset="100%" stopColor="#1b0904" />
             </radialGradient>
           </defs>
-          <circle cx="32" cy="32" r="27" fill="url(#cb-choco)" stroke="#fde68a" strokeWidth="2.5" />
+          <circle cx="32" cy="32" r="28" fill="url(#cb-choco)" stroke="#fde68a" strokeWidth="2.6" />
           <g className="origin-center animate-rainbow-spin">
-            <circle cx="21" cy="20" r="3.4" fill="#fb7185" />
-            <circle cx="39" cy="17" r="3.4" fill="#facc15" />
-            <circle cx="46" cy="31" r="3.4" fill="#4ade80" />
-            <circle cx="38" cy="45" r="3.4" fill="#38bdf8" />
-            <circle cx="21" cy="43" r="3.4" fill="#c084fc" />
-            <circle cx="16" cy="31" r="3.1" fill="#fb923c" />
-            <circle cx="32" cy="32" r="4.2" fill="#ffffff" opacity="0.92" />
+            <circle cx="21" cy="20" r="4" fill="#fb7185" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="39" cy="17" r="4" fill="#facc15" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="47" cy="31" r="4" fill="#4ade80" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="38" cy="46" r="4" fill="#38bdf8" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="20" cy="44" r="4" fill="#c084fc" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="15" cy="31" r="3.6" fill="#fb923c" stroke="#fff" strokeWidth="0.9" />
+            <circle cx="32" cy="32" r="5" fill="#ffffff" />
           </g>
-          <ellipse cx="24" cy="18" rx="9" ry="4" transform="rotate(-25 24 18)" fill="#ffffff" opacity="0.35" />
+          <ellipse cx="24" cy="17" rx="10" ry="4.5" transform="rotate(-24 24 17)" fill="#ffffff" opacity="0.45" />
         </svg>
       </div>
     );
@@ -38,48 +39,48 @@ export function CandySVG({ piece }: { piece: CandyPieceData }) {
   const isStripedV = special === 'striped-v';
 
   const palettes = {
-    red: { c1: '#fda4af', c2: '#f43f5e', c3: '#9f1239', stroke: '#ffe4e6' },
-    orange: { c1: '#fed7aa', c2: '#fb923c', c3: '#c2410c', stroke: '#ffedd5' },
-    yellow: { c1: '#fef08a', c2: '#facc15', c3: '#a16207', stroke: '#fef9c3' },
-    green: { c1: '#bbf7d0', c2: '#22c55e', c3: '#15803d', stroke: '#dcfce7' },
-    blue: { c1: '#bae6fd', c2: '#0ea5e9', c3: '#0369a1', stroke: '#e0f2fe' },
-    purple: { c1: '#e9d5ff', c2: '#a855f7', c3: '#6b21a8', stroke: '#f3e8ff' },
+    red: { c1: '#fecdd3', c2: '#f43f5e', c3: '#881337', stroke: '#fff1f2' },
+    orange: { c1: '#fed7aa', c2: '#fb923c', c3: '#9a3412', stroke: '#fff7ed' },
+    yellow: { c1: '#fef9c3', c2: '#facc15', c3: '#854d0e', stroke: '#fefce8' },
+    green: { c1: '#bbf7d0', c2: '#22c55e', c3: '#14532d', stroke: '#f0fdf4' },
+    blue: { c1: '#bae6fd', c2: '#0ea5e9', c3: '#0c4a6e', stroke: '#f0f9ff' },
+    purple: { c1: '#f3e8ff', c2: '#a855f7', c3: '#581c87', stroke: '#faf5ff' },
   };
   const pal = palettes[color];
 
   return (
-    <div className={`relative w-[82%] h-[82%] flex items-center justify-center ${animClass}`}>
+    <div className={`relative w-[90%] h-[90%] flex items-center justify-center ${animClass}`}>
       {isWrapped && (
         <div
-          className="absolute -inset-[4px] rounded-xl border-2 border-amber-200/90 bg-white/15 shadow-[0_0_12px_rgba(253,224,71,0.7)] pointer-events-none"
+          className="absolute -inset-[3px] rounded-xl border-2 border-amber-200 bg-amber-300/20 shadow-[0_0_14px_rgba(253,224,71,0.85)] pointer-events-none animate-pulse"
           style={{
             clipPath: 'polygon(10% 0%, 90% 0%, 100% 15%, 100% 85%, 90% 100%, 10% 100%, 0% 85%, 0% 15%)',
           }}
         />
       )}
-      <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-[0_4px_5px_rgba(12,6,28,0.52)]">
+      <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-[0_4px_5px_rgba(8,3,20,0.62)]">
         <defs>
-          <radialGradient id={`g-${uid}`} cx="32%" cy="26%" r="72%">
+          <radialGradient id={`g-${uid}`} cx="30%" cy="24%" r="74%">
             <stop offset="0%" stopColor={pal.c1} />
-            <stop offset="52%" stopColor={pal.c2} />
+            <stop offset="48%" stopColor={pal.c2} />
             <stop offset="100%" stopColor={pal.c3} />
           </radialGradient>
           <clipPath id={`clip-${uid}`}>
             {color === 'red' && (
-              <path d="M32 56 C15 47 10 33 12 21 C14 12 22 9 32 13 C42 9 50 12 52 21 C54 33 49 47 32 56 Z" />
+              <path d="M32 57 C14 48 9 33 11 20 C13 11 22 8 32 12 C42 8 51 11 53 20 C55 33 50 48 32 57 Z" />
             )}
             {color === 'orange' && (
-              <ellipse cx="32" cy="32" rx="22" ry="17" transform="rotate(-24 32 32)" />
+              <ellipse cx="32" cy="32" rx="23" ry="18" transform="rotate(-24 32 32)" />
             )}
             {color === 'yellow' && (
-              <path d="M32 9 C46 14 55 28 52 42 C49 52 39 55 32 55 C25 55 15 52 12 42 C9 28 18 14 32 9 Z" />
+              <path d="M32 8 C47 13 56 28 53 43 C50 53 40 56 32 56 C24 56 14 53 11 43 C8 28 17 13 32 8 Z" />
             )}
             {color === 'green' && (
-              <rect x="11" y="11" width="42" height="42" rx="13" />
+              <rect x="10" y="10" width="44" height="44" rx="14" />
             )}
-            {color === 'blue' && <circle cx="32" cy="32" r="22" />}
+            {color === 'blue' && <circle cx="32" cy="32" r="23" />}
             {color === 'purple' && (
-              <path d="M32 9 C40 9 45 14 46 20 C52 22 54 29 51 35 C53 42 47 50 40 50 C37 54 27 54 24 50 C17 50 11 42 13 35 C10 29 12 22 18 20 C19 14 24 9 32 9 Z" />
+              <path d="M32 8 C40 8 45 13 46 19 C53 21 55 29 52 35 C54 43 48 51 40 51 C37 55 27 55 24 51 C16 51 10 43 12 35 C9 29 11 21 18 19 C19 13 24 8 32 8 Z" />
             )}
           </clipPath>
         </defs>
@@ -87,85 +88,89 @@ export function CandySVG({ piece }: { piece: CandyPieceData }) {
         <g clipPath={`url(#clip-${uid})`}>
           <rect x="0" y="0" width="64" height="64" fill={`url(#g-${uid})`} />
 
-          {/* Candy-specific subtle facet details */}
+          {/* Facet & sugar sheen details */}
+          {color === 'red' && (
+            <path d="M20 20 C24 15, 29 16, 31 20" fill="none" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" opacity="0.5" />
+          )}
           {color === 'blue' && (
             <path
-              d="M15 32 C22 22, 42 22, 49 32 C42 42, 22 42, 15 32 Z"
+              d="M14 32 C22 20, 42 20, 50 32 C42 44, 22 44, 14 32 Z"
               fill="#ffffff"
-              opacity="0.16"
+              opacity="0.22"
             />
           )}
           {color === 'green' && (
-            <rect x="16" y="16" width="32" height="32" rx="9" fill="none" stroke="#ffffff" strokeWidth="2" opacity="0.25" />
+            <rect x="15" y="15" width="34" height="34" rx="10" fill="none" stroke="#ffffff" strokeWidth="2.4" opacity="0.32" />
           )}
           {color === 'purple' && (
-            <g fill="#ffffff" opacity="0.15">
-              <circle cx="26" cy="24" r="6" />
-              <circle cx="38" cy="24" r="6" />
-              <circle cx="32" cy="34" r="7" />
+            <g fill="#ffffff" opacity="0.2">
+              <circle cx="25" cy="24" r="6.5" />
+              <circle cx="39" cy="24" r="6.5" />
+              <circle cx="32" cy="35" r="7.5" />
             </g>
           )}
 
           {/* Crisp Sugar Stripes for Striped Candies */}
           {isStripedH && (
-            <g fill="#ffffff" opacity="0.86">
-              <rect x="0" y="14" width="64" height="5.5" />
-              <rect x="0" y="29" width="64" height="6" />
-              <rect x="0" y="45" width="64" height="5.5" />
+            <g fill="#ffffff" opacity="0.92">
+              <rect x="0" y="13" width="64" height="6" />
+              <rect x="0" y="29" width="64" height="6.5" />
+              <rect x="0" y="45" width="64" height="6" />
             </g>
           )}
           {isStripedV && (
-            <g fill="#ffffff" opacity="0.86">
-              <rect x="14" y="0" width="5.5" height="64" />
-              <rect x="29" y="0" width="6" height="64" />
-              <rect x="45" y="0" width="5.5" height="64" />
+            <g fill="#ffffff" opacity="0.92">
+              <rect x="13" y="0" width="6" height="64" />
+              <rect x="29" y="0" width="6.5" height="64" />
+              <rect x="45" y="0" width="6" height="64" />
             </g>
           )}
 
-          {/* Glossy top highlight */}
-          <ellipse cx="24" cy="19" rx="10" ry="4.5" transform="rotate(-24 24 19)" fill="#ffffff" opacity="0.58" />
-          <circle cx="18" cy="25" r="2.2" fill="#ffffff" opacity="0.45" />
+          {/* Glossy Sugar Glaze Highlight + Bottom Rim Bounce */}
+          <ellipse cx="24" cy="18" rx="11" ry="5" transform="rotate(-24 24 18)" fill="#ffffff" opacity="0.68" />
+          <circle cx="17" cy="25" r="2.6" fill="#ffffff" opacity="0.55" />
+          <ellipse cx="36" cy="50" rx="10" ry="3" fill="#ffffff" opacity="0.22" />
         </g>
 
         {/* Outer crisp candy rim */}
         {color === 'red' && (
           <path
-            d="M32 56 C15 47 10 33 12 21 C14 12 22 9 32 13 C42 9 50 12 52 21 C54 33 49 47 32 56 Z"
+            d="M32 57 C14 48 9 33 11 20 C13 11 22 8 32 12 C42 8 51 11 53 20 C55 33 50 48 32 57 Z"
             fill="none"
             stroke={pal.stroke}
-            strokeWidth="2.2"
+            strokeWidth="2.4"
           />
         )}
         {color === 'orange' && (
           <ellipse
             cx="32"
             cy="32"
-            rx="22"
-            ry="17"
+            rx="23"
+            ry="18"
             transform="rotate(-24 32 32)"
             fill="none"
             stroke={pal.stroke}
-            strokeWidth="2.2"
+            strokeWidth="2.4"
           />
         )}
         {color === 'yellow' && (
           <path
-            d="M32 9 C46 14 55 28 52 42 C49 52 39 55 32 55 C25 55 15 52 12 42 C9 28 18 14 32 9 Z"
+            d="M32 8 C47 13 56 28 53 43 C50 53 40 56 32 56 C24 56 14 53 11 43 C8 28 17 13 32 8 Z"
             fill="none"
             stroke={pal.stroke}
-            strokeWidth="2.2"
+            strokeWidth="2.4"
           />
         )}
         {color === 'green' && (
-          <rect x="11" y="11" width="42" height="42" rx="13" fill="none" stroke={pal.stroke} strokeWidth="2.2" />
+          <rect x="10" y="10" width="44" height="44" rx="14" fill="none" stroke={pal.stroke} strokeWidth="2.4" />
         )}
-        {color === 'blue' && <circle cx="32" cy="32" r="22" fill="none" stroke={pal.stroke} strokeWidth="2.2" />}
+        {color === 'blue' && <circle cx="32" cy="32" r="23" fill="none" stroke={pal.stroke} strokeWidth="2.4" />}
         {color === 'purple' && (
           <path
-            d="M32 9 C40 9 45 14 46 20 C52 22 54 29 51 35 C53 42 47 50 40 50 C37 54 27 54 24 50 C17 50 11 42 13 35 C10 29 12 22 18 20 C19 14 24 9 32 9 Z"
+            d="M32 8 C40 8 45 13 46 19 C53 21 55 29 52 35 C54 43 48 51 40 51 C37 55 27 55 24 51 C16 51 10 43 12 35 C9 29 11 21 18 19 C19 13 24 8 32 8 Z"
             fill="none"
             stroke={pal.stroke}
-            strokeWidth="2.2"
+            strokeWidth="2.4"
           />
         )}
       </svg>
