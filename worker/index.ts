@@ -101,7 +101,7 @@ function normalizePrivateChatMime(raw:string):string{
  if(!base||ACTIVE_CONTENT_TYPES.has(base)||base.includes("svg")||base.includes("html"))return"application/octet-stream";
  return String(raw||"application/octet-stream").slice(0,160);
 }
-const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES=new Set(["","pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 function sanitizeWallpaperCssInput(raw:unknown):string{
  const s=String(raw||"").replace(/[\r\n\t]+/g," ").trim().slice(0,400);
  if(!s||/[;{}<>]|url\s*\(|expression\s*\(|@import|javascript:/i.test(s))return"linear-gradient(180deg,#0E141B 0%,#12202E 100%)";
@@ -560,6 +560,7 @@ async function getUserWallpaperState(db:D1Database,uid:string,dailyLimitRaw:numb
 }
 function groupGameTitleNe(gameType:string){
  if(gameType==="pasa_ludo")return "लुडो";
+ if(gameType==="snake_ladder")return "सर्प र सिँढी";
  if(gameType==="bagh_chal")return "बाघचाल";
  if(gameType==="carrom")return "क्यारम";
  if(gameType==="tayal_chal")return "टायलचाल";
@@ -568,7 +569,7 @@ function groupGameTitleNe(gameType:string){
  return gameType||"खेल";
 }
 function isValidGroupGamePlayerCount(gameType:string,count:number){
- if(gameType==="bagh_chal"||gameType==="tayal_chal")return count===2;
+ if(gameType==="bagh_chal"||gameType==="tayal_chal"||gameType==="snake_ladder")return count===2;
  if(gameType==="carrom")return count===2||count===4;
  if(gameType==="call_break")return count===4;
  if(gameType==="quiz")return count>=2&&count<=4;
@@ -693,13 +694,14 @@ async function startGroupGameRoomServerSide(env:Env,groupId:string,activeRoom:an
   gs.revealEndsAtMs=0;
   gs.lastAction="start";
  }
+ const initialTurnSeat=typeof gs?.turnSeat==="number"&&Number.isInteger(gs.turnSeat)&&gs.turnSeat>=0&&gs.turnSeat<players.length?gs.turnSeat:0;
  const nextRoom={
   ...activeRoom,
   status:"playing",
   maxPlayers:players.length,
   players,
   playerUids,
-  currentTurnSeat:0,
+  currentTurnSeat:initialTurnSeat,
   moveCount:Number(activeRoom.moveCount||0)+1,
   gameState:gs,
   updatedAt:now
@@ -1685,17 +1687,12 @@ export default {
       const rawText=String(body?.text||"").replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").replace(/[—·]/g,", ").replace(/\s+/g," ").trim().slice(0,900);
       if(!rawText)return json({error:"पढ्ने पाठ खाली छ।"},400);
       try{
-        const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:rawText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
+        const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY,"User-Agent":"aistudio-build"},body:JSON.stringify({model:"gemini-3.8-flash-lite-tts",input:[{type:"text",text:rawText,annotations:[{type:"speech_metadata",style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}]}],response_format:{type:"audio"},generation_config:{speech_config:[{voice:"Kore"}]},store:false})});
         const ttsData=await ttsRes.json().catch(()=>({})) as any;
-        const audioParts=(Array.isArray(ttsData?.candidates)?ttsData.candidates:[])
-          .flatMap((candidate:any)=>Array.isArray(candidate?.content?.parts)?candidate.content.parts:[]);
-        const inlinePart=audioParts
-          .map((part:any)=>part?.inlineData)
-          .find((part:any)=>typeof part?.data==="string"&&part.data.length>0);
-        const audioBase64=inlinePart?.data||"";
-        const audioMimeType=typeof inlinePart?.mimeType==="string"&&inlinePart.mimeType?inlinePart.mimeType:"audio/wav";
+        const audioBase64=String(ttsData?.output_audio?.data||"");
+        const audioMimeType=typeof ttsData?.output_audio?.mime_type==="string"&&ttsData.output_audio.mime_type?ttsData.output_audio.mime_type:"audio/wav";
         if(!ttsRes.ok||!audioBase64){
-          const providerDetail=String(ttsData?.error?.message||ttsData?.candidates?.[0]?.finishReason||"").replace(/[\\r\\n]+/g," ").slice(0,120);
+          const providerDetail=String(ttsData?.error?.message||ttsData?.message||"").replace(/[\r\n]+/g," ").slice(0,140);
           return json({error:"आवाज तयार पार्न सकिएन।"+(providerDetail?" ("+providerDetail+")":"")},502);
         }
         return json({audioBase64,mimeType:audioMimeType});
@@ -1724,17 +1721,39 @@ export default {
       let text=String(body.text||"").trim();
       if(path==="/api/g/voice"){
         const audioBase64=String(body.audioBase64||"").replace(/^data:[^,]*;base64,/i,"").trim();
+        const cleanMime=String(body.mimeType||"audio/webm").split(";")[0].trim().toLowerCase()||"audio/webm";
         if(!audioBase64)return json({error:"आवाज रेकर्ड भएन। फेरि प्रयास गर्नुहोस्।"},400);
         if(audioBase64.length>6*1024*1024)return json({error:"आवाज फाइल धेरै ठूलो भयो। छोटो सन्देश बोल्नुहोस्।"},413);
-        try{
-          const bin=atob(audioBase64);
-          const bytes=new Uint8Array(bin.length);
-          for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
-          const stt:any=await env.AI.run("@cf/openai/whisper",{audio:Array.from(bytes)});
-          text=String(stt?.text||stt?.result?.text||"").trim();
-        }catch(error){
-          const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,140);
-          return json({error:"आवाज बुझ्न सकिएन"+(detail?": "+detail:"।")},502);
+        let sttErrorDetail="";
+        if(env.GEMINI_API_KEY){
+          try{
+            const sttRes=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY,"User-Agent":"aistudio-build"},body:JSON.stringify({model:"gemini-3.5-transcribe",input:[{type:"audio",data:audioBase64,mime_type:cleanMime},{type:"text",text:"Transcribe this Nepali or English speech accurately in its original script without adding commentary."}],store:false})});
+            const sttData=await sttRes.json().catch(()=>({})) as any;
+            if(sttRes.ok&&typeof sttData?.output_text==="string"){
+              text=sttData.output_text.trim();
+            }else if(!sttRes.ok){
+              sttErrorDetail=String(sttData?.error?.message||sttRes.status||"").replace(/[\r\n]+/g," ").slice(0,120);
+            }
+          }catch(e){
+            sttErrorDetail=String(e instanceof Error?e.message:e).replace(/[\r\n]+/g," ").slice(0,120);
+          }
+        }
+        if(!text){
+          try{
+            const turbo:any=await env.AI.run("@cf/openai/whisper-large-v3-turbo",{audio:audioBase64});
+            text=String(turbo?.text||turbo?.result?.text||"").trim();
+          }catch{
+            try{
+              const bin=atob(audioBase64);
+              const bytes=new Uint8Array(bin.length);
+              for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+              const stt:any=await env.AI.run("@cf/openai/whisper",{audio:Array.from(bytes)});
+              text=String(stt?.text||stt?.result?.text||"").trim();
+            }catch(error){
+              const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,140);
+              return json({error:"आवाज बुझ्न सकिएन"+(detail||sttErrorDetail?": "+(detail||sttErrorDetail):"।" )},502);
+            }
+          }
         }
         if(!text)return json({error:"आवाज स्पष्ट सुनिएन। कृपया फेरि बोल्नुहोस्।"},400);
       }
@@ -1774,7 +1793,7 @@ export default {
         familyContext,
         savedNotes.length?"सम्झिएका मुख्य कुरा:\n- "+savedNotes.join("\n- "):"",
         child?"यो बच्चा मोड हो। उमेरअनुसार मायालु र सुरक्षित दाइ/दिदी वा साथीझैँ व्यवहार गर। गोप्य विवरण (पासवर्ड, ठेगाना, फोन) नसोध।":"यो वयस्क मोड हो। मिल्ने साथीको सहज र आत्मीय शैलीमा कुरा गर।",
-        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, call_break, quiz, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
+        path==="/api/g/chat"?"खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, snake_ladder, call_break, quiz, yatra। खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] लेख।":"",
         memoryEnabled?"स्थायी महत्वपूर्ण जानकारी (नाम, रुचि, लक्ष्य) बताए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] लेख।":"",
         "नजानेको कुरा बनावटी नभन।"
       ].filter(Boolean).join("\n");
@@ -1790,7 +1809,7 @@ export default {
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
       if(!rawAnswer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
-      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","yatra"]);
+      const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","snake_ladder","call_break","quiz","yatra"]);
       const gameMatch=rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame=gameMatch&&validGames.has(gameMatch[1].toLowerCase())?gameMatch[1].toLowerCase():"";
       const memMatch=rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1811,22 +1830,25 @@ export default {
         await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
       }
       if(path==="/api/g/voice"){
-        if(!env.GEMINI_API_KEY)return json({error:"G को आवाज सेवा सेटअप भएको छैन।"},503);
         const speechText=cleanAnswer.replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").replace(/[—·]/g,", ").replace(/\s+/g," ").trim().slice(0,900);
-        try{
-          const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{role:"user",parts:[{text:speechText,speechMetadata:{style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}})});
-          const ttsData=await ttsRes.json().catch(()=>({})) as any;
-          const audioParts=(Array.isArray(ttsData?.candidates)?ttsData.candidates:[]).flatMap((candidate:any)=>Array.isArray(candidate?.content?.parts)?candidate.content.parts:[]);
-          const inlinePart=audioParts.map((part:any)=>part?.inlineData).find((part:any)=>typeof part?.data==="string"&&part.data.length>0);
-          if(!ttsRes.ok||!inlinePart?.data){
-            const detail=String(ttsData?.error?.message||ttsData?.candidates?.[0]?.finishReason||"").replace(/[\\r\\n]+/g," ").slice(0,120);
-            return json({error:"G ले जवाफ तयार गर्‍यो तर आवाज बनाउन सकेन।"+(detail?" ("+detail+")":"")},502);
+        let replyAudioBase64="";
+        let replyAudioMimeType="audio/wav";
+        let ttsError="";
+        if(env.GEMINI_API_KEY&&speechText){
+          try{
+            const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY,"User-Agent":"aistudio-build"},body:JSON.stringify({model:"gemini-3.8-flash-lite-tts",input:[{type:"text",text:speechText,annotations:[{type:"speech_metadata",style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}]}],response_format:{type:"audio"},generation_config:{speech_config:[{voice:"Kore"}]},store:false})});
+            const ttsData=await ttsRes.json().catch(()=>({})) as any;
+            if(ttsRes.ok&&typeof ttsData?.output_audio?.data==="string"&&ttsData.output_audio.data){
+              replyAudioBase64=ttsData.output_audio.data;
+              replyAudioMimeType=typeof ttsData?.output_audio?.mime_type==="string"&&ttsData.output_audio.mime_type?ttsData.output_audio.mime_type:"audio/wav";
+            }else{
+              ttsError=String(ttsData?.error?.message||ttsData?.message||"").replace(/[\r\n]+/g," ").slice(0,120);
+            }
+          }catch(error){
+            ttsError=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,120);
           }
-          return json({reply:cleanAnswer,replyAudioBase64:inlinePart.data,replyAudioMimeType:typeof inlinePart.mimeType==="string"&&inlinePart.mimeType?inlinePart.mimeType:"audio/wav"});
-        }catch(error){
-          const detail=String(error instanceof Error?error.message:error).replace(/[\\r\\n]+/g," ").slice(0,120);
-          return json({error:"G को आवाज तयार गर्दा सेवा असफल भयो।"+(detail?" ("+detail+")":"")},502);
         }
+        return json({transcript:text,reply:cleanAnswer,replyAudioBase64,replyAudioMimeType,suggestedGame:suggestedGame||undefined,memoryAdded,...(ttsError?{ttsError}:{})});
       }
       return json({reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
@@ -2118,7 +2140,7 @@ export default {
       const gameType=String(b.gameType||"");
       const existingRoomId=String(b.existingRoomId||"").trim();
       const requireInChat=!existingRoomId||b.requireInChat===true;
-      const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","quiz"];
+      const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","quiz"];
       if(!targetUid||targetUid===user.uid)return json({error:"मान्य साथी छान्नुहोस्।"},400);
       if(await isBlockedBetween(env.DB,user.uid,targetUid))return json({error:"यो साथीसँग खेल अनुरोध पठाउन मिल्दैन।"},403);
       const rel=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,targetUid,targetUid,user.uid).first<any>();
@@ -2213,7 +2235,15 @@ export default {
         delete gs._invite;
         gs._roomControl={phase:"active"};
         const startNow=!invite.preserveRoom&&nextUids.length>=2;
-        const nextRoom={...room,players:nextPlayers,playerUids:nextUids,status:startNow?"playing":room.status,gameState:gs,updatedAt:now};
+        if(startNow){
+          if(room.gameType==="tayal_chal"){
+            gs.turnSeat=0;gs.turnEndsAtMs=now+15000;gs.lastAction="start";gs.lastActionAtMs=now;
+          }else if(room.gameType==="quiz"){
+            gs.questionStartedAtMs=now;gs.revealEndsAtMs=0;gs.lastAction="start";
+          }
+        }
+        const startTurnSeat=startNow&&typeof gs?.turnSeat==="number"&&Number.isInteger(gs.turnSeat)&&gs.turnSeat>=0&&gs.turnSeat<nextPlayers.length?gs.turnSeat:Number(room.currentTurnSeat||0);
+        const nextRoom={...room,players:nextPlayers,playerUids:nextUids,currentTurnSeat:startTurnSeat,status:startNow?"playing":room.status,gameState:gs,updatedAt:now};
         await stub.fetch("https://room.internal/group-sync",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({room:nextRoom})});
         await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,updated_at=? WHERE id=?").bind(JSON.stringify(nextRoom),nextRoom.status,now,roomId).run();
         await pushPresenceEvent(env,String(invite.fromUid||room.hostUid),{type:"game:challenge-update",roomId,action:"accepted",room:nextRoom,byUid:user.uid,byName:meRow.displayName});
@@ -2462,9 +2492,12 @@ export default {
           try{
             const parsed=JSON.parse(rawBody) as any;
             const saved=parsed?.room;
-            if(saved&&(saved.status==="finished"||saved.gameState?._roomControl?.phase==="dismissed")){
-              await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(saved),saved.status,saved.isPublic?1:0,Date.now(),roomId).run();
-              await handleGroupGameTerminalSync(env,saved,saved.status==="finished"?"finished":"dismissed");
+            if(saved){
+              const ts=Date.now();
+              await env.DB.prepare("INSERT INTO game_rooms(id,data,status,is_public,host_uid,updated_at,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,status=excluded.status,is_public=excluded.is_public,updated_at=excluded.updated_at").bind(roomId,JSON.stringify(saved),saved.status,saved.isPublic?1:0,String(saved.hostUid||user.uid),ts,Number(saved.createdAt||ts)).run();
+              if(saved.status==="finished"||saved.gameState?._roomControl?.phase==="dismissed"){
+                await handleGroupGameTerminalSync(env,saved,saved.status==="finished"?"finished":"dismissed");
+              }
             }
           }catch{}
         }
@@ -2636,20 +2669,20 @@ export default {
         if(req.method==="POST"){
           if(!appFeatures.gamesEnabled)return json({error:"खेल कोठा सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
           const childBlocked=await enforceChildGameAllowed(req,env.DB);if(childBlocked)return childBlocked;
-          const input=body.room||body;const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"];
+          const input=body.room||body;const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"];
           if(!input||! /^[A-Z0-9]{6}$/.test(String(input.id||""))||input.roomCode!==input.id||!allowedGames.includes(input.gameType)||input.status!=="waiting"||!Number.isInteger(input.maxPlayers)||input.maxPlayers<2||input.maxPlayers>4||!Array.isArray(input.playerUids)||input.playerUids.length!==1||input.playerUids[0]!==user.uid||!Array.isArray(input.players)||input.players.length!==1||input.players[0].uid!==user.uid||input.players[0].seatIndex!==0||!input.gameState||typeof input.gameState!=="object")return json({error:"Invalid room creation data"},400);
           const host=await env.DB.prepare("SELECT username,display_name,avatar_color FROM users WHERE uid=? AND username IS NOT NULL").bind(user.uid).first<any>();if(!host)return json({error:"Profile setup required"},409);
           const room={...input,hostUid:user.uid,hostName:host.display_name,players:[{uid:user.uid,username:host.username,displayName:host.display_name,avatarColor:host.avatar_color,seatIndex:0}],playerUids:[user.uid],currentTurnSeat:0,winnerUid:"",winnerName:"",moveCount:0,createdAt:now,updatedAt:now};
           if(JSON.stringify(room.gameState).length>100000)return json({error:"Initial game state is too large"},413);
           await env.DB.prepare("INSERT INTO game_rooms(id,data,status,is_public,host_uid,updated_at,created_at) VALUES(?,?,?,?,?,?,?)").bind(room.id,JSON.stringify(room),room.status,room.isPublic?1:0,user.uid,now,now).run();return json({item:room});
         }
-        if(req.method==="PATCH"&&id){const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();if(!old)return json({error:"Room not found"},404);const room=JSON.parse(old.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(id));const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any);if(!state?.room)return json({error:"Room hub state unavailable"},409);const next=state.room;await env.DB.prepare("UPDATE game_rooms SET data=?,status=?,is_public=?,updated_at=? WHERE id=?").bind(JSON.stringify(next),next.status,next.isPublic?1:0,now,id).run();if(next.status==="finished"||next.gameState?._roomControl?.phase==="dismissed"){await handleGroupGameTerminalSync(env,next,next.status==="finished"?"finished":"dismissed");}return json({item:next});}
-        if(req.method==="DELETE"&&id){const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();if(!old)return json({ok:true});const room=JSON.parse(old.data);if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(id));await hub.fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});await env.DB.prepare("DELETE FROM game_rooms WHERE id=?").bind(id).run();await handleGroupGameTerminalSync(env,room,"deleted");return json({ok:true});}
+        if(req.method==="PATCH"&&id){const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(id));const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any).catch(()=>null);const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();const authRoom=state?.room||(old?.data?JSON.parse(old.data):null);if(!authRoom)return json({error:"Room not found"},404);if(!authRoom.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);if(!state?.room)return json({error:"Room hub state unavailable"},409);const next=state.room;await env.DB.prepare("INSERT INTO game_rooms(id,data,status,is_public,host_uid,updated_at,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,status=excluded.status,is_public=excluded.is_public,updated_at=excluded.updated_at").bind(id,JSON.stringify(next),next.status,next.isPublic?1:0,String(next.hostUid||user.uid),now,Number(next.createdAt||now)).run();if(next.status==="finished"||next.gameState?._roomControl?.phase==="dismissed"){await handleGroupGameTerminalSync(env,next,next.status==="finished"?"finished":"dismissed");}return json({item:next});}
+        if(req.method==="DELETE"&&id){const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName(id));const state=await hub.fetch("https://room.internal/state").then(r=>r.json() as any).catch(()=>null);const old=await env.DB.prepare("SELECT data FROM game_rooms WHERE id=?").bind(id).first<any>();const room=state?.room||(old?.data?JSON.parse(old.data):null);if(!room)return json({ok:true});if(!room.playerUids?.includes(user.uid))return json({error:"Forbidden"},403);await hub.fetch("https://room.internal/state",{method:"DELETE"}).catch(()=>{});await env.DB.prepare("DELETE FROM game_rooms WHERE id=?").bind(id).run();await handleGroupGameTerminalSync(env,room,"deleted");return json({ok:true});}
       }
       if(table==="scoreClaims"&&req.method==="POST"){
         const claim=body.claim||body;if(!claim||claim.uid!==user.uid)return json({error:"Forbidden"},403);
         const claimId=String(claim.id||"").trim(),gameType=String(claim.gameType||"").trim();
-        const allowedGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"]);
+        const allowedGames=new Set(["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"]);
         if(!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId)||!allowedGames.has(gameType))return json({error:"अमान्य अङ्क दाबी डेटा।"},400);
         const exists=await env.DB.prepare("SELECT id FROM score_claims WHERE id=?").bind(claimId).first();if(exists)return json({points:0});
         const won=Boolean(claim.won);
@@ -3641,7 +3674,7 @@ export default {
         if(!appFeatures.gamesEnabled)return json({error:"खेल सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
         const b=await req.json().catch(()=>({})) as any;
         const gameType=String(b.gameType||"");
-        const allowedGames=["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz"];
+        const allowedGames=["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz"];
         if(!allowedGames.includes(gameType))return json({error:"मान्य खेल छान्नुहोस्।"},400);
         const requestedUids:string[]=Array.isArray(b.playerUids)?[...new Set<string>(b.playerUids.map((x:any)=>String(x||"").trim()).filter(Boolean))]:[];
         const snapBefore=await loadGroupSnapshot(groupId);

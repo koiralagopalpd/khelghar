@@ -343,15 +343,16 @@ export function createInitialQuizState(
   now = Date.now()
 ): InitialQuizState {
   const count = Math.max(1, Math.min(4, playerCount));
+  const questionIds = selectQuizQuestionIds(category, 10, now);
   return {
     playerCount: count,
     category,
-    questionIds: selectQuizQuestionIds(category, 10, now),
+    questionIds,
     currentQ: 0,
     phase: 'question',
     questionStartedAtMs: now,
     scores: Array.from({ length: count }, () => 0),
-    answers: Array.from({ length: count }, () => ({})),
+    answers: questionIds.map(() => ({})),
     winnerSeat: null,
     lastEvent: 'हाजिरी जवाफ सुरु भयो — १५ सेकेन्डमा सही उत्तर छान्नुहोस्!',
   };

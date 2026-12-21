@@ -439,6 +439,7 @@ export const CarromGame: React.FC<Props> = ({
   const [isSimulating, setIsSimulating] = useState(false);
   const [dragAim, setDragAim] = useState<{ x: number; y: number } | null>(null);
   const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winnerSeat !== null);
+  const [moveNotice, setMoveNotice] = useState('');
   const localStateRef = useRef(localState);
   localStateRef.current = localState;
   const lastPlayedMoveIdRef = useRef<number>(
@@ -590,6 +591,7 @@ export const CarromGame: React.FC<Props> = ({
 
   const commitState = useCallback(
     async (next: CarromState) => {
+      setMoveNotice('');
       if (mode === 'online' && room) {
         if (roomControlPhaseRef.current && roomControlPhaseRef.current !== 'active') return;
         const winnerPlayer =
@@ -608,8 +610,11 @@ export const CarromGame: React.FC<Props> = ({
             winnerUid: winnerPlayer?.uid || '',
             winnerName: winnerPlayer?.displayName || '',
           });
-        } catch {
-          // Room snapshot reconciles state
+        } catch (err) {
+          setMoveNotice(err instanceof Error ? err.message : 'शट सुरक्षित गर्न सकिएन।');
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+          }
         }
       } else {
         setLocalState(next);
@@ -1396,6 +1401,11 @@ export const CarromGame: React.FC<Props> = ({
 
       {/* Board + 4-Side Bezel Plates */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {moveNotice && (
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100">
+            {moveNotice}
+          </div>
+        )}
         {(() => {
           const hasSides = leftSeat !== null || rightSeat !== null;
           const boardSideExpr = hasSides

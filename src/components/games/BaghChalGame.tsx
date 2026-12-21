@@ -296,6 +296,7 @@ export const BaghChalGame: React.FC<Props> = ({
   const [aiPlayerSide, setAiPlayerSide] = useState<'G' | 'T'>(() => localState.aiSide ?? 'G');
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [scoreSaved, setScoreSaved] = useState(() => mode === 'ai' && localState.winner !== null);
+  const [moveNotice, setMoveNotice] = useState('');
   const localStateRef = useRef(localState);
   localStateRef.current = localState;
 
@@ -389,6 +390,7 @@ export const BaghChalGame: React.FC<Props> = ({
 
   const commitState = async (next: BaghChalState) => {
     setSelectedIdx(null);
+    setMoveNotice('');
     if (mode === 'online' && room) {
       if (roomControlPhase && roomControlPhase !== 'active') return;
       const winnerSeat = next.winner === 'G' ? 0 : next.winner === 'T' ? 1 : -1;
@@ -407,8 +409,11 @@ export const BaghChalGame: React.FC<Props> = ({
           winnerUid: winnerPlayer?.uid || '',
           winnerName: winnerPlayer?.displayName || '',
         });
-      } catch {
-        // Room snapshot reconciles state
+      } catch (err) {
+        setMoveNotice(err instanceof Error ? err.message : 'चाल सुरक्षित गर्न सकिएन।');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+        }
       }
     } else {
       setLocalState({ ...next, aiSide: aiPlayerSide });
@@ -596,6 +601,11 @@ export const BaghChalGame: React.FC<Props> = ({
 
       {/* Board + Top/Bottom Side Plates */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {moveNotice && (
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}>
+            {moveNotice}
+          </div>
+        )}
         <div
           className="w-full"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 14.5rem))' }}

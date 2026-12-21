@@ -138,7 +138,7 @@ const gameRooms = new Map<string, Record<string, any>>();
 const scoreClaims = new Set<string>();
 const soloScoreCooldowns = new Map<string, number>();
 const soloScoreDaily = new Map<string, number>();
-const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
+const ALLOWED_CHAT_INVITE_TYPES = new Set(["pasa_ludo","snake_ladder","bagh_chal","carrom","tayal_chal","call_break","quiz","CHALLENGE","REJECT","TIMEOUT","PLAYED","PAUSE","DISMISS","REOPEN","REOPEN_REQ","REOPEN_REJECT","REOPEN_TIMEOUT","CANCEL_EXIT","EXIT_REQ","INGAME","CALL_LOG"]);
 const callInbox = new Map<string, any[]>();
 const callInboxSockets = new Map<string, Set<WebSocket>>();
 const callPresence = new Map<string, number>();
@@ -1169,7 +1169,7 @@ async function startServer() {
         ? 'यो बच्चा मोड हो। बच्चाको उमेरअनुसार मायालु, रमाइलो दाइ/दिदी वा साथीझैँ सरल र सुरक्षित कुरा गर। निजी ठेगाना/पासवर्ड/फोन कहिल्यै नसोध।'
         : `यो वयस्क मोड हो। मिल्ने साथीझैँ सहज र आत्मीय कुरा गर। प्रयोगकर्ता: ${String(profile.preferredName || user.displayName || 'साथी').slice(0, 60)}${interests ? `, रुचि: ${interests.slice(0, 200)}` : ''}।`,
       savedNotes.length ? `सम्झिएका मुख्य कुरा:\n- ${savedNotes.join('\n- ')}` : '',
-      'खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, call_break, quiz, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
+      'खेलहरू: pasa_ludo, bagh_chal, carrom, tayal_chal, snake_ladder, call_break, quiz, yatra। खेल खेल्ने सन्दर्भ आए मात्र अन्त्यमा [[GAME: game_id]] राख।',
       memoryEnabled
         ? 'स्थायी महत्वपूर्ण कुरा (नाम, रुचि, लक्ष्य) थाहा पाए अन्त्यमा [[MEMORY: संक्षिप्त तथ्य]] राख।'
         : '',
@@ -1200,7 +1200,7 @@ async function startServer() {
       const rawAnswer = String(response.text || '').trim();
       if (!rawAnswer) return res.status(502).json({ error: 'G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।' });
 
-      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'snake_ladder', 'call_break', 'quiz', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1267,33 +1267,30 @@ async function startServer() {
       .slice(0, 900);
     if (!rawText) return res.status(400).json({ error: 'पढ्ने पाठ खाली छ।' });
     try {
-      const ttsResponse = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-tts',
-        contents: [
+      const ttsInteraction = await ttsAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
           {
-            role: 'user',
-            parts: [
+            type: 'text',
+            text: rawText,
+            annotations: [
               {
-                text: rawText,
-                speechMetadata: {
-                  style: 'Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness or robotic pauses',
-                },
-              } as any,
+                type: 'speech_metadata',
+                style: 'Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness or robotic pauses',
+              },
             ],
           },
         ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
-            },
-          },
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice: 'Kore' }],
         },
+        store: false,
       });
-      const audioBase64 = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      const outAudio = ttsInteraction.output_audio;
+      const audioBase64 = outAudio?.data || '';
       if (!audioBase64) return res.status(502).json({ error: 'आवाज तयार पार्न सकिएन।' });
-      return res.json({ audioBase64, mimeType: 'audio/wav' });
+      return res.json({ audioBase64, mimeType: outAudio?.mime_type || 'audio/wav' });
     } catch (error) {
       const detail = String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, ' ').slice(0, 160);
       return res.status(503).json({ error: `TTS सेवा असफल भयो${detail ? ': ' + detail : '।'}` });
@@ -1360,7 +1357,7 @@ async function startServer() {
 
       const transMatch = rawAnswer.match(/\[\[\s*TRANSCRIPT:\s*([\s\S]*?)\s*\]\]/i);
       const transcript = (transMatch ? transMatch[1].trim() : 'आवाज सन्देश').slice(0, 1200);
-      const validGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz', 'yatra']);
+      const validGames = new Set(['pasa_ludo', 'snake_ladder', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz', 'yatra']);
       const gameMatch = rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame = gameMatch && validGames.has(gameMatch[1].toLowerCase()) ? gameMatch[1].toLowerCase() : '';
       const memMatch = rawAnswer.match(/\[\[\s*MEMORY:\s*([^\]]+?)\s*\]\]/i);
@@ -1388,37 +1385,40 @@ async function startServer() {
       }
 
       let replyAudioBase64 = '';
+      let replyAudioMimeType = 'audio/wav';
       const ttsAi = getTtsAi();
       if (ttsAi && cleanAnswer) {
         try {
-          const ttsResponse = await ttsAi.models.generateContent({
-            model: 'gemini-3.8-flash-tts',
-            contents: [
+          const speechText = cleanAnswer
+            .replace(/G\s+CHAUTARI/gi, 'जी चौतारी')
+            .replace(/(^|\s)G(\s|$|[,.!?।])/g, '$1जी$2')
+            .replace(/\p{Extended_Pictographic}/gu, '')
+            .replace(/[*_`#~•]/g, ' ')
+            .trim();
+          const ttsInteraction = await ttsAi.interactions.create({
+            model: 'gemini-3.8-flash-lite-tts',
+            input: [
               {
-                role: 'user',
-                parts: [
+                type: 'text',
+                text: speechText,
+                annotations: [
                   {
-                    text: cleanAnswer
-                      .replace(/G\s+CHAUTARI/gi, 'जी चौतारी')
-                      .replace(/(^|\s)G(\s|$|[,.!?।])/g, '$1जी$2')
-                      .replace(/\p{Extended_Pictographic}/gu, '')
-                      .replace(/[*_`#~•]/g, ' ')
-                      .trim(),
-                    speechMetadata: {
-                      style: 'Brisk, lively, natural native Nepali friend speaking clearly at a quick everyday human pace',
-                    },
-                  } as any,
+                    type: 'speech_metadata',
+                    style: 'Brisk, lively, natural native Nepali friend speaking clearly at a quick everyday human pace',
+                  },
                 ],
               },
             ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-              },
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [{ voice: 'Kore' }],
             },
+            store: false,
           });
-          replyAudioBase64 = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || '';
+          replyAudioBase64 = ttsInteraction.output_audio?.data || '';
+          if (ttsInteraction.output_audio?.mime_type) {
+            replyAudioMimeType = ttsInteraction.output_audio.mime_type;
+          }
         } catch {}
       }
 
@@ -1426,7 +1426,7 @@ async function startServer() {
         transcript,
         reply: cleanAnswer,
         replyAudioBase64: replyAudioBase64 || undefined,
-        replyAudioMimeType: replyAudioBase64 ? 'audio/wav' : undefined,
+        replyAudioMimeType: replyAudioBase64 ? replyAudioMimeType : undefined,
         suggestedGame: suggestedGame || undefined,
         memoryAdded,
       });
@@ -2175,7 +2175,7 @@ async function startServer() {
   app.post('/api/data/rooms', (req, res) => {
     const user = (req as any).khelUser as StoredUser;
     const input = req.body?.room || req.body;
-    const allowedGames = ['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz'];
+    const allowedGames = ['pasa_ludo', 'snake_ladder', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz'];
     if (
       !input ||
       !/^[A-Z0-9]{6}$/.test(String(input.id || '')) ||
@@ -2241,7 +2241,7 @@ async function startServer() {
     if (!claim || claim.uid !== user.uid) return res.status(403).json({ error: 'Forbidden' });
     const claimId = String(claim.id || '').trim();
     const gameType = String(claim.gameType || '').trim();
-    const allowedGames = new Set(['pasa_ludo', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz']);
+    const allowedGames = new Set(['pasa_ludo', 'snake_ladder', 'bagh_chal', 'carrom', 'tayal_chal', 'call_break', 'quiz']);
     if (!/^[A-Za-z0-9_:-]{6,96}$/.test(claimId) || !allowedGames.has(gameType)) {
       return res.status(400).json({ error: 'अमान्य अङ्क दाबी डेटा।' });
     }

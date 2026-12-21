@@ -234,12 +234,42 @@ function validateGameStateTransition(
     if (!Array.isArray(scores) || scores.length !== playerCount || scores.some((v: any) => !Number.isFinite(Number(v)) || Number(v) < 0 || Number(v) > 1000)) {
       return "Invalid Quiz scores";
     }
-    if (!Array.isArray(answers) || answers.length !== playerCount) return "Invalid Quiz answers";
+    if (!Array.isArray(answers) || answers.length !== qIds.length) return "Invalid Quiz answers";
     const curQ = Number(newBoard?.currentQ);
     if (!Number.isInteger(curQ) || curQ < 0 || curQ >= qIds.length) return "Invalid Quiz question index";
     if (nextRoom.status === "finished" || newBoard.phase === "finished") {
       const ws = Number(newBoard.winnerSeat);
       if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount) return "Invalid Quiz winner seat";
+    }
+    return null;
+  }
+
+  if (gameType === "snake_ladder") {
+    const positions = newBoard?.positions;
+    if (!Array.isArray(positions) || positions.length !== playerCount) return "Invalid Snake Ladder positions";
+    for (const pos of positions) {
+      if (!Number.isInteger(pos) || pos < 0 || pos > 100) return "Snake Ladder position out of range";
+    }
+    const turn = Number(newBoard?.turn);
+    if (!Number.isInteger(turn) || turn < 0 || turn >= playerCount) return "Invalid Snake Ladder turn";
+    if (newBoard.dice !== null && newBoard.dice !== undefined && (!Number.isInteger(Number(newBoard.dice)) || Number(newBoard.dice) < 1 || Number(newBoard.dice) > 6)) {
+      return "Invalid Snake Ladder dice";
+    }
+    if (Array.isArray(oldBoard?.positions) && oldBoard.positions.length === playerCount) {
+      let moved = 0;
+      for (let s = 0; s < playerCount; s++) {
+        if (Number(positions[s]) !== Number(oldBoard.positions[s])) {
+          if (s !== activeSeat) return "Cannot move another player's pawn";
+          moved++;
+        }
+      }
+      if (moved > 1) return "Only active player pawn may move";
+    }
+    if (nextRoom.status === "finished" || (newBoard.winnerSeat !== null && newBoard.winnerSeat !== undefined)) {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount || positions[ws] !== 100) {
+        return "Snake Ladder win requires reaching 100";
+      }
     }
     return null;
   }
@@ -582,12 +612,14 @@ export class GameRoomHub {
               const newQ = Number(newBoard.currentQ || 0);
               if (oldBoard.phase === "question" && newBoard.phase === "question" && oldQ === newQ) {
                 // Concurrent answer recording on the live question: actor may only write their own seat answer (or AI seats if host)
-                const qKey = String(oldQ);
+                const prevQMap = (oldBoard.answers?.[oldQ] && typeof oldBoard.answers[oldQ] === "object") ? oldBoard.answers[oldQ] : {};
+                const nextQMap = (newBoard.answers?.[oldQ] && typeof newBoard.answers[oldQ] === "object") ? newBoard.answers[oldQ] : {};
                 for (let s = 0; s < existing.players.length; s++) {
                   const pUid = String(existing.players[s]?.uid || "");
                   const mayWriteSeat = s === actorSeat || (pUid.startsWith("khelghar-ai") && actor === existing.hostUid);
-                  const prevAns = oldBoard.answers?.[s]?.[qKey] ?? null;
-                  const nextAns = newBoard.answers?.[s]?.[qKey] ?? null;
+                  const seatKey = String(s);
+                  const prevAns = prevQMap[seatKey] ?? null;
+                  const nextAns = nextQMap[seatKey] ?? null;
                   if (!mayWriteSeat && JSON.stringify(prevAns) !== JSON.stringify(nextAns)) {
                     return new Response("अर्को खेलाडीको उत्तर परिवर्तन गर्न मिल्दैन।", { status: 403 });
                   }
@@ -596,6 +628,9 @@ export class GameRoomHub {
                   }
                 }
               }
+            } else if (existing.gameType === "call_break" && oldBoard.phase === "round_summary" && newBoard.phase === "bid") {
+              const actorPlayer = existing.players?.find((p: any) => p.uid === actor);
+              if (!actorPlayer) return new Response("तपाईं यो खेलको सदस्य हुनुहुन्न।", { status: 403 });
             } else if (active.uid!==actor && !(active.uid.startsWith("khelghar-ai") && actor===existing.hostUid)) {
               return new Response("अहिले तपाईंको पालो होइन।",{status:403});
             }
@@ -683,7 +718,7 @@ export class GameRoomHub {
       const invitedUids: string[] = Array.isArray(gs._invitedUids) ? gs._invitedUids : [];
       const declinedSet = new Set<string>(Array.isArray(gs._declinedUids) ? gs._declinedUids : []);
       const currentPlayers: any[] = Array.isArray(room.players) ? [...room.players] : [];
-      const maxAllowed = (room.gameType === "bagh_chal" || room.gameType === "tayal_chal") ? 2 : 4;
+      const maxAllowed = (room.gameType === "bagh_chal" || room.gameType === "tayal_chal" || room.gameType === "snake_ladder") ? 2 : 4;
       if (accept) {
         if (!invitedUids.includes(uid)) {
           return Response.json({ error: "तपाईं यो खेल निमन्त्रणामा पर्नुभएको छैन।" }, { status: 403 });

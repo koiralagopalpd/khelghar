@@ -323,7 +323,12 @@ export const QuizGame: React.FC<Props> = ({
         lastEvent: question ? question.factNe : 'समय सकियो!',
       };
       if (mode === 'ai') setLocalState(nextState);
-      else if (room) await commitOnlineState(room, nextState, null).catch(() => {});
+      else if (room) {
+        await commitOnlineState(room, nextState, null).catch((err) => {
+          setNotice(err instanceof Error ? err.message : 'अर्को चरण अपडेट गर्न सकिएन।');
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+        });
+      }
       return;
     }
 
@@ -350,7 +355,12 @@ export const QuizGame: React.FC<Props> = ({
         lastEvent: `🏆 ${seatNames[winnerSeat]} ले ${state.scores[winnerSeat]} अङ्कसहित हाजिरी जवाफ जित्नुभयो!`,
       };
       if (mode === 'ai') setLocalState(nextState);
-      else if (room) await commitOnlineState(room, nextState, winnerSeat).catch(() => {});
+      else if (room) {
+        await commitOnlineState(room, nextState, winnerSeat).catch((err) => {
+          setNotice(err instanceof Error ? err.message : 'नतिजा सुरक्षित गर्न सकिएन।');
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+        });
+      }
     } else {
       const nextState: InitialQuizState = {
         ...state,
@@ -360,7 +370,12 @@ export const QuizGame: React.FC<Props> = ({
         lastEvent: `प्रश्न ${state.currentQ + 2} — छिटो सही उत्तर छान्नुहोस्!`,
       };
       if (mode === 'ai') setLocalState(nextState);
-      else if (room) await commitOnlineState(room, nextState, null).catch(() => {});
+      else if (room) {
+        await commitOnlineState(room, nextState, null).catch((err) => {
+          setNotice(err instanceof Error ? err.message : 'अर्को प्रश्न लोड गर्न सकिएन।');
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+        });
+      }
     }
   };
 

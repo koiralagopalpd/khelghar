@@ -239,6 +239,7 @@ export const PasaLudoGame: React.FC<Props> = ({
   const [scoreSavedForMatch, setScoreSavedForMatch] = useState(
     () => mode === 'ai' && localState.phase === 'finished' && localState.winnerSeat !== null
   );
+  const [moveNotice, setMoveNotice] = useState('');
   const localStateRef = useRef(localState);
   localStateRef.current = localState;
   const rollTimerRef = useRef<number | null>(null);
@@ -349,6 +350,7 @@ export const PasaLudoGame: React.FC<Props> = ({
   }, [state.phase, state.winnerSeat, currentUser, isSpectator, scoreSavedForMatch, mode, mySeat, room?.id, onScoreSaved]);
 
   const commitNextState = async (next: PasaLudoState) => {
+    setMoveNotice('');
     if (mode === 'online' && room) {
       if (roomControlPhase && roomControlPhase !== 'active') return;
       const winnerPlayer =
@@ -367,8 +369,11 @@ export const PasaLudoGame: React.FC<Props> = ({
           winnerUid: winnerPlayer?.uid || '',
           winnerName: winnerPlayer?.displayName || '',
         });
-      } catch {
-        // Room snapshot reconciles state
+      } catch (err) {
+        setMoveNotice(err instanceof Error ? err.message : 'चाल सुरक्षित गर्न सकिएन।');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('khelghar:force-resync'));
+        }
       }
     } else {
       setLocalState(next);
@@ -708,6 +713,11 @@ export const PasaLudoGame: React.FC<Props> = ({
 
       {/* Board + Top/Bottom Edge Player Badges */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
+        {moveNotice && (
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}>
+            {moveNotice}
+          </div>
+        )}
         <div
           className="w-full grid grid-cols-2 gap-1.5"
           style={{ maxWidth: 'min(94vw, calc(100dvh - 15.5rem))' }}
