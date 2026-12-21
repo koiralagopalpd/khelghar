@@ -370,7 +370,7 @@ export class GameRoomHub {
     }
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
       if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!allowedSignals.includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
       let liveWsOnline=false;
@@ -417,7 +417,7 @@ export class GameRoomHub {
         recipientOnline=true;
       }
       // Persist critical WebRTC signaling until ACKed or expired so transient mobile drops never lose signals.
-      const persistCritical=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
+      const persistCritical=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
       if(deliveredCount===0||persistCritical){
         queue.push(event);
         await this.state.storage.put(key,queue.slice(-100));

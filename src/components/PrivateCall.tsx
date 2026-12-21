@@ -130,6 +130,10 @@ declare global {
       deliverNativeCallSignal?: (signalJson: string) => void;
       deliverNativeSfuResponse?: (reqId: string, status: number, bodyJson: string) => void;
       endNativeCall?: (callId: string) => void;
+      focusNativeCall?: () => void;
+      setNativeCallMuted?: (muted: boolean) => void;
+      deliverNativeCallWaiting?: (waitingJson: string) => void;
+      clearNativeCallWaiting?: (callId: string) => void;
     };
     __gchautariPendingCallAction?: {
       callId?: string;
@@ -153,6 +157,8 @@ type SignalType =
   | "end"
   | "reject"
   | "screen_state"
+  | "cam_state"
+  | "call_hold"
   | "sfu_tracks"
   | "remote_req"
   | "remote_accept"
@@ -696,6 +702,15 @@ export const PrivateCall: React.FC<{
 
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [peerScreenSharing, setPeerScreenSharing] = useState(false);
+  const [peerCameraOff, setPeerCameraOff] = useState(false);
+  const [waitingCall, setWaitingCall] = useState<{
+    callId: string;
+    fromUid: string;
+    fromName: string;
+    mode: Mode;
+    offer: RTCSessionDescriptionInit;
+    receivedAt: number;
+  } | null>(null);
 
   const [remoteRole, setRemoteRole] = useState<RemoteRole>("none");
   const [pendingRemoteReq, setPendingRemoteReq] = useState<{ fromName: string } | null>(null);
@@ -772,11 +787,25 @@ export const PrivateCall: React.FC<{
   const isSettingRemoteAnswerPendingRef = useRef(false);
   const iceServersFetchedAtRef = useRef(getCachedIceServersSync().fetchedAt);
   const nativeCallActiveRef = useRef(false);
+  const waitingCallRef = useRef<typeof waitingCall>(null);
+  waitingCallRef.current = waitingCall;
+  const waitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waitingIceQueueRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
+  const declineWaitingCallRef = useRef<((reason?: string) => void) | null>(null);
+  const acceptWaitingCallRef = useRef<(() => Promise<void>) | null>(null);
   const [webSfuActive, setWebSfuActive] = useState(false);
   const webSfuSessionRef = useRef<CloudflareSfuSession | null>(null);
   const webSfuActiveRef = useRef(false);
   const webSfuInitRef = useRef(false);
   const webSfuPendingRemoteRef = useRef<SfuTracksPayload | null>(null);
+
+  const requestBluetoothPermissionOnce = () => {
+    try {
+      if (window.GChautariAndroid?.hasBluetoothPermission && !window.GChautariAndroid.hasBluetoothPermission()) {
+        window.GChautariAndroid.requestBluetoothPermission?.();
+      }
+    } catch {}
+  };
 
   const isNativeWebRtcAvailable = () => {
     try {
@@ -906,6 +935,14 @@ export const PrivateCall: React.FC<{
       const active = callRef.current;
       if (!active) return;
       void pollCallInbox(currentUser.uid);
+      if (webSfuActiveRef.current && webSfuSessionRef.current) {
+        const st = webSfuSessionRef.current.pc.iceConnectionState;
+        if (st !== "connected" && st !== "completed") {
+          setNotice("नेटवर्क फर्कियो — SFU कल पुनः जडान हुँदैछ…");
+          void webSfuSessionRef.current.renegotiateIceRestart();
+        }
+        return;
+      }
       const pc = peerRef.current;
       if (pc && pc.iceConnectionState !== "connected" && pc.iceConnectionState !== "completed") {
         setNotice("नेटवर्क फर्कियो — कल पुनः जडान हुँदैछ…");
@@ -1312,7 +1349,31 @@ export const PrivateCall: React.FC<{
     } catch {}
   };
 
-  const cleanup = () => {
+  const clearWaitingState = () => {
+    const existing = waitingCallRef.current;
+    if (waitingTimerRef.current) {
+      clearTimeout(waitingTimerRef.current);
+      waitingTimerRef.current = null;
+    }
+    if (existing?.callId) {
+      delete waitingIceQueueRef.current[existing.callId];
+      try {
+        window.GChautariAndroid?.clearNativeCallWaiting?.(existing.callId);
+      } catch {}
+    }
+    waitingCallRef.current = null;
+    setWaitingCall(null);
+  };
+
+  const cleanup = (preserveWaiting = false) => {
+    if (!preserveWaiting) {
+      const w = waitingCallRef.current;
+      if (w) {
+        void signal({ type: "reject", callId: w.callId, toUid: w.fromUid, reason: "busy" }).catch(() => {});
+        markCallEnded(w.callId);
+      }
+      clearWaitingState();
+    }
     const endingCallId = callRef.current?.id;
     const endingRemoteUid = callRef.current?.remoteUid;
     const wasNativeCall = nativeCallActiveRef.current;
@@ -1411,6 +1472,7 @@ export const PrivateCall: React.FC<{
     setInPiP(false);
     setIsScreenSharing(false);
     setPeerScreenSharing(false);
+    setPeerCameraOff(false);
     setRemoteRole("none");
     setPendingRemoteReq(null);
     setLegalAgreed(false);
@@ -1569,9 +1631,7 @@ export const PrivateCall: React.FC<{
           setNotice("SFU नेटवर्क कमजोर भयो — पुनः जडान हुँदैछ…");
         } else if (st === "failed" && webSfuActiveRef.current) {
           setNotice("SFU जडान टुट्यो — पुनः जडान प्रयास हुँदैछ…");
-          try {
-            sfu.pc.restartIce?.();
-          } catch {}
+          void sfu.renegotiateIceRestart();
         }
       };
       sfu.pc.onconnectionstatechange = () => {
@@ -1579,9 +1639,7 @@ export const PrivateCall: React.FC<{
         if (sfu.pc.connectionState === "connected") {
           swapToSfu();
         } else if (sfu.pc.connectionState === "failed" && webSfuActiveRef.current) {
-          try {
-            sfu.pc.restartIce?.();
-          } catch {}
+          void sfu.renegotiateIceRestart();
         }
       };
 
@@ -1780,6 +1838,10 @@ export const PrivateCall: React.FC<{
     triggerVideoStallRecoveryRef.current = () => {
       const active = callRef.current;
       if (!active || active.id !== callId || peerRef.current !== pc) return;
+      if (webSfuActiveRef.current && webSfuSessionRef.current) {
+        void webSfuSessionRef.current.renegotiateIceRestart();
+        return;
+      }
       if (pc.signalingState !== "stable" || isSettingRemoteAnswerPendingRef.current) return;
       void (async () => {
         try {
@@ -1889,7 +1951,43 @@ export const PrivateCall: React.FC<{
       }
       if (activeCallFriendUid || callRef.current || dialingRef.current || acceptingRef.current) {
         if (callRef.current?.id === incoming.callId) return;
-        void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
+        if (waitingCallRef.current?.callId === incoming.callId) return;
+        if (waitingCallRef.current || incoming.fromUid === callRef.current?.remoteUid) {
+          void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
+          return;
+        }
+        const waitingPeer = findFriendByUid(incoming.fromUid, incoming.fromName);
+        const waitingMode: Mode = incoming.mode || "audio";
+        const waitingName = incoming.fromName || waitingPeer.displayName;
+        waitingIceQueueRef.current[incoming.callId] = [...(orphanIceRef.current[incoming.callId] || [])];
+        delete orphanIceRef.current[incoming.callId];
+        const nextWaiting = {
+          callId: incoming.callId,
+          fromUid: incoming.fromUid,
+          fromName: waitingName,
+          mode: waitingMode,
+          offer: incoming.payload as RTCSessionDescriptionInit,
+          receivedAt: Date.now(),
+        };
+        waitingCallRef.current = nextWaiting;
+        setWaitingCall(nextWaiting);
+        void signal({ type: "ringing", callId: incoming.callId, toUid: incoming.fromUid, mode: waitingMode }).catch(() => {});
+        if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+        const remainingWaitMs = Math.max(5000, 45000 - Math.max(0, offerAgeMs));
+        waitingTimerRef.current = setTimeout(() => {
+          if (waitingCallRef.current?.callId === incoming.callId) {
+            void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "no_answer" }).catch(() => {});
+            markCallEnded(incoming.callId);
+            clearWaitingState();
+          }
+        }, remainingWaitMs);
+        if (nativeCallActiveRef.current) {
+          try {
+            window.GChautariAndroid?.deliverNativeCallWaiting?.(
+              JSON.stringify({ callId: incoming.callId, callerName: waitingName, mode: waitingMode })
+            );
+          } catch {}
+        }
         return;
       }
       callCancelledRef.current = false;
@@ -1906,6 +2004,7 @@ export const PrivateCall: React.FC<{
       iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
       delete orphanIceRef.current[incoming.callId];
       setMode(incomingMode);
+      setCameraOff(incomingMode !== "video");
       setSpeakerOn(incomingMode === "video");
       setCallerName(incoming.fromName || incomingPeer.displayName);
       setPhase("incoming");
@@ -1935,6 +2034,24 @@ export const PrivateCall: React.FC<{
       return;
     }
 
+    const pendingWait = waitingCallRef.current;
+    if (pendingWait && incoming.callId === pendingWait.callId && incoming.fromUid === pendingWait.fromUid) {
+      if ((incoming.type === "ice" || incoming.type === "ice_batch") && incoming.payload) {
+        const list: RTCIceCandidateInit[] =
+          incoming.type === "ice_batch" && Array.isArray(incoming.payload)
+            ? incoming.payload
+            : [incoming.payload as RTCIceCandidateInit];
+        waitingIceQueueRef.current[pendingWait.callId] = [
+          ...(waitingIceQueueRef.current[pendingWait.callId] || []),
+          ...list,
+        ].slice(-40);
+      } else if (incoming.type === "end" || incoming.type === "reject") {
+        markCallEnded(pendingWait.callId);
+        clearWaitingState();
+      }
+      return;
+    }
+
     const active = callRef.current;
     if (!active || active.id !== incoming.callId || incoming.fromUid !== active.remoteUid) {
       if ((incoming.type === "ice" || incoming.type === "ice_batch") && incoming.payload && !endedCallIds.has(incoming.callId)) {
@@ -1958,6 +2075,7 @@ export const PrivateCall: React.FC<{
         incoming.type === "ice" ||
         incoming.type === "ice_batch" ||
         incoming.type === "screen_state" ||
+        incoming.type === "cam_state" ||
         incoming.type === "sfu_tracks" ||
         incoming.type === "end" ||
         incoming.type === "reject"
@@ -2065,6 +2183,13 @@ export const PrivateCall: React.FC<{
       }
     } else if (incoming.type === "screen_state") {
       setPeerScreenSharing(Boolean(incoming.payload?.sharing));
+    } else if (incoming.type === "cam_state") {
+      const off = Boolean(incoming.payload?.cameraOff);
+      setPeerCameraOff(off);
+      if (!off && active.mode === "audio") {
+        active.mode = "video";
+        setMode("video");
+      }
     } else if (incoming.type === "remote_req") {
       if (!remoteHelpEnabledByAdmin) {
         void signal({ type: "remote_reject", callId: active.id, toUid: active.remoteUid, reason: "disabled" }).catch(() => {});
@@ -2215,6 +2340,19 @@ export const PrivateCall: React.FC<{
       if (screenShareRenegotiatingRef.current) return;
       screenShareRenegotiatingRef.current = true;
       try {
+        if (webSfuActiveRef.current && webSfuSessionRef.current) {
+          const pub = await webSfuSessionRef.current.publishTracks(new MediaStream([track]));
+          if (pub) {
+            await signal({
+              type: "sfu_tracks",
+              callId: active.id,
+              toUid: active.remoteUid,
+              mode: active.mode,
+              payload: pub,
+            });
+          }
+          return;
+        }
         pc.addTrack(track, stream);
         preferStableVideoCodec(pc);
         const offer = await pc.createOffer();
@@ -2724,9 +2862,11 @@ export const PrivateCall: React.FC<{
     callRef.current = { id: callId, mode: callMode, role: "caller", remoteUid: resolvedTargetUid, startedAt: 0 };
     setOutgoingRingState("calling");
     setMode(callMode);
+    setCameraOff(callMode !== "video");
     setSpeakerOn(callMode === "video");
     setCallerName(targetPeer.displayName);
     setPhase("outgoing");
+    requestBluetoothPermissionOnce();
     try {
       window.GChautariAndroid?.reportOutgoingCallTelecom?.(callId, targetChatId, resolvedTargetUid, targetPeer.displayName, callMode);
     } catch {}
@@ -2745,6 +2885,7 @@ export const PrivateCall: React.FC<{
             JSON.stringify({
               callId,
               chatId: targetChatId,
+              myUid: currentUser.uid,
               peerUid: resolvedTargetUid,
               peerName: targetPeer.displayName,
               role: "caller",
@@ -2828,7 +2969,9 @@ export const PrivateCall: React.FC<{
     acceptingRef.current = true;
     callCancelledRef.current = false;
     clearTimer();
+    setCameraOff(active.mode !== "video");
     setPhase("connecting");
+    requestBluetoothPermissionOnce();
     try {
       if (isNativeWebRtcAvailable()) {
         const [iceResult, sfuEnabled] = await Promise.all([loadIceServers(), isRealtimeSfuAvailable()]);
@@ -2838,6 +2981,7 @@ export const PrivateCall: React.FC<{
             JSON.stringify({
               callId: active.id,
               chatId: getChatIdForUid(active.remoteUid),
+              myUid: currentUser.uid,
               peerUid: active.remoteUid,
               peerName: activePeerRef.current?.displayName || callerName || "साथी",
               role: "callee",
@@ -2994,11 +3138,67 @@ export const PrivateCall: React.FC<{
         });
     };
 
+    const declineWaitingCall = (reason = "rejected") => {
+      const w = waitingCallRef.current;
+      if (!w) return;
+      void signal({ type: "reject", callId: w.callId, toUid: w.fromUid, reason }).catch(() => {});
+      markCallEnded(w.callId);
+      clearWaitingState();
+    };
+    declineWaitingCallRef.current = declineWaitingCall;
+
+    const acceptWaitingCallAfterEndingCurrent = async () => {
+      const w = waitingCallRef.current;
+      if (!w) return;
+      const savedIce = [...(waitingIceQueueRef.current[w.callId] || [])];
+      if (waitingTimerRef.current) {
+        clearTimeout(waitingTimerRef.current);
+        waitingTimerRef.current = null;
+      }
+      delete waitingIceQueueRef.current[w.callId];
+      waitingCallRef.current = null;
+      setWaitingCall(null);
+      try {
+        window.GChautariAndroid?.clearNativeCallWaiting?.(w.callId);
+      } catch {}
+
+      const cur = callRef.current;
+      if (cur) {
+        const endReason = cur.role === "caller" && !cur.startedAt ? "cancelled" : "hangup";
+        void signal({ type: "end", callId: cur.id, toUid: cur.remoteUid, reason: endReason }).catch(() => {});
+        logCall(cur, "कल समाप्त भयो");
+      }
+      cleanup(true);
+
+      callCancelledRef.current = false;
+      activeCallFriendUid = w.fromUid;
+      const nextPeer = ensurePeerProfile(w.fromUid, w.fromName);
+      callRef.current = { id: w.callId, mode: w.mode, role: "callee", remoteUid: w.fromUid, startedAt: 0 };
+      offerRef.current = w.offer;
+      iceQueueRef.current = savedIce;
+      setMode(w.mode);
+      setCameraOff(w.mode !== "video");
+      setSpeakerOn(w.mode === "video");
+      setCallerName(w.fromName || nextPeer.displayName);
+      setPhase("incoming");
+      setTimeout(() => {
+        void acceptCallRef.current?.();
+      }, 180);
+    };
+    acceptWaitingCallRef.current = acceptWaitingCallAfterEndingCurrent;
+
     const onNativeCallState = (evt: Event) => {
       const data = parseEvt((evt as CustomEvent).detail);
       if (!data || !data.callId) return;
       const cur = callRef.current;
       if (cur && cur.id !== String(data.callId)) return;
+      if (typeof data.muted === "boolean") {
+        setMuted(data.muted);
+      }
+      if (data.mode === "audio" || data.mode === "video") {
+        setMode(data.mode);
+        if (cur) cur.mode = data.mode;
+      }
       if (data.state === "connected") {
         if (cur && !cur.startedAt) {
           cur.startedAt = Number(data.startedAt || Date.now());
@@ -3024,6 +3224,16 @@ export const PrivateCall: React.FC<{
       }
     };
 
+    const onNativeWaitingAction = (evt: Event) => {
+      const data = parseEvt((evt as CustomEvent).detail);
+      if (!data || !data.action) return;
+      if (data.action === "decline") {
+        declineWaitingCall("rejected");
+      } else if (data.action === "switch") {
+        void acceptWaitingCallAfterEndingCurrent();
+      }
+    };
+
     const onNativeSfuRequest = (evt: Event) => {
       const data = parseEvt((evt as CustomEvent).detail);
       if (!data || !data.reqId || !data.method || !data.path) return;
@@ -3042,10 +3252,12 @@ export const PrivateCall: React.FC<{
 
     window.addEventListener("khelghar:native-call-signal", onNativeCallSignal);
     window.addEventListener("khelghar:native-call-state", onNativeCallState);
+    window.addEventListener("khelghar:native-waiting-action", onNativeWaitingAction);
     window.addEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
     return () => {
       window.removeEventListener("khelghar:native-call-signal", onNativeCallSignal);
       window.removeEventListener("khelghar:native-call-state", onNativeCallState);
+      window.removeEventListener("khelghar:native-waiting-action", onNativeWaitingAction);
       window.removeEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
     };
   }, [currentUser.uid]);
@@ -3128,6 +3340,17 @@ export const PrivateCall: React.FC<{
             toUid: active.remoteUid,
             mode: active.mode,
             payload: pc.localDescription,
+          });
+        }
+      } else if (webSfuActiveRef.current && webSfuSessionRef.current) {
+        const pub = await webSfuSessionRef.current.publishTracks(new MediaStream([screenTrack]));
+        if (pub) {
+          await signal({
+            type: "sfu_tracks",
+            callId: active.id,
+            toUid: active.remoteUid,
+            mode: active.mode,
+            payload: pub,
           });
         }
       } else {
@@ -3393,6 +3616,14 @@ export const PrivateCall: React.FC<{
 
   const toggleMute = () => {
     triggerHaptic("light");
+    if (nativeCallActiveRef.current && window.GChautariAndroid?.setNativeCallMuted) {
+      const next = !muted;
+      setMuted(next);
+      try {
+        window.GChautariAndroid.setNativeCallMuted(next);
+      } catch {}
+      return;
+    }
     if (audioInterrupted) {
       const next = !wasMutedBeforeInterruptRef.current;
       wasMutedBeforeInterruptRef.current = next;
@@ -3407,13 +3638,86 @@ export const PrivateCall: React.FC<{
     setMuted(next);
   };
 
-  const toggleCamera = () => {
+  const toggleCamera = async () => {
     triggerHaptic("light");
+    const active = callRef.current;
+    const existingVideo = (localRef.current?.getVideoTracks() || []).filter((t) => t.readyState === "live");
+    if (existingVideo.length === 0) {
+      if (!active || phase !== "connected") return;
+      if (appFeatures?.videoCallsEnabled === false) {
+        setNotice("भिडियो कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
+        return;
+      }
+      try {
+        let camStream: MediaStream | null = null;
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: isFrontCameraRef.current ? "user" : "environment" },
+              width: { ideal: 640, max: 1280 },
+              height: { ideal: 480, max: 720 },
+              frameRate: { ideal: 20, max: 24 },
+            },
+            audio: false,
+          });
+        } catch {
+          camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        const camTrack = camStream?.getVideoTracks()[0];
+        if (!camTrack) throw new Error("क्यामेरा खोल्न सकिएन।");
+        if (!localRef.current) localRef.current = new MediaStream();
+        localRef.current.addTrack(camTrack);
+        const updatedStream = new MediaStream(localRef.current.getTracks());
+        setLocalStream(updatedStream);
+        active.mode = "video";
+        setMode("video");
+        setCameraOff(false);
+        const pc = peerRef.current;
+        if (webSfuActiveRef.current && webSfuSessionRef.current) {
+          const pub = await webSfuSessionRef.current.publishTracks(new MediaStream([camTrack]));
+          if (pub) {
+            await signal({ type: "sfu_tracks", callId: active.id, toUid: active.remoteUid, mode: "video", payload: pub });
+          }
+        } else if (pc) {
+          const sender = findVideoSender(pc);
+          if (sender) {
+            await sender.replaceTrack(camTrack);
+            const tcvr = pc.getTransceivers().find((t) => t.sender === sender);
+            if (tcvr && tcvr.direction !== "sendrecv" && tcvr.direction !== "sendonly") {
+              try { tcvr.direction = "sendrecv"; } catch {}
+              const offer = await pc.createOffer();
+              await setLocalDescriptionWithOpusTuning(pc, offer, {
+                maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+                videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
+              });
+              await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: "video", payload: pc.localDescription });
+            }
+          } else {
+            pc.addTrack(camTrack, localRef.current);
+            preferStableVideoCodec(pc);
+            const offer = await pc.createOffer();
+            await setLocalDescriptionWithOpusTuning(pc, offer, {
+              maxAverageBitrateBps: VOICE_CALL_BITRATE_BPS,
+              videoMaxBandwidthKbps: VIDEO_CALL_MAX_SDP_KBPS,
+            });
+            await signal({ type: "restart", callId: active.id, toUid: active.remoteUid, mode: "video", payload: pc.localDescription });
+          }
+        }
+        await signal({ type: "cam_state", callId: active.id, toUid: active.remoteUid, payload: { cameraOff: false } }).catch(() => {});
+      } catch (err) {
+        setNotice(mediaErrorMessage(err));
+      }
+      return;
+    }
+
     const next = !cameraOff;
-    localRef.current?.getVideoTracks().forEach((track) => {
+    existingVideo.forEach((track) => {
       track.enabled = !next;
     });
     setCameraOff(next);
+    if (active) {
+      void signal({ type: "cam_state", callId: active.id, toUid: active.remoteUid, payload: { cameraOff: next } }).catch(() => {});
+    }
   };
 
   const switchCamera = async () => {
@@ -3682,9 +3986,21 @@ export const PrivateCall: React.FC<{
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={() => setIsMinimized(false)}
+                  onClick={() => {
+                    if (nativeCallActiveRef.current && window.GChautariAndroid?.focusNativeCall) {
+                      window.GChautariAndroid.focusNativeCall();
+                    } else {
+                      setIsMinimized(false);
+                    }
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setIsMinimized(false);
+                    if (e.key === "Enter" || e.key === " ") {
+                      if (nativeCallActiveRef.current && window.GChautariAndroid?.focusNativeCall) {
+                        window.GChautariAndroid.focusNativeCall();
+                      } else {
+                        setIsMinimized(false);
+                      }
+                    }
                   }}
                   className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-white"
                 >
@@ -3729,7 +4045,13 @@ export const PrivateCall: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsMinimized(false)}
+                      onClick={() => {
+                        if (nativeCallActiveRef.current && window.GChautariAndroid?.focusNativeCall) {
+                          window.GChautariAndroid.focusNativeCall();
+                        } else {
+                          setIsMinimized(false);
+                        }
+                      }}
                       className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white"
                       aria-label="कल खोल्नुहोस्"
                     >
@@ -3743,6 +4065,36 @@ export const PrivateCall: React.FC<{
                     >
                       <PhoneOff className="h-4 w-4" />
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Call Waiting Incoming Overlay Banner */}
+              {waitingCall && !inPiP && (
+                <div className="border-b border-emerald-400/30 bg-[#102230] px-3.5 py-2.5 text-white">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                        अर्को कल प्रतीक्षामा ({waitingCall.mode === "video" ? "भिडियो" : "आवाज"})
+                      </div>
+                      <div className="truncate text-sm font-bold">{waitingCall.fromName}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => declineWaitingCallRef.current?.("rejected")}
+                        className="rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white active:scale-95"
+                      >
+                        काट्नुहोस्
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void acceptWaitingCallRef.current?.()}
+                        className="rounded-xl bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 active:scale-95"
+                      >
+                        यो काटेर उठाउनुहोस्
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -3893,7 +4245,8 @@ export const PrivateCall: React.FC<{
                       muted
                       className={
                         "relative z-0 h-full w-full " +
-                        (peerScreenSharing || remoteRole === "controller" ? "object-contain bg-black" : "object-cover")
+                        (peerScreenSharing || remoteRole === "controller" ? "object-contain bg-black" : "object-cover") +
+                        (peerCameraOff && !peerScreenSharing ? " opacity-0" : "")
                       }
                     />
                     {touchRipple && (
@@ -3903,7 +4256,7 @@ export const PrivateCall: React.FC<{
                         style={{ left: `${touchRipple.x * 100}%`, top: `${touchRipple.y * 100}%` }}
                       />
                     )}
-                    {(!remoteStream || (mode === "audio" && !peerScreenSharing)) && (
+                    {(!remoteStream || ((mode === "audio" || peerCameraOff) && !peerScreenSharing)) && (
                       <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
                         <div className="relative flex items-center justify-center">
                           {(phase === "incoming" || phase === "outgoing") && (
@@ -4315,11 +4668,11 @@ export const PrivateCall: React.FC<{
                             </div>
                           ) : null}
 
-                          {mode === "video" && (
+                          {(mode === "video" || phase === "connected") && (
                             <div className="flex flex-col items-center gap-1">
                               <button
                                 type="button"
-                                onClick={toggleCamera}
+                                onClick={() => void toggleCamera()}
                                 className={
                                   "flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-95 " +
                                   (cameraOff ? "bg-white text-[#0E1621]" : "bg-white/10")

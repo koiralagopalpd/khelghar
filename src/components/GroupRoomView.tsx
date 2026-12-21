@@ -460,6 +460,7 @@ export const GroupRoomView: React.FC<Props> = ({
   const sfuSessionRef = useRef<CloudflareSfuSession | null>(null);
   const sfuEnabledRef = useRef(false);
   const sfuPeersRef = useRef<Set<string>>(new Set());
+  const sfuFallbackTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const hasTurnRelayRef = useRef(true);
   const pcsRef = useRef<Map<string, ManagedPeerEntry>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
@@ -703,6 +704,12 @@ export const GroupRoomView: React.FC<Props> = ({
         setRemoteStreams((prev) => ({ ...prev, [peerUid]: new MediaStream(stream.getTracks()) }));
       },
     });
+    sfu.pc.oniceconnectionstatechange = () => {
+      if (sfuSessionRef.current !== sfu) return;
+      if (sfu.pc.iceConnectionState === 'failed') {
+        void sfu.renegotiateIceRestart();
+      }
+    };
     sfuSessionRef.current = sfu;
     return sfu;
   }, []);
@@ -859,6 +866,10 @@ export const GroupRoomView: React.FC<Props> = ({
           bridge?.setCallAudioState?.(false, false, 'auto');
         } catch {}
       }
+      for (const timer of sfuFallbackTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      sfuFallbackTimersRef.current.clear();
       for (const peerUid of Array.from(pcsRef.current.keys())) {
         closePeer(peerUid);
       }
@@ -1006,6 +1017,11 @@ export const GroupRoomView: React.FC<Props> = ({
               const fromUid = String(data.fromUid);
               const sig = String(data.signalType || '');
               if (sig === 'bye') {
+                const t = sfuFallbackTimersRef.current.get(fromUid);
+                if (t) {
+                  clearTimeout(t);
+                  sfuFallbackTimersRef.current.delete(fromUid);
+                }
                 sfuPeersRef.current.delete(fromUid);
                 closePeer(fromUid);
                 return;
@@ -1013,6 +1029,11 @@ export const GroupRoomView: React.FC<Props> = ({
               if (sig === 'sfu_tracks') {
                 const parsed = sanitizeSfuTracksPayload(data.payload);
                 if (!parsed) return;
+                const t = sfuFallbackTimersRef.current.get(fromUid);
+                if (t) {
+                  clearTimeout(t);
+                  sfuFallbackTimersRef.current.delete(fromUid);
+                }
                 try {
                   const sfu = await ensureSfuSession();
                   await sfu.subscribePeerTracks(fromUid, parsed);
@@ -1140,11 +1161,34 @@ export const GroupRoomView: React.FC<Props> = ({
       if (!shouldKeep) closePeer(existingUid);
     }
 
+    for (const [timerUid, timer] of Array.from(sfuFallbackTimersRef.current.entries())) {
+      const m = members.find((x) => x.uid === timerUid);
+      if (!peerIds.has(timerUid) || sfuPeersRef.current.has(timerUid) || !(myMicOn || m?.micOn)) {
+        clearTimeout(timer);
+        sfuFallbackTimersRef.current.delete(timerUid);
+      }
+    }
+
     for (const m of members) {
       if (m.uid === currentUser.uid || !onlineSet.has(m.uid)) continue;
       if (sfuPeersRef.current.has(m.uid)) continue;
       if (sfuEnabledRef.current && sfuSessionRef.current?.getPublishedPayload()) continue;
       if (myMicOn || m.micOn) {
+        if (!myMicOn && sfuEnabledRef.current && !pcsRef.current.has(m.uid)) {
+          if (!sfuFallbackTimersRef.current.has(m.uid)) {
+            const peerUid = m.uid;
+            const timer = setTimeout(() => {
+              sfuFallbackTimersRef.current.delete(peerUid);
+              if (sfuPeersRef.current.has(peerUid) || (sfuEnabledRef.current && sfuSessionRef.current?.getPublishedPayload())) {
+                return;
+              }
+              const entry = ensurePeer(peerUid);
+              syncLocalTracksToPeer(entry, myMicOnRef.current ? localStreamRef.current : null);
+            }, 2400);
+            sfuFallbackTimersRef.current.set(peerUid, timer);
+          }
+          continue;
+        }
         const entry = ensurePeer(m.uid);
         syncLocalTracksToPeer(entry, myMicOn ? localStreamRef.current : null);
       }

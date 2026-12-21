@@ -294,6 +294,32 @@ export class CloudflareSfuSession {
     });
   }
 
+  async renegotiateIceRestart(): Promise<boolean> {
+    if (!this.sessionId) return false;
+    const sid = this.sessionId;
+    return this.enqueue(async () => {
+      if (this.pc.signalingState !== 'stable') {
+        try {
+          await this.pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+        } catch {}
+      }
+      const offer = await this.pc.createOffer({ iceRestart: true });
+      await this.pc.setLocalDescription(offer);
+      const localDesc = this.pc.localDescription;
+      if (!localDesc?.sdp) return false;
+      const res = await sfuApiFetch('PUT', `/sessions/${sid}/renegotiate`, {
+        sessionDescription: { type: 'offer', sdp: localDesc.sdp },
+      });
+      if (!res.ok) return false;
+      const answer = res.data?.sessionDescription;
+      if (answer?.type === 'answer' && typeof answer.sdp === 'string') {
+        await this.pc.setRemoteDescription(new RTCSessionDescription(answer));
+        return true;
+      }
+      return false;
+    });
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

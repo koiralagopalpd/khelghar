@@ -2329,7 +2329,7 @@ export default {
       if(await isBlockedBetween(env.DB,user.uid,toUid))return json({error:"यो प्रयोगकर्तालाई कल गर्न मिल्दैन।"},403);
       const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
       if(!relationship)return json({error:"You can only call an accepted friend"},403);
-      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
       if(!allowedSignalTypes.includes(type)||!/^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       if(type==="offer"){
         if(!appFeatures.callsEnabled)return json({error:"अडियो/भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
@@ -2345,6 +2345,8 @@ export default {
       if(type==="ice"&&(!payload||typeof payload.candidate!=="string"||payload.candidate.length>4000))return json({error:"Invalid ICE candidate"},400);
       if(type==="ice_batch"&&(!Array.isArray(payload)||payload.length===0||payload.length>30||payload.some((c:any)=>!c||typeof c.candidate!=="string"||c.candidate.length>4000)))return json({error:"Invalid ICE candidate batch"},400);
       if(type==="screen_state"&&payload?.sharing===true&&!appFeatures.screenShareEnabled)return json({error:"Screen Share सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
+      if(type==="cam_state"&&(!payload||typeof payload.cameraOff!=="boolean"))return json({error:"Invalid camera state"},400);
+      if(type==="call_hold"&&(!payload||typeof payload.held!=="boolean"))return json({error:"Invalid hold state"},400);
       if(type==="sfu_tracks"){
         const sid=String(payload?.sessionId||"");
         if(!/^[A-Za-z0-9_-]{8,128}$/.test(sid)||!Array.isArray(payload?.tracks)||!payload.tracks.length||payload.tracks.length>6)return json({error:"Invalid SFU tracks"},400);

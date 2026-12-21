@@ -768,6 +768,13 @@ public final class IncomingCallHelper {
         ensureNotificationChannels(appCtx);
 
         final String cleanCallId = callId != null ? callId.trim() : "";
+        if (CallForegroundService.isRunning() || NativeCallActivity.isCallActive()) {
+            MainActivity.notifyIncomingCallToForeground(cleanCallId, chatId, callerUid, callerName, mode);
+            if (NativeCallActivity.isCallActive()) {
+                NativeCallActivity.deliverCallWaiting(cleanCallId, chatId, callerUid, callerName, mode);
+            }
+            return;
+        }
         synchronized (LOCK) {
             if (!cleanCallId.isEmpty() && isCallEnded(appCtx, cleanCallId)) {
                 return;
@@ -1787,6 +1794,7 @@ public class CallForegroundService extends Service {
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.putExtra("pendingAction", "resume_call");
         PendingIntent openPi = PendingIntent.getActivity(this, SERVICE_NOTIFICATION_ID, openIntent, piFlags);
 
         Intent hangupIntent = new Intent(this, CallActionReceiver.class);
@@ -4386,6 +4394,7 @@ import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -4395,8 +4404,14 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -4406,6 +4421,7 @@ import android.util.DisplayMetrics;
 import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -4467,6 +4483,8 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 public class NativeCallActivity extends AppCompatActivity {
     public static final String EXTRA_CONFIG_JSON = "configJson";
     private static final int PERM_REQUEST_CODE = 5101;
+    private static final int CAM_PERM_REQUEST_CODE = 5102;
+    private static final int BT_PERM_REQUEST_CODE = 5103;
     private static final String STREAM_ID = "gchautari-native-stream";
     private static final int VIDEO_INIT_BITRATE_BPS = 350_000;
     private static final int VIDEO_GOOD_BITRATE_BPS = 750_000;
@@ -4482,7 +4500,44 @@ public class NativeCallActivity extends AppCompatActivity {
     private static volatile boolean webRtcInitialized = false;
 
     public static boolean isCallActive() {
-        return activeInstance != null && !activeCallIdStatic.isEmpty();
+        return activeInstance != null && !activeCallIdStatic.isEmpty() && !activeInstance.isFinishing();
+    }
+
+    public static void bringToFront(Context ctx) {
+        if (ctx == null) return;
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            try {
+                Intent i = new Intent(ctx, NativeCallActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                ctx.startActivity(i);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public static void setMutedFromJs(boolean nextMuted) {
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            inst.runOnUiThread(() -> {
+                inst.muted = nextMuted;
+                if (inst.localAudioTrack != null) inst.localAudioTrack.setEnabled(!nextMuted);
+                inst.updateControlsUi();
+            });
+        }
+    }
+
+    public static void deliverCallWaiting(String wCallId, String wChatId, String wPeerUid, String wCallerName, String wMode) {
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            inst.runOnUiThread(() -> inst.showCallWaitingUi(wCallId, wChatId, wPeerUid, wCallerName, wMode));
+        }
+    }
+
+    public static void clearCallWaiting(String wCallId) {
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            inst.runOnUiThread(() -> inst.hideCallWaitingUi(wCallId));
+        }
     }
 
     public static void deliverSignal(String signalJson) {
@@ -4532,6 +4587,7 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private String myUid = "";
     private String callId = "";
     private String chatId = "";
     private String peerUid = "";
@@ -4545,15 +4601,23 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean muted = false;
     private boolean speakerOn = false;
     private boolean cameraOff = false;
+    private boolean peerCameraOff = false;
     private boolean frontCamera = true;
     private boolean screenSharing = false;
     private boolean peerScreenSharing = false;
     private boolean connected = false;
     private boolean ending = false;
     private boolean launchingScreenShare = false;
+    private boolean peerRinging = false;
     private long connectedAtMs = 0L;
     private int iceRestartAttempts = 0;
     private long lastRecoveryAtMs = 0L;
+    private ToneGenerator ringbackTone = null;
+    private Runnable ringbackRunnable = null;
+    private boolean ringbackRunning = false;
+    private ConnectivityManager connectivityManager = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
+    private boolean networkInitialSeen = false;
 
     private final List<IceCandidate> pendingIceQueue = new ArrayList<>();
     private final List<IceCandidate> outgoingIceBatch = new ArrayList<>();
@@ -4627,6 +4691,13 @@ public class NativeCallActivity extends AppCompatActivity {
     private View btnScreen;
     private View btnHangup;
     private TextView noticeBanner;
+    private LinearLayout waitingBanner;
+    private TextView waitingTitleText;
+    private String waitingCallId = "";
+    private String waitingChatId = "";
+    private String waitingPeerUid = "";
+    private String waitingCallerName = "";
+    private String waitingMode = "audio";
     private Runnable hideNoticeRunnable = null;
     private Runnable controlsHideRunnable = null;
     private boolean controlsVisible = true;
@@ -4634,6 +4705,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private float pipDragStartY = 0f;
     private float pipStartMarginX = 0f;
     private float pipStartMarginY = 0f;
+    private boolean pipMoved = false;
 
     private ActivityResultLauncher<Intent> screenCaptureLauncher;
     private Intent pendingScreenIntent = null;
@@ -4676,6 +4748,7 @@ public class NativeCallActivity extends AppCompatActivity {
         activeInstance = this;
         activeCallIdStatic = callId;
         speakerOn = "video".equals(mode);
+        cameraOff = !"video".equals(mode);
 
         buildUi();
         updateControlsUi();
@@ -4684,9 +4757,11 @@ public class NativeCallActivity extends AppCompatActivity {
         emitState("starting", "native_ready");
         CallForegroundService.start(getApplicationContext(), peerName, "video".equals(mode));
         CallAudioController.activate(getApplicationContext(), "video".equals(mode), speakerOn ? "speaker" : "auto");
+        registerNetworkChangeCallback();
 
         if (hasRequiredPermissions()) {
             startWebRtcCall();
+            maybeRequestBluetoothPermissionOnce();
         } else {
             List<String> perms = new ArrayList<>();
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -4706,6 +4781,7 @@ public class NativeCallActivity extends AppCompatActivity {
 
         startClockLoop();
         if ("caller".equals(role)) {
+            startOutgoingRingback();
             timeoutRunnable = () -> {
                 if (!connected && !ending) {
                     emitSignal("end", null, "no_answer");
@@ -4727,6 +4803,7 @@ public class NativeCallActivity extends AppCompatActivity {
         if (raw != null && !raw.isEmpty()) {
             try {
                 JSONObject o = new JSONObject(raw);
+                myUid = o.optString("myUid", "");
                 callId = o.optString("callId", "");
                 chatId = o.optString("chatId", "");
                 peerUid = o.optString("peerUid", "");
@@ -4774,6 +4851,17 @@ public class NativeCallActivity extends AppCompatActivity {
         }
     }
 
+    private void maybeRequestBluetoothPermissionOnce() {
+        try {
+            if (Build.VERSION.SDK_INT < 31) return;
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) return;
+            SharedPreferences prefs = getSharedPreferences("gchautari_perm_prefs", Context.MODE_PRIVATE);
+            if (prefs.getBoolean("asked_bt_call", false)) return;
+            prefs.edit().putBoolean("asked_bt_call", true).apply();
+            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.BLUETOOTH_CONNECT}, BT_PERM_REQUEST_CODE);
+        } catch (Throwable ignored) {}
+    }
+
     private boolean hasRequiredPermissions() {
         boolean audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         if (!"video".equals(mode)) return audioOk;
@@ -4798,6 +4886,19 @@ public class NativeCallActivity extends AppCompatActivity {
                 showNotice("क्यामेरा नखुलेकाले अडियो मोडमा जडान हुँदैछ।");
             }
             startWebRtcCall();
+            maybeRequestBluetoothPermissionOnce();
+        } else if (requestCode == CAM_PERM_REQUEST_CODE && !ending) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                enableCameraAfterPermission();
+            } else {
+                cameraOff = true;
+                showNotice("भिडियो कलका लागि क्यामेरा अनुमति आवश्यक छ।");
+                updateControlsUi();
+            }
+        } else if (requestCode == BT_PERM_REQUEST_CODE && !ending) {
+            if (CallAudioController.hasBluetoothPermission(getApplicationContext())) {
+                CallAudioController.reapply(getApplicationContext());
+            }
         }
     }
 
@@ -4882,7 +4983,7 @@ public class NativeCallActivity extends AppCompatActivity {
         topBar.setBackground(topGrad);
 
         View btnMin = createCircleIconButton("minimize", 42, "#330F172A", "#FFFFFF");
-        btnMin.setOnClickListener(v -> enterNativePiP());
+        btnMin.setOnClickListener(v -> minimizeNativeCall());
         topBar.addView(btnMin, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout nameCol = new LinearLayout(this);
@@ -4915,6 +5016,55 @@ public class NativeCallActivity extends AppCompatActivity {
 
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
         rootLayout.addView(topBar, topLp);
+
+        // Call Waiting overlay banner
+        waitingBanner = new LinearLayout(this);
+        waitingBanner.setOrientation(LinearLayout.VERTICAL);
+        waitingBanner.setPadding(dp(14), dp(12), dp(14), dp(12));
+        waitingBanner.setBackground(roundBgStroke("#F00F172A", "#9910B981", 1.2f, 16f));
+        waitingBanner.setElevation(dp(12));
+        waitingBanner.setVisibility(View.GONE);
+        waitingTitleText = new TextView(this);
+        waitingTitleText.setTextColor(Color.WHITE);
+        waitingTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        waitingTitleText.setTypeface(Typeface.DEFAULT_BOLD);
+        waitingBanner.addView(waitingTitleText);
+
+        LinearLayout waitBtns = new LinearLayout(this);
+        waitBtns.setOrientation(LinearLayout.HORIZONTAL);
+        waitBtns.setPadding(0, dp(10), 0, 0);
+        TextView btnDeclineWait = new TextView(this);
+        btnDeclineWait.setText("काट्नुहोस्");
+        btnDeclineWait.setTextColor(Color.WHITE);
+        btnDeclineWait.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnDeclineWait.setTypeface(Typeface.DEFAULT_BOLD);
+        btnDeclineWait.setGravity(Gravity.CENTER);
+        btnDeclineWait.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnDeclineWait.setBackground(roundBg("#DC2626", 10f));
+        btnDeclineWait.setOnClickListener(v -> handleWaitingDecision("decline"));
+
+        TextView btnSwitchWait = new TextView(this);
+        btnSwitchWait.setText("यो काटेर उठाउनुहोस्");
+        btnSwitchWait.setTextColor(Color.parseColor("#052E16"));
+        btnSwitchWait.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSwitchWait.setTypeface(Typeface.DEFAULT_BOLD);
+        btnSwitchWait.setGravity(Gravity.CENTER);
+        btnSwitchWait.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnSwitchWait.setBackground(roundBg("#10B981", 10f));
+        btnSwitchWait.setOnClickListener(v -> handleWaitingDecision("switch"));
+
+        LinearLayout.LayoutParams wb1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wb1.rightMargin = dp(8);
+        LinearLayout.LayoutParams wb2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        waitBtns.addView(btnDeclineWait, wb1);
+        waitBtns.addView(btnSwitchWait, wb2);
+        waitingBanner.addView(waitBtns);
+
+        FrameLayout.LayoutParams waitLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        waitLp.topMargin = dp(96);
+        waitLp.leftMargin = dp(16);
+        waitLp.rightMargin = dp(16);
+        rootLayout.addView(waitingBanner, waitLp);
 
         // Notice banner
         noticeBanner = new TextView(this);
@@ -5000,20 +5150,35 @@ public class NativeCallActivity extends AppCompatActivity {
     private void attachPipDrag(View pip) {
         pip.setOnTouchListener((v, ev) -> {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
-            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
                 pipDragStartX = ev.getRawX();
                 pipDragStartY = ev.getRawY();
                 pipStartMarginX = lp.rightMargin;
                 pipStartMarginY = lp.bottomMargin;
+                pipMoved = false;
                 return true;
-            } else if (ev.getAction() == MotionEvent.ACTION_MOVE) {
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                float dx = ev.getRawX() - pipDragStartX;
+                float dy = ev.getRawY() - pipDragStartY;
+                if (Math.hypot(dx, dy) > dp(6)) pipMoved = true;
                 int maxRight = Math.max(dp(10), rootLayout.getWidth() - v.getWidth() - dp(10));
                 int maxBottom = Math.max(dp(96), rootLayout.getHeight() - v.getHeight() - dp(96));
-                int nextRight = Math.max(dp(8), Math.min(maxRight, Math.round(pipStartMarginX - (ev.getRawX() - pipDragStartX))));
-                int nextBottom = Math.max(dp(96), Math.min(maxBottom, Math.round(pipStartMarginY - (ev.getRawY() - pipDragStartY))));
+                int nextRight = Math.max(dp(8), Math.min(maxRight, Math.round(pipStartMarginX - dx)));
+                int nextBottom = Math.max(dp(96), Math.min(maxBottom, Math.round(pipStartMarginY - dy)));
                 lp.rightMargin = nextRight;
                 lp.bottomMargin = nextBottom;
                 v.setLayoutParams(lp);
+                return true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (!pipMoved) {
+                    flipCamera();
+                } else {
+                    int maxRight = Math.max(dp(16), rootLayout.getWidth() - v.getWidth() - dp(16));
+                    int snapRight = (lp.rightMargin > maxRight / 2) ? maxRight : dp(16);
+                    lp.rightMargin = snapRight;
+                    v.setLayoutParams(lp);
+                }
                 return true;
             }
             return false;
@@ -5047,6 +5212,7 @@ public class NativeCallActivity extends AppCompatActivity {
         iv.setBackground(roundBg(bgHex, sizeDp));
         iv.setClickable(true);
         iv.setFocusable(true);
+        iv.setHapticFeedbackEnabled(true);
         return iv;
     }
 
@@ -5066,12 +5232,14 @@ public class NativeCallActivity extends AppCompatActivity {
         boolean showVideoBtns = "video".equals(mode) || screenSharing;
         btnFlip.setVisibility("video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
         localPipCard.setVisibility(!inPiP && "video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
-        boolean hasRemoteVideo = remoteVideoTrack != null && ("video".equals(mode) || peerScreenSharing);
+        boolean hasRemoteVideo = remoteVideoTrack != null && (("video".equals(mode) && !peerCameraOff) || peerScreenSharing);
         remoteRenderer.setVisibility(hasRemoteVideo ? View.VISIBLE : View.GONE);
         remoteRenderer.setScalingType(peerScreenSharing ? RendererCommon.ScalingType.SCALE_ASPECT_FIT : RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         avatarCenter.setVisibility(hasRemoteVideo ? View.GONE : View.VISIBLE);
         if (topBadgeText != null) {
-            if (peerScreenSharing) {
+            if (!liveLatencyBadge.isEmpty()) {
+                topBadgeText.setText(liveLatencyBadge);
+            } else if (peerScreenSharing) {
                 topBadgeText.setText("Screen");
             } else if (screenSharing) {
                 topBadgeText.setText("Sharing");
@@ -5105,7 +5273,7 @@ public class NativeCallActivity extends AppCompatActivity {
                     long sec = Math.max(0L, (System.currentTimeMillis() - connectedAtMs) / 1000L);
                     status = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L);
                 } else {
-                    status = "caller".equals(role) ? "कल लाग्दैछ…" : "जडान हुँदैछ…";
+                    status = "caller".equals(role) ? (peerRinging ? "घण्टी बज्दैछ…" : "कल लाग्दैछ…") : "जडान हुँदैछ…";
                 }
                 if (topStatusText != null) topStatusText.setText(status);
                 if (avatarStatusText != null) avatarStatusText.setText(status);
@@ -5344,10 +5512,13 @@ public class NativeCallActivity extends AppCompatActivity {
     private void toggleMute() {
         muted = !muted;
         if (localAudioTrack != null) localAudioTrack.setEnabled(!muted);
+        if (btnMute != null) btnMute.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        emitState("mute", muted ? "muted" : "unmuted");
         updateControlsUi();
     }
 
     private void toggleSpeaker() {
+        if (btnSpeaker != null) btnSpeaker.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         try {
             JSONObject st = new JSONObject(CallAudioController.getStateJson(getApplicationContext()));
             boolean btAvail = st.optBoolean("bluetoothAvailable", false);
@@ -5375,19 +5546,53 @@ public class NativeCallActivity extends AppCompatActivity {
         updateControlsUi();
     }
 
+    private void enableCameraAfterPermission() {
+        cameraOff = false;
+        if (!"video".equals(mode)) {
+            mode = "video";
+            if (!speakerOn) {
+                speakerOn = true;
+                CallAudioController.setRoute(getApplicationContext(), "speaker");
+            }
+        }
+        if (cameraCapturer == null && eglBase != null && localVideoSource != null) {
+            startCameraCaptureInternal(frontCamera);
+        }
+        if (localVideoTrack != null) localVideoTrack.setEnabled(true);
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("cameraOff", false);
+            payload.put("mode", mode);
+            emitSignal("cam_state", payload, "");
+        } catch (Throwable ignored) {}
+        emitState("mode", mode);
+        updateControlsUi();
+        updatePipParams();
+    }
+
     private void toggleCamera() {
         if (screenSharing) {
             showNotice("पहिले Screen Share बन्द गर्नुहोस्।");
             return;
         }
-        cameraOff = !cameraOff;
-        if (!cameraOff && !"video".equals(mode)) {
-            mode = "video";
+        if (btnCamera != null) btnCamera.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (cameraOff) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, CAM_PERM_REQUEST_CODE);
+                return;
+            }
+            enableCameraAfterPermission();
+            return;
         }
-        if (!cameraOff && cameraCapturer == null && eglBase != null && localVideoSource != null) {
-            startCameraCaptureInternal(frontCamera);
-        }
-        if (localVideoTrack != null) localVideoTrack.setEnabled(!cameraOff);
+        cameraOff = true;
+        if (localVideoTrack != null) localVideoTrack.setEnabled(false);
+        stopCameraCaptureInternal();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("cameraOff", true);
+            payload.put("mode", mode);
+            emitSignal("cam_state", payload, "");
+        } catch (Throwable ignored) {}
         updateControlsUi();
         updatePipParams();
     }
@@ -5542,6 +5747,7 @@ public class NativeCallActivity extends AppCompatActivity {
         connected = true;
         connectedAtMs = System.currentTimeMillis();
         iceRestartAttempts = 0;
+        stopOutgoingRingback();
         if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
         TelecomCallManager.setCallActive(callId);
@@ -5659,15 +5865,19 @@ public class NativeCallActivity extends AppCompatActivity {
             }
         }
 
-        // Video stall watchdog (P2P only; SFU auto-heals at edge)
-        if (!sfuActive && remoteVideoTrack != null && ("video".equals(mode) || peerScreenSharing)) {
+        // Video stall watchdog (runs on both P2P and SFU calls)
+        if (remoteVideoTrack != null && (("video".equals(mode) && !peerCameraOff) || peerScreenSharing)) {
             boolean framesStalled = framesDecoded >= 0 && framesDecoded == lastFramesDecoded;
             boolean bytesStalled = bytesReceived >= 0 && bytesReceived == lastBytesReceived;
             if (framesStalled && bytesStalled) {
                 videoStalledTicks += 1;
                 if (videoStalledTicks >= 3) {
                     videoStalledTicks = 0;
-                    scheduleIceRecovery(true);
+                    if (sfuActive) {
+                        scheduleSfuIceRestart();
+                    } else {
+                        scheduleIceRecovery(true);
+                    }
                 }
             } else {
                 videoStalledTicks = 0;
@@ -6102,17 +6312,22 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     private void scheduleIceRecovery(boolean immediate) {
-        if (ending || peerConnection == null || !"caller".equals(role)) return;
+        if (ending || peerConnection == null) return;
+        if (sfuActive) {
+            scheduleSfuIceRestart();
+            return;
+        }
         long now = System.currentTimeMillis();
-        if (now - lastRecoveryAtMs < 4000L || iceRestartAttempts >= 4) return;
+        if (now - lastRecoveryAtMs < 4000L || iceRestartAttempts >= 6) return;
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
+        long delayMs = immediate ? 250L : ("callee".equals(role) && iceRestartAttempts == 0 ? 3200L : 1800L);
         recoveryRunnable = () -> {
-            if (ending || peerConnection == null) return;
+            if (ending || peerConnection == null || sfuActive) return;
             iceRestartAttempts += 1;
             lastRecoveryAtMs = System.currentTimeMillis();
             createAndSendOffer(true);
         };
-        mainHandler.postDelayed(recoveryRunnable, immediate ? 250L : 2200L);
+        mainHandler.postDelayed(recoveryRunnable, delayMs);
     }
 
     private void tuneVideoBitrate(int maxBps, int maxFps) {
@@ -6202,6 +6417,30 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void applyRemoteOfferAndAnswer(String type, String sdp) {
         if (peerConnection == null || ending || sdp == null || sdp.isEmpty()) return;
+        PeerConnection.SignalingState sigState = peerConnection.signalingState();
+        if (sigState == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+            boolean polite = (!myUid.isEmpty() && !peerUid.isEmpty()) ? (myUid.compareTo(peerUid) < 0) : "callee".equals(role);
+            if (!polite) {
+                return;
+            }
+            SessionDescription rollbackDesc = new SessionDescription(SessionDescription.Type.ROLLBACK, "");
+            peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                @Override
+                public void onSetSuccess() {
+                    mainHandler.post(() -> applyRemoteOfferInternal(type, sdp));
+                }
+                @Override
+                public void onSetFailure(String e) {
+                    mainHandler.post(() -> applyRemoteOfferInternal(type, sdp));
+                }
+            }, rollbackDesc);
+            return;
+        }
+        applyRemoteOfferInternal(type, sdp);
+    }
+
+    private void applyRemoteOfferInternal(String type, String sdp) {
+        if (peerConnection == null || ending || sdp == null || sdp.isEmpty()) return;
         offerApplied = true;
         SessionDescription remoteDesc = new SessionDescription(
             "offer".equalsIgnoreCase(type) ? SessionDescription.Type.OFFER : SessionDescription.Type.PRANSWER,
@@ -6245,6 +6484,7 @@ public class NativeCallActivity extends AppCompatActivity {
             if (!sigCallId.isEmpty() && !sigCallId.equals(callId)) return;
             String type = msg.optString("type", "");
             if ("ringing".equals(type)) {
+                peerRinging = true;
                 if (!connected && topStatusText != null) {
                     topStatusText.setText("घण्टी बज्दैछ…");
                     avatarStatusText.setText("घण्टी बज्दैछ…");
@@ -6260,6 +6500,18 @@ public class NativeCallActivity extends AppCompatActivity {
                 peerScreenSharing = p != null && p.optBoolean("sharing", false);
                 updateControlsUi();
                 updatePipParams();
+                return;
+            }
+            if ("cam_state".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                if (p != null) {
+                    peerCameraOff = p.optBoolean("cameraOff", false);
+                    if (!peerCameraOff && "video".equals(p.optString("mode"))) {
+                        mode = "video";
+                    }
+                    updateControlsUi();
+                    updatePipParams();
+                }
                 return;
             }
             if ("sfu_tracks".equals(type)) {
@@ -6394,11 +6646,164 @@ public class NativeCallActivity extends AppCompatActivity {
             ev.put("peerUid", peerUid);
             ev.put("state", state);
             ev.put("mode", mode);
+            ev.put("muted", muted);
             ev.put("connected", connected);
             ev.put("startedAt", connectedAtMs);
             if (reason != null && !reason.isEmpty()) ev.put("reason", reason);
             MainActivity.emitFromNativeCall("khelghar:native-call-state", ev.toString());
         } catch (Throwable ignored) {}
+    }
+
+    private void showCallWaitingUi(String wCallId, String wChatId, String wPeerUid, String wCallerName, String wMode) {
+        if (ending || wCallId == null || wCallId.isEmpty() || wCallId.equals(callId)) return;
+        waitingCallId = wCallId;
+        waitingChatId = wChatId != null ? wChatId : "";
+        waitingPeerUid = wPeerUid != null ? wPeerUid : "";
+        waitingCallerName = (wCallerName != null && !wCallerName.trim().isEmpty()) ? wCallerName.trim() : "साथी";
+        waitingMode = "video".equalsIgnoreCase(wMode) ? "video" : "audio";
+        if (waitingTitleText != null) {
+            waitingTitleText.setText(("video".equals(waitingMode) ? "📹 " : "📞 ") + "अर्को कल आउँदैछ: " + waitingCallerName);
+        }
+        if (waitingBanner != null) {
+            waitingBanner.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideCallWaitingUi(String wCallId) {
+        if (wCallId != null && !wCallId.isEmpty() && !wCallId.equals(waitingCallId)) return;
+        waitingCallId = "";
+        waitingChatId = "";
+        waitingPeerUid = "";
+        waitingCallerName = "";
+        if (waitingBanner != null) {
+            waitingBanner.setVisibility(View.GONE);
+        }
+    }
+
+    private void handleWaitingDecision(String decision) {
+        String wId = waitingCallId;
+        String wChat = waitingChatId;
+        String wPeer = waitingPeerUid;
+        String wName = waitingCallerName;
+        String wMod = waitingMode;
+        hideCallWaitingUi(wId);
+        if (wId == null || wId.isEmpty()) return;
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("action", decision);
+            ev.put("callId", wId);
+            ev.put("chatId", wChat);
+            ev.put("peerUid", wPeer);
+            ev.put("callerName", wName);
+            ev.put("mode", wMod);
+            MainActivity.emitFromNativeCall("khelghar:native-waiting-action", ev.toString());
+        } catch (Throwable ignored) {}
+        if ("decline".equals(decision)) {
+            CallActionReceiver.handleDecline(getApplicationContext(), wId, wChat, wPeer);
+        }
+    }
+
+    private void startOutgoingRingback() {
+        if (ringbackRunning || ending || connected) return;
+        ringbackRunning = true;
+        try {
+            ringbackTone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 42);
+        } catch (Throwable ignored) {
+            ringbackTone = null;
+        }
+        ringbackRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!ringbackRunning || ending || connected) return;
+                if (peerRinging && ringbackTone != null) {
+                    try {
+                        ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1100);
+                    } catch (Throwable ignored) {}
+                    mainHandler.postDelayed(this, 3600L);
+                } else {
+                    mainHandler.postDelayed(this, 600L);
+                }
+            }
+        };
+        mainHandler.postDelayed(ringbackRunnable, 400L);
+    }
+
+    private void stopOutgoingRingback() {
+        ringbackRunning = false;
+        if (ringbackRunnable != null) {
+            mainHandler.removeCallbacks(ringbackRunnable);
+            ringbackRunnable = null;
+        }
+        if (ringbackTone != null) {
+            try { ringbackTone.stopTone(); } catch (Throwable ignored) {}
+            try { ringbackTone.release(); } catch (Throwable ignored) {}
+            ringbackTone = null;
+        }
+    }
+
+    private void registerNetworkChangeCallback() {
+        if (Build.VERSION.SDK_INT < 21 || networkCallback != null) return;
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    if (!networkInitialSeen) {
+                        networkInitialSeen = true;
+                        return;
+                    }
+                    mainHandler.post(() -> {
+                        if (!ending && webrtcStarted) {
+                            showNotice("नेटवर्क परिवर्तन भयो — कल पुनः जडान हुँदैछ…");
+                            if (sfuActive) {
+                                scheduleSfuIceRestart();
+                            } else {
+                                scheduleIceRecovery(true);
+                            }
+                        }
+                    });
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    mainHandler.post(() -> {
+                        if (!ending && webrtcStarted) {
+                            showNotice("नेटवर्क कमजोर भयो — पुनः जडान खोज्दैछ…");
+                        }
+                    });
+                }
+            };
+            connectivityManager.registerNetworkCallback(req, networkCallback);
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterNetworkChangeCallback() {
+        try {
+            if (connectivityManager != null && networkCallback != null) {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Throwable ignored) {}
+        networkCallback = null;
+        connectivityManager = null;
+    }
+
+    private void minimizeNativeCall() {
+        if ("video".equals(mode) || peerScreenSharing) {
+            enterNativePiP();
+            return;
+        }
+        emitState("minimized", "");
+        try {
+            Intent openMain = new Intent(this, MainActivity.class);
+            openMain.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(openMain);
+        } catch (Throwable ignored) {
+            moveTaskToBack(true);
+        }
     }
 
     private void updatePipParams() {
@@ -6457,6 +6862,8 @@ public class NativeCallActivity extends AppCompatActivity {
         if (activeInstance == this) activeInstance = null;
         if (callId.equals(activeCallIdStatic)) activeCallIdStatic = "";
         pendingSignals.clear();
+        stopOutgoingRingback();
+        unregisterNetworkChangeCallback();
         if (timerRunnable != null) mainHandler.removeCallbacks(timerRunnable);
         if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
@@ -7509,6 +7916,10 @@ public class MainActivity extends BridgeActivity {
             String callerName = firstNonEmpty(intent.getStringExtra("callerName"), intent.getStringExtra("fromName"));
             String mode = firstNonEmpty(intent.getStringExtra("mode"));
 
+            if ("resume_call".equals(pendingAction) && NativeCallActivity.isCallActive()) {
+                NativeCallActivity.bringToFront(this);
+                return;
+            }
             if ("accept_call".equals(pendingAction)) {
                 IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, false);
             }
@@ -8258,6 +8669,36 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void endNativeCall(final String callId) {
             NativeCallActivity.endCallFromJs(callId);
+        }
+
+        @JavascriptInterface
+        public void focusNativeCall() {
+            NativeCallActivity.bringToFront(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setNativeCallMuted(final boolean muted) {
+            NativeCallActivity.setMutedFromJs(muted);
+        }
+
+        @JavascriptInterface
+        public void deliverNativeCallWaiting(final String jsonPayload) {
+            try {
+                if (jsonPayload == null || jsonPayload.isEmpty()) return;
+                JSONObject o = new JSONObject(jsonPayload);
+                NativeCallActivity.deliverCallWaiting(
+                    o.optString("callId", ""),
+                    o.optString("chatId", ""),
+                    o.optString("peerUid", ""),
+                    o.optString("callerName", "साथी"),
+                    o.optString("mode", "audio")
+                );
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void clearNativeCallWaiting(final String callId) {
+            NativeCallActivity.clearCallWaiting(callId);
         }
 
         @JavascriptInterface
