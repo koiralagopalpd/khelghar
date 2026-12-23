@@ -19,11 +19,29 @@ export interface CloudflareUser {
 }
 
 const API_ORIGIN = 'https://khelghar-b8z.pages.dev';
+const CACHED_USER_KEY = 'gchautari.cached.user.v1';
+function readCachedUser(): CloudflareUser | null {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(CACHED_USER_KEY) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CloudflareUser;
+    return parsed && typeof parsed.uid === 'string' && parsed.uid ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeCachedUser(user: CloudflareUser | null) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (user && user.uid) localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    else localStorage.removeItem(CACHED_USER_KEY);
+  } catch {}
+}
 let nativeToken: string | null = null;
 let tokenReady: Promise<void> | null = null;
 const listeners = new Set<(user: CloudflareUser | null) => void>();
-let current: CloudflareUser | null = null;
-let ready = false;
+let current: CloudflareUser | null = readCachedUser();
+let ready = current !== null;
 
 export const isNativePlatform = () => Capacitor.isNativePlatform();
 const isNative = isNativePlatform;
@@ -123,7 +141,11 @@ export async function cloudflareRequest<T = any>(path: string, method = 'GET', b
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || 'लगइन सेवा उपलब्ध भएन।');
+  if (!r.ok) {
+    const err = new Error(d.error || 'लगइन सेवा उपलब्ध भएन।') as Error & { status?: number };
+    err.status = r.status;
+    throw err;
+  }
   return d as T;
 }
 
@@ -131,12 +153,24 @@ export async function refreshCloudflareSession() {
   try {
     const r = await cloudflareRequest<{ user: CloudflareUser | null }>('/auth/session');
     current = r.user ? { ...r.user, emailVerified: !!r.user.emailVerified } : null;
+    writeCachedUser(current);
     if (!current && isNative()) {
       nativeToken = null;
       await Preferences.remove({ key: 'gchautari.native.session' }).catch(() => {});
     }
-  } catch {
-    current = null;
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) {
+      current = null;
+      writeCachedUser(null);
+      if (isNative()) {
+        nativeToken = null;
+        await Preferences.remove({ key: 'gchautari.native.session' }).catch(() => {});
+      }
+    } else {
+      // Offline / transient network error: keep last verified session like WhatsApp/Messenger.
+      current = current ?? readCachedUser();
+    }
   }
   ready = true;
   listeners.forEach((fn) => fn(current));
@@ -220,6 +254,7 @@ export async function signOutCloudflare() {
     nativeToken = null;
     if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' });
     current = null;
+    writeCachedUser(null);
     ready = true;
     listeners.forEach((fn) => fn(null));
   }
@@ -240,6 +275,7 @@ export async function deleteCloudflareAccount(input: { password?: string; confir
   nativeToken = null;
   if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' });
   current = null;
+  writeCachedUser(null);
   ready = true;
   listeners.forEach((fn) => fn(null));
 }

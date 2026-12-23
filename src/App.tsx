@@ -737,12 +737,46 @@ function GameShell() {
     };
   }, [profile?.uid]);
 
+  // Offline cache helpers so the exact same app opens offline like WhatsApp/Messenger
+  const lastAuthUidRef = useRef<string>('');
+  const readOfflineJson = <T,>(key: string): T | null => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as T) : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeOfflineJson = (key: string, value: unknown) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  };
+
   // Auth listener
   useEffect(() => {
     const unsub = onCloudflareAuthStateChanged((user) => {
       setAuthUser(user);
       setAuthReady(true);
-      if (!user) {
+      if (user?.uid) {
+        lastAuthUidRef.current = user.uid;
+        const cachedProf = readOfflineJson<UserProfile>(`gchautari.cache.profile.${user.uid}`);
+        const cachedReqs = readOfflineJson<FriendRequest[]>(`gchautari.cache.friendReqs.${user.uid}`);
+        const cachedChats = readOfflineJson<ChatThread[]>(`gchautari.cache.chats.${user.uid}`);
+        if (cachedProf) setProfile((prev) => prev ?? cachedProf);
+        if (Array.isArray(cachedReqs)) setFriendRequests((prev) => (prev.length ? prev : cachedReqs));
+        if (Array.isArray(cachedChats)) setChatThreads((prev) => (prev.length ? prev : cachedChats));
+      } else {
+        const prevUid = lastAuthUidRef.current;
+        if (prevUid) {
+          try {
+            localStorage.removeItem(`gchautari.cache.profile.${prevUid}`);
+            localStorage.removeItem(`gchautari.cache.friendReqs.${prevUid}`);
+            localStorage.removeItem(`gchautari.cache.chats.${prevUid}`);
+            localStorage.removeItem(`gchautari.cache.friends.${prevUid}`);
+          } catch {}
+          lastAuthUidRef.current = '';
+        }
         setProfile(null);
         setFriendRequests([]);
         setChatThreads([]);
@@ -826,16 +860,22 @@ function GameShell() {
 
     let promptedOnce = false;
     const unsubProfile = subscribeUserProfile(authUser.uid, (prof) => {
+      if (!prof && typeof navigator !== 'undefined' && !navigator.onLine) return;
       setProfile(prof);
-      if (!prof && !promptedOnce) {
+      if (prof) {
+        writeOfflineJson(`gchautari.cache.profile.${authUser.uid}`, prof);
+        promptedOnce = false;
+        pendingAuthContinueRef.current = false;
+      } else if (!promptedOnce) {
         promptedOnce = true;
         pendingAuthContinueRef.current = false;
         setShowAuthModal(true);
-      } else if (prof) {
-        pendingAuthContinueRef.current = false;
       }
     });
-    const unsubFriends = subscribeFriendRequests(authUser.uid, setFriendRequests);
+    const unsubFriends = subscribeFriendRequests(authUser.uid, (reqs) => {
+      setFriendRequests(reqs);
+      writeOfflineJson(`gchautari.cache.friendReqs.${authUser.uid}`, reqs);
+    });
     const unsubRooms = subscribePublicWaitingRooms(setPublicRooms);
 
     // Restore saved online room ONLY on page refresh if it is still actively playing
@@ -976,6 +1016,7 @@ function GameShell() {
     if (!authReady || !authUser?.emailVerified) return;
     const unsub = subscribeMyChats(authUser.uid, (threads) => {
       setChatThreads(threads);
+      writeOfflineJson(`gchautari.cache.chats.${authUser.uid}`, threads);
     });
     return () => unsub();
   }, [authReady, authUser?.emailVerified, authUser?.uid]);
