@@ -245,6 +245,26 @@ async function ensureE2eeSchema(db:D1Database){
  ]){try{await db.prepare(sql).run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}}
  e2eeSchemaChecked=true;
 }
+let sfuSessionsSchemaChecked=false;
+async function ensureSfuSessionsTable(db:D1Database){
+ if(sfuSessionsSchemaChecked)return;
+ await db.prepare("CREATE TABLE IF NOT EXISTS realtime_sfu_sessions (session_id TEXT PRIMARY KEY, owner_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)").run();
+ await db.prepare("CREATE INDEX IF NOT EXISTS realtime_sfu_sessions_owner_idx ON realtime_sfu_sessions(owner_uid,expires_at DESC)").run();
+ sfuSessionsSchemaChecked=true;
+}
+async function canAccessRemoteSfuSession(db:D1Database,viewerUid:string,remoteSessionId:string):Promise<boolean>{
+ await ensureSfuSessionsTable(db);
+ const row=await db.prepare("SELECT owner_uid AS ownerUid,expires_at AS expiresAt FROM realtime_sfu_sessions WHERE session_id=?").bind(remoteSessionId).first<any>();
+ if(!row||!row.ownerUid)return false;
+ if(Number(row.expiresAt||0)<Date.now())return false;
+ const ownerUid=String(row.ownerUid);
+ if(ownerUid===viewerUid)return true;
+ if(await isBlockedBetween(db,viewerUid,ownerUid))return false;
+ const rel=await db.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(viewerUid,ownerUid,ownerUid,viewerUid).first<any>();
+ if(rel)return true;
+ const grp=await db.prepare("SELECT m1.group_id FROM group_room_members m1 JOIN group_room_members m2 ON m1.group_id=m2.group_id WHERE m1.uid=? AND m2.uid=? LIMIT 1").bind(viewerUid,ownerUid).first<any>();
+ return Boolean(grp);
+}
 function validateEcPublicJwk(raw:any):{kty:"EC";crv:"P-256";x:string;y:string}|null{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
  if(raw.d!==undefined||raw.k!==undefined)return null;
@@ -1394,11 +1414,13 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           );
         }
       }
+      await ensureSfuSessionsTable(env.DB);
       await env.DB.batch([
         env.DB.prepare("DELETE FROM sessions WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM push_subscriptions WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM fcm_tokens WHERE uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM user_e2ee_keys WHERE uid=?").bind(user.uid),
+        env.DB.prepare("DELETE FROM realtime_sfu_sessions WHERE owner_uid=?").bind(user.uid),
         env.DB.prepare("DELETE FROM notifications WHERE uid=? OR actor_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM user_blocks WHERE blocker_uid=? OR blocked_uid=?").bind(user.uid,user.uid),
         env.DB.prepare("DELETE FROM chat_reads WHERE uid=?").bind(user.uid),
@@ -1907,6 +1929,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
     if(path.startsWith("/api/realtime/sfu/")){
       if(!env.REALTIME_APP_ID||!env.REALTIME_APP_SECRET)return json({error:"Cloudflare Realtime SFU सेटअप बाँकी छ।",code:"SFU_NOT_CONFIGURED"},503);
       if(await consumeApiRateLimit(env.DB,user.uid,"realtime_sfu",90,60000))return json({error:"धेरै SFU अनुरोध भए। कृपया एक मिनेटपछि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
+      await ensureSfuSessionsTable(env.DB);
       const sfuBase="https://rtc.live.cloudflare.com/v1/apps/"+encodeURIComponent(env.REALTIME_APP_ID);
       const sfuHeaders={authorization:"Bearer "+env.REALTIME_APP_SECRET,"content-type":"application/json"};
       const sfuSidRe=/^[A-Za-z0-9_-]{8,128}$/;
@@ -1928,12 +1951,24 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           forward.sessionDescription={type:sdpType,sdp:sdpText};
         }
         const upstream=await fetch(sfuBase+"/sessions/new",{method:"POST",headers:sfuHeaders,body:JSON.stringify(forward)});
-        const out=await upstream.json().catch(()=>({error:"SFU session बनाउन सकिएन।"}));
+        const out=await upstream.json().catch(()=>({error:"SFU session बनाउन सकिएन।"})) as any;
+        if(upstream.ok&&typeof out?.sessionId==="string"&&sfuSidRe.test(out.sessionId)){
+          const now=Date.now();
+          await env.DB.prepare("INSERT OR REPLACE INTO realtime_sfu_sessions(session_id,owner_uid,created_at,expires_at) VALUES(?,?,?,?)").bind(out.sessionId,user.uid,now,now+12*60*60*1000).run();
+          if(Math.random()<0.05){
+            const cleanupJob=env.DB.prepare("DELETE FROM realtime_sfu_sessions WHERE expires_at<?").bind(now).run().catch(()=>{});
+            if(ctx?.waitUntil)ctx.waitUntil(cleanupJob);
+          }
+        }
         return json(out,upstream.status);
       }
       const sfuMatch=path.match(/^\/api\/realtime\/sfu\/sessions\/([A-Za-z0-9_-]{8,128})(\/tracks\/new|\/tracks\/close|\/renegotiate)?$/);
       if(!sfuMatch||!sfuSidRe.test(sfuMatch[1]))return json({error:"अवैध SFU मार्ग।"},400);
       const sessionId=sfuMatch[1],suffix=sfuMatch[2]||"";
+      const owned=await env.DB.prepare("SELECT owner_uid AS ownerUid,expires_at AS expiresAt FROM realtime_sfu_sessions WHERE session_id=?").bind(sessionId).first<any>();
+      if(!owned||String(owned.ownerUid||"")!==user.uid||Number(owned.expiresAt||0)<Date.now()){
+        return json({error:"तपाईंलाई यो SFU सत्र प्रयोग गर्ने अनुमति छैन।",code:"SFU_FORBIDDEN"},403);
+      }
       if(!suffix&&req.method==="GET"){
         const upstream=await fetch(sfuBase+"/sessions/"+encodeURIComponent(sessionId),{method:"GET",headers:sfuHeaders});
         const out=await upstream.json().catch(()=>({error:"SFU session पढ्न सकिएन।"}));
@@ -1949,11 +1984,20 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           const clean:Record<string,unknown>={location:loc};
           if(typeof t.trackName==="string"&&t.trackName.length<=120)clean.trackName=t.trackName;
           if(typeof t.mid==="string"&&t.mid.length<=64)clean.mid=t.mid;
-          if(loc==="remote"&&typeof t.sessionId==="string"&&sfuSidRe.test(t.sessionId))clean.sessionId=t.sessionId;
+          if(loc==="remote"){
+            if(typeof t.sessionId!=="string"||!sfuSidRe.test(t.sessionId))return null;
+            clean.sessionId=t.sessionId;
+          }
           if(typeof t.bidirectionalMediaStream==="boolean")clean.bidirectionalMediaStream=t.bidirectionalMediaStream;
           return clean;
         });
         if(tracks.some((t:any)=>!t))return json({error:"अवैध track विवरण।"},400);
+        const remoteSessionIds=Array.from(new Set<string>(tracks.filter((t:any)=>t.location==="remote"&&typeof t.sessionId==="string").map((t:any)=>String(t.sessionId))));
+        for(const rSid of remoteSessionIds){
+          if(!(await canAccessRemoteSfuSession(env.DB,user.uid,rSid))){
+            return json({error:"तपाईंलाई यो remote SFU track सुन्ने/हेर्ने अनुमति छैन।",code:"SFU_REMOTE_FORBIDDEN"},403);
+          }
+        }
         const forward:Record<string,unknown>={tracks};
         if(parsed.data.sessionDescription&&typeof parsed.data.sessionDescription==="object"){
           const sdpType=String(parsed.data.sessionDescription.type||"");
@@ -1989,6 +2033,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       return json({error:"SFU अनुरोध समर्थित छैन।"},405);
     }
     if(path==="/api/e2ee/keys"&&req.method==="PUT"){
+      if(await consumeApiRateLimit(env.DB,user.uid,"e2ee_key_write",20,60000))return json({error:"धेरै E2EE key अनुरोध भए। कृपया एकछिन पछि प्रयास गर्नुहोस्।"},429);
       await ensureE2eeSchema(env.DB);
       const b=await req.json().catch(()=>({})) as any;
       const publicJwk=validateEcPublicJwk(b?.publicJwk);
@@ -2008,6 +2053,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         return json({hasBackup,fingerprint:row?.fingerprint||"",publicJwk:parsedJwk,encryptedBackup:hasBackup?String(row.encryptedBackup):"",backupSalt:hasBackup?String(row.backupSalt):"",backupKdfIters:hasBackup?Number(row.backupKdfIters):0,backupUpdatedAt:hasBackup?Number(row.backupUpdatedAt||0):0});
       }
       if(req.method==="PUT"){
+        if(await consumeApiRateLimit(env.DB,user.uid,"e2ee_backup_write",12,60000))return json({error:"धेरै E2EE backup अनुरोध भए। कृपया एकछिन पछि प्रयास गर्नुहोस्।"},429);
         const b=await req.json().catch(()=>({})) as any;
         const publicJwk=validateEcPublicJwk(b?.publicJwk);
         const encryptedBackup=String(b?.encryptedBackup||"").trim();
@@ -2383,6 +2429,11 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       if(type==="sfu_tracks"){
         const sid=String(payload?.sessionId||"");
         if(!/^[A-Za-z0-9_-]{8,128}$/.test(sid)||!Array.isArray(payload?.tracks)||!payload.tracks.length||payload.tracks.length>6)return json({error:"Invalid SFU tracks"},400);
+        await ensureSfuSessionsTable(env.DB);
+        const owned=await env.DB.prepare("SELECT owner_uid AS ownerUid,expires_at AS expiresAt FROM realtime_sfu_sessions WHERE session_id=?").bind(sid).first<any>();
+        if(!owned||String(owned.ownerUid||"")!==user.uid||Number(owned.expiresAt||0)<Date.now()){
+          return json({error:"Unauthorized SFU session"},403);
+        }
         for(const t of payload.tracks){
           if(!t||typeof t.trackName!=="string"||!t.trackName||t.trackName.length>120||typeof t.mid!=="string"||!t.mid||t.mid.length>64||(t.kind!=="audio"&&t.kind!=="video"))return json({error:"Invalid SFU track"},400);
         }

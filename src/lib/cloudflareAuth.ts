@@ -256,6 +256,9 @@ export async function signOutCloudflare() {
     current = null;
     writeCachedUser(null);
     ready = true;
+    try {
+      window.dispatchEvent(new Event('gchautari:auth-signout'));
+    } catch {}
     listeners.forEach((fn) => fn(null));
   }
 }

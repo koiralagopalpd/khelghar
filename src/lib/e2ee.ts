@@ -66,6 +66,21 @@ const pendingRecoveryMap = new Map<string, E2eeBackupStatus>();
 const checkedServerBackupMap = new Map<string, E2eeBackupStatus>();
 const groupEpochKeyCache = new Map<string, CryptoKey>();
 
+export function clearE2eeSessionCaches(): void {
+  identityCache.clear();
+  publishedInSession.clear();
+  peerKeyCache.clear();
+  pendingRecoveryMap.clear();
+  checkedServerBackupMap.clear();
+  groupEpochKeyCache.clear();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('gchautari:auth-signout', () => {
+    clearE2eeSessionCaches();
+  });
+}
+
 export function isWebCryptoSupported(): boolean {
   return typeof crypto !== 'undefined' && Boolean(crypto.subtle) && typeof indexedDB !== 'undefined';
 }
@@ -161,10 +176,7 @@ async function publishPublicKey(publicJwk: EcPublicJwk): Promise<void> {
   if (!res.ok) throw new Error('Failed to publish E2EE public key');
 }
 
-export async function getE2eeBackupStatus(forceRefresh = false): Promise<E2eeBackupStatus> {
-  if (!forceRefresh) {
-    // Callers with a specific uid can query server fresh when unsure; keep lightweight HTTP call
-  }
+export async function getE2eeBackupStatus(_forceRefresh = false): Promise<E2eeBackupStatus> {
   const token = getCloudflareAccessToken();
   const res = await fetch(apiUrl('/api/e2ee/backup'), {
     credentials: 'include',
@@ -671,6 +683,19 @@ export async function decryptPrivatePayload(input: {
   if (!senderJwk || input.meta?.v !== 1 || input.meta?.alg !== 'ECDH-P256-HKDF-AES256GCM') {
     throw new Error('Invalid E2EE metadata');
   }
+  if (input.meta.senderFp) {
+    const actualSenderFp = await computeJwkFingerprint(senderJwk);
+    if (actualSenderFp !== String(input.meta.senderFp).trim().toUpperCase()) {
+      throw new Error('E2EE sender fingerprint mismatch');
+    }
+  }
+  if (
+    input.recipientUid === input.myUid &&
+    input.meta.recipientFp &&
+    String(input.meta.recipientFp).trim().toUpperCase() !== myIdentity.fingerprint
+  ) {
+    throw new Error('यो सन्देश अघिल्लो E2EE साँचोका लागि इन्क्रिप्ट गरिएको हो।');
+  }
   const aesKey = await deriveSharedAesKey(myIdentity.privateKey, senderJwk, input.chatId);
   const iv = b64urlDecode(String(input.meta.iv || ''));
   if (iv.byteLength !== 12) throw new Error('Invalid E2EE IV');
@@ -776,6 +801,7 @@ export async function decryptSavedNote(
       'gchautari-saved-v1'
     );
     const iv = b64urlDecode(parsed.iv);
+    if (iv.byteLength !== 12) return '🔒 अमान्य गोप्य सन्देश (IV)।';
     const ct = b64urlDecode(parsed.ct);
     const aad = new TextEncoder().encode(`saved:${uid}:${fp}`);
     const plainBuf = await crypto.subtle.decrypt(
@@ -836,6 +862,7 @@ export async function decryptScheduledForSender(input: {
     }
     const aesKey = await deriveSharedAesKey(myIdentity.privateKey, peerKey.publicJwk, input.chatId);
     const iv = b64urlDecode(meta.iv);
+    if (iv.byteLength !== 12) return '🔒 गोप्य निर्धारित सन्देश';
     const cipherBytes = b64urlDecode(input.e2eeCiphertext);
     const aad = new TextEncoder().encode(`${input.chatId}|${input.myUid}|${input.recipientUid}`);
     const plainBuf = await crypto.subtle.decrypt(
@@ -869,6 +896,7 @@ async function unwrapGroupEpochKey(
       'gchautari-group-key-v1'
     );
     const iv = b64urlDecode(envelope.iv);
+    if (iv.byteLength !== 12) return null;
     const wrapped = b64urlDecode(envelope.wrappedKey);
     const aad = new TextEncoder().encode(`group-key|${groupId}|${envelope.keyVersion}|${myUid}`);
     const rawBuf = await crypto.subtle.decrypt(
@@ -1049,6 +1077,7 @@ export async function decryptGroupMessage(input: {
       return '🔒 यो समूह सन्देशको साँचो उपलब्ध छैन (सदस्य परिवर्तन वा पुरानो उपकरण)।';
     }
     const iv = b64urlDecode(parsed.iv);
+    if (iv.byteLength !== 12) return '🔒 अमान्य गोप्य सन्देश।';
     const ct = b64urlDecode(parsed.ct);
     const aad = new TextEncoder().encode(`group:${input.groupId}:v${kv}:${input.senderUid}`);
     const plainBuf = await crypto.subtle.decrypt(
@@ -1123,6 +1152,7 @@ export async function decryptGroupMediaBytes(input: {
     });
     if (!aesKey) return null;
     const iv = b64urlDecode(input.iv);
+    if (iv.byteLength !== 12) return null;
     const aad = new TextEncoder().encode(`group-media|${input.groupId}|v${input.keyVersion}|${input.senderUid}`);
     const plainBuf = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },

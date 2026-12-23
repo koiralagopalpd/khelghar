@@ -2895,6 +2895,7 @@ export const PrivateCall: React.FC<{
               role: "caller",
               mode: callMode,
               sfuEnabled,
+              authToken: getCloudflareAccessToken() || "",
               iceServers: iceResult.iceServers,
             })
           )
@@ -2991,6 +2992,7 @@ export const PrivateCall: React.FC<{
               role: "callee",
               mode: active.mode,
               sfuEnabled,
+              authToken: getCloudflareAccessToken() || "",
               offer: { type: offer.type, sdp: offer.sdp },
               iceServers: iceResult.iceServers,
             })
@@ -3101,7 +3103,7 @@ export const PrivateCall: React.FC<{
 
     const onNativeCallSignal = (evt: Event) => {
       const data = parseEvt((evt as CustomEvent).detail);
-      if (!data || !data.type || !data.callId || !data.toUid) return;
+      if (!data || !data.type || !data.callId || !data.toUid || data.nativeDirect === true) return;
       void signal({
         type: data.type as SignalType,
         callId: String(data.callId),
@@ -3115,7 +3117,9 @@ export const PrivateCall: React.FC<{
             if (!delivery?.recipientOnline) {
               try {
                 window.GChautariAndroid?.endNativeCall?.(String(data.callId));
-              } catch {}
+              } catch (err) {
+                console.warn("[GChautariCall] endNativeCall (offline) failed", err);
+              }
               const cur = callRef.current;
               if (cur && cur.id === String(data.callId)) {
                 logCall(cur, "साथी अफलाइन हुनुहुन्छ");
@@ -3127,15 +3131,20 @@ export const PrivateCall: React.FC<{
                 window.GChautariAndroid?.deliverNativeCallSignal?.(
                   JSON.stringify({ type: "ringing", callId: String(data.callId) })
                 );
-              } catch {}
+              } catch (err) {
+                console.warn("[GChautariCall] deliverNativeCallSignal (ringing) failed", err);
+              }
             }
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          console.warn("[GChautariCall] onNativeCallSignal fallback failed", data.type, err);
           if (data.type === "offer") {
             try {
               window.GChautariAndroid?.endNativeCall?.(String(data.callId));
-            } catch {}
+            } catch (endErr) {
+              console.warn("[GChautariCall] endNativeCall (signal error) failed", endErr);
+            }
             cleanup();
             setNotice("कल सिग्नल पठाउन सकिएन।");
           }
@@ -3145,7 +3154,9 @@ export const PrivateCall: React.FC<{
     const declineWaitingCall = (reason = "rejected") => {
       const w = waitingCallRef.current;
       if (!w) return;
-      void signal({ type: "reject", callId: w.callId, toUid: w.fromUid, reason }).catch(() => {});
+      void signal({ type: "reject", callId: w.callId, toUid: w.fromUid, reason }).catch((err) => {
+        console.warn("[GChautariCall] declineWaitingCall signal failed", err);
+      });
       markCallEnded(w.callId);
       clearWaitingState();
     };
@@ -3164,12 +3175,16 @@ export const PrivateCall: React.FC<{
       setWaitingCall(null);
       try {
         window.GChautariAndroid?.clearNativeCallWaiting?.(w.callId);
-      } catch {}
+      } catch (err) {
+        console.warn("[GChautariCall] clearNativeCallWaiting failed", err);
+      }
 
       const cur = callRef.current;
       if (cur) {
         const endReason = cur.role === "caller" && !cur.startedAt ? "cancelled" : "hangup";
-        void signal({ type: "end", callId: cur.id, toUid: cur.remoteUid, reason: endReason }).catch(() => {});
+        void signal({ type: "end", callId: cur.id, toUid: cur.remoteUid, reason: endReason }).catch((err) => {
+          console.warn("[GChautariCall] end current call on waiting switch failed", err);
+        });
         logCall(cur, "कल समाप्त भयो");
       }
       cleanup(true);
@@ -3250,7 +3265,9 @@ export const PrivateCall: React.FC<{
             res.status,
             JSON.stringify(res.data ?? {})
           );
-        } catch {}
+        } catch (err) {
+          console.warn("[GChautariCall] deliverNativeSfuResponse failed", err);
+        }
       });
     };
 
