@@ -497,8 +497,10 @@ export const SocialDrawer: React.FC<Props> = ({
       return 'friends';
     }
   });
+  const [showOfflineGames, setShowOfflineGames] = useState(false);
   useEffect(() => {
     if (!currentUser) setTab('friends');
+    else setShowOfflineGames(false);
   }, [currentUser]);
   const [searchQuery, setSearchQuery] = useState('');
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
@@ -1807,27 +1809,83 @@ export const SocialDrawer: React.FC<Props> = ({
         <div className="gchautari-social-overlay chautari-canopy-bg fixed inset-0 z-[55] flex w-full max-w-full justify-end overflow-hidden bg-[#0A1420]">
           {!currentUser && (
             <main className="chautari-canopy-bg absolute inset-0 z-[100] flex min-h-0 flex-col overflow-y-auto text-white">
-              <section className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-                <div className="relative mx-auto mb-6 w-fit">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -inset-5 rounded-full bg-gradient-to-tr from-emerald-500/25 via-cyan-400/20 to-amber-400/20 blur-2xl"
-                  />
-                  <ChautariLogo size="xl" className="relative shadow-2xl ring-1 ring-emerald-300/35" />
-                </div>
-                <p className="mb-1.5 text-[11px] font-semibold tracking-[0.26em] text-emerald-300/85">नेपाली चौतारी</p>
-                <h2 className="font-display text-3xl font-black tracking-tight text-white">G CHAUTARI</h2>
-                <p className="mx-auto mt-3 max-w-xs text-sm leading-6 text-slate-300">
-                  आफ्ना मान्छेहरूसँग नजिक रहने रमाइलो चौतारी — गफगाफ, कल, रमाइलो र साथ।
-                </p>
-                <button
-                  type="button"
-                  onClick={onRequireLogin}
-                  className="chautari-btn-primary mt-8 w-full max-w-xs rounded-2xl py-4 text-sm font-bold tracking-wide shadow-lg shadow-emerald-500/20"
-                >
-                  सुरु गर्नुहोस् · Login / Create Account
-                </button>
-              </section>
+              {showOfflineGames ? (
+                <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 py-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+                  <div className="mb-4 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowOfflineGames(false)}
+                      className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-white/5 text-white hover:bg-white/10"
+                      aria-label="फिर्ता"
+                    >
+                      <ArrowLeft className="h-5 w-5" />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <h2 className="font-display text-lg font-bold text-white">अफलाइन गेमहरू</h2>
+                      <p className="text-[11px] text-emerald-200/80">
+                        इन्टरनेट र लगइन बिना नै {GAMES_CATALOG.length} वटै गेम खेल्नुहोस्
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {GAMES_CATALOG.map((game) => (
+                      <button
+                        key={game.id}
+                        type="button"
+                        onClick={() => onStartAiGame(game.id)}
+                        className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#141E2B]/90 text-left shadow-lg transition hover:border-emerald-400/45 active:scale-[0.98]"
+                      >
+                        <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-900">
+                          <img
+                            src={game.image}
+                            alt={game.titleNe}
+                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                          />
+                        </div>
+                        <div className="p-2.5">
+                          <div className="truncate text-sm font-bold text-white">{game.titleNe}</div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-300/80">{game.playersLabel}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : (
+                <section className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+                  <div className="relative mx-auto mb-6 w-fit">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-5 rounded-full bg-gradient-to-tr from-emerald-500/25 via-cyan-400/20 to-amber-400/20 blur-2xl"
+                    />
+                    <ChautariLogo size="xl" className="relative shadow-2xl ring-1 ring-emerald-300/35" />
+                  </div>
+                  <p className="mb-1.5 text-[11px] font-semibold tracking-[0.26em] text-emerald-300/85">नेपाली चौतारी</p>
+                  <h2 className="font-display text-3xl font-black tracking-tight text-white">G CHAUTARI</h2>
+                  <p className="mx-auto mt-3 max-w-xs text-sm leading-6 text-slate-300">
+                    आफ्ना मान्छेहरूसँग नजिक रहने रमाइलो चौतारी — गफगाफ, कल, रमाइलो र साथ।
+                  </p>
+                  {typeof navigator !== 'undefined' && !navigator.onLine && (
+                    <p className="mt-4 w-full max-w-xs rounded-xl border border-amber-400/30 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-100">
+                      इन्टरनेट छैन (No Internet) — अफलाइन गेम अहिले नै खेल्न सक्नुहुन्छ।
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onRequireLogin}
+                    className="chautari-btn-primary mt-7 w-full max-w-xs cursor-pointer rounded-2xl py-4 text-sm font-bold tracking-wide shadow-lg shadow-emerald-500/20"
+                  >
+                    सुरु गर्नुहोस् · Login / Create Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOfflineGames(true)}
+                    className="mt-3 flex w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-2xl border border-emerald-400/35 bg-emerald-500/12 py-3.5 text-sm font-bold text-emerald-100 transition hover:bg-emerald-500/20"
+                  >
+                    <Gamepad2 className="h-4 w-4" />
+                    <span>अफलाइन गेम खेल्नुहोस् ({GAMES_CATALOG.length})</span>
+                  </button>
+                </section>
+              )}
             </main>
           )}
 
