@@ -971,7 +971,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       "Access-Control-Allow-Origin":CAPACITOR_ORIGIN,
       "Access-Control-Allow-Credentials":"true",
       "Access-Control-Allow-Methods":"GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers":"content-type, authorization, x-client-platform, x-child-session, x-chat-id, x-recipient-uid, x-message-id, x-e2ee-meta, x-file-name, x-file-size, x-reply-to-id, x-reply-to-text, x-reply-to-sender",
+      "Access-Control-Allow-Headers":"content-type, authorization, x-client-platform, x-child-session, x-chat-id, x-recipient-uid, x-message-id, x-e2ee-meta, x-file-name, x-file-size, x-status-caption, x-reply-to-id, x-reply-to-text, x-reply-to-sender",
       "Access-Control-Max-Age":"86400",
       "Vary":"Origin"
     }});

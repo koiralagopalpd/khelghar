@@ -2326,7 +2326,7 @@ function GameShell() {
           {!netOnline ? <WifiOff className="h-3.5 w-3.5 shrink-0" /> : <Wifi className="h-3.5 w-3.5 shrink-0 animate-pulse" />}
           <span>
             {!netOnline
-              ? 'इन्टरनेट जडान टुट्यो — नेटवर्क आएपछि स्वतः जोडिनेछ'
+              ? 'इन्टरनेट छैन (No Internet) — अफलाइन गेम खेल्न सकिन्छ; कल, च्याट र अनलाइन सुविधा नेटवर्क आएपछि स्वतः खुल्नेछ'
               : 'नेटवर्क फर्कियो — खेल र च्याट पुनः सिन्क हुँदैछ…'}
           </span>
         </div>
@@ -2824,8 +2824,20 @@ function GameShell() {
           setShowAuthModal(true);
         }}
         onEnterRoom={handleEnterRoom}
-        onOpenMultiplayer={() => setShowLobbyModal(true)}
-        onOpenGroupRooms={() => setShowGroupHub(true)}
+        onOpenMultiplayer={() => {
+          if (!netOnline) {
+            showToast('इन्टरनेट छैन (No Internet) — अनलाइन खेल्न नेटवर्क जडान गर्नुहोस्।', 'warn');
+            return;
+          }
+          setShowLobbyModal(true);
+        }}
+        onOpenGroupRooms={() => {
+          if (!netOnline) {
+            showToast('इन्टरनेट छैन (No Internet) — ग्रुप रूम खोल्न नेटवर्क जडान गर्नुहोस्।', 'warn');
+            return;
+          }
+          setShowGroupHub(true);
+        }}
         groupInviteCount={groupInviteCount}
         selectedGame={selectedGameForSocial ?? activeGame}
         activeRoom={activeRoom}

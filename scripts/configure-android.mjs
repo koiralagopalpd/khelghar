@@ -4525,6 +4525,7 @@ const nativeCallActivityCode = `package ${pkgName};
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
@@ -4623,13 +4624,14 @@ public class NativeCallActivity extends AppCompatActivity {
     private static final int CAM_PERM_REQUEST_CODE = 5102;
     private static final int BT_PERM_REQUEST_CODE = 5103;
     private static final String STREAM_ID = "gchautari-native-stream";
-    private static final int VIDEO_INIT_BITRATE_BPS = 350_000;
-    private static final int VIDEO_GOOD_BITRATE_BPS = 750_000;
-    private static final int VIDEO_FAIR_BITRATE_BPS = 320_000;
-    private static final int VIDEO_POOR_BITRATE_BPS = 140_000;
+    private static final int VIDEO_INIT_BITRATE_BPS = 280_000;
+    private static final int VIDEO_GOOD_BITRATE_BPS = 1_100_000;
+    private static final int VIDEO_FAIR_BITRATE_BPS = 450_000;
+    private static final int VIDEO_POOR_BITRATE_BPS = 180_000;
     private static final int AUDIO_BITRATE_BPS = 32_000;
     private static final int AUDIO_FAIR_BITRATE_BPS = 22_000;
     private static final int AUDIO_POOR_BITRATE_BPS = 16_000;
+    private static final int AUDIO_MIN_BITRATE_BPS = 10_000;
     private static final int SCREEN_MAX_EDGE_PX = 960;
     private static final int SCREEN_FPS = 18;
 
@@ -4659,9 +4661,17 @@ public class NativeCallActivity extends AppCompatActivity {
         if (inst != null && !inst.isFinishing()) {
             inst.runOnUiThread(() -> {
                 inst.muted = nextMuted;
-                if (inst.localAudioTrack != null) inst.localAudioTrack.setEnabled(!nextMuted);
+                if (inst.localAudioTrack != null) inst.localAudioTrack.setEnabled(!nextMuted && !inst.localHeld);
                 inst.updateControlsUi();
             });
+        }
+    }
+
+    public static void setHeldFromTelecom(String targetCallId, boolean held) {
+        NativeCallActivity inst = activeInstance;
+        if (inst != null && !inst.isFinishing()) {
+            if (targetCallId != null && !targetCallId.isEmpty() && !targetCallId.equals(inst.callId)) return;
+            inst.runOnUiThread(() -> inst.applyLocalHold(held, true));
         }
     }
 
@@ -4738,6 +4748,8 @@ public class NativeCallActivity extends AppCompatActivity {
     private List<PeerConnection.IceServer> iceServers = new ArrayList<>();
 
     private boolean muted = false;
+    private boolean localHeld = false;
+    private boolean peerHeld = false;
     private boolean speakerOn = false;
     private boolean cameraOff = false;
     private boolean peerCameraOff = false;
@@ -4831,6 +4843,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private View btnCamera;
     private View btnFlip;
     private View btnScreen;
+    private View btnHold;
     private View btnHangup;
     private TextView noticeBanner;
     private LinearLayout waitingBanner;
@@ -4897,6 +4910,7 @@ public class NativeCallActivity extends AppCompatActivity {
         updatePipParams();
 
         emitState("starting", "native_ready");
+        setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
         CallForegroundService.start(getApplicationContext(), peerName, "video".equals(mode));
         CallAudioController.activate(getApplicationContext(), "video".equals(mode), speakerOn ? "speaker" : "auto");
         registerNetworkChangeCallback();
@@ -5147,6 +5161,12 @@ public class NativeCallActivity extends AppCompatActivity {
         nameCol.addView(topStatusText);
         topBar.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        btnHold = createCircleIconButton("hold", 38, "#33FFFFFF", "#FFFFFF");
+        btnHold.setOnClickListener(v -> toggleHold());
+        LinearLayout.LayoutParams holdLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        holdLp.rightMargin = dp(8);
+        topBar.addView(btnHold, holdLp);
+
         topBadgeText = new TextView(this);
         topBadgeText.setText("HD Native");
         topBadgeText.setTextColor(Color.parseColor("#A7F3D0"));
@@ -5370,6 +5390,9 @@ public class NativeCallActivity extends AppCompatActivity {
         updateIconBtn(btnSpeaker, speakerOn ? "speaker" : "earpiece", speakerOn ? "#10B981" : "#33FFFFFF", "#FFFFFF");
         updateIconBtn(btnCamera, cameraOff ? "cam_off" : "cam", cameraOff ? "#FFFFFF" : "#33FFFFFF", cameraOff ? "#0F172A" : "#FFFFFF");
         updateIconBtn(btnScreen, screenSharing ? "screen_off" : "screen", screenSharing ? "#10B981" : "#33FFFFFF", "#FFFFFF");
+        if (btnHold != null) {
+            updateIconBtn(btnHold, localHeld ? "resume" : "hold", localHeld ? "#F59E0B" : "#33FFFFFF", localHeld ? "#0F172A" : "#FFFFFF");
+        }
 
         boolean showVideoBtns = "video".equals(mode) || screenSharing;
         btnFlip.setVisibility("video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
@@ -5413,7 +5436,14 @@ public class NativeCallActivity extends AppCompatActivity {
                 String status;
                 if (connected && connectedAtMs > 0L) {
                     long sec = Math.max(0L, (System.currentTimeMillis() - connectedAtMs) / 1000L);
-                    status = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L);
+                    String elapsed = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L);
+                    if (localHeld) {
+                        status = "होल्डमा · " + elapsed;
+                    } else if (peerHeld) {
+                        status = "साथी होल्डमा · " + elapsed;
+                    } else {
+                        status = elapsed;
+                    }
                 } else {
                     status = "caller".equals(role) ? (peerRinging ? "घण्टी बज्दैछ…" : "कल लाग्दैछ…") : "जडान हुँदैछ…";
                 }
@@ -5597,6 +5627,18 @@ public class NativeCallActivity extends AppCompatActivity {
         updateControlsUi();
     }
 
+    private boolean isHdVideoCapable() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            return mi.totalMem >= 3_200_000_000L;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void startCameraCaptureInternal(boolean useFront) {
         try {
             stopCameraCaptureInternal();
@@ -5609,9 +5651,18 @@ public class NativeCallActivity extends AppCompatActivity {
             cameraCapturer = capturer;
             cameraTextureHelper = SurfaceTextureHelper.create("GChautariCamThread", eglBase.getEglBaseContext());
             cameraCapturer.initialize(cameraTextureHelper, getApplicationContext(), localVideoSource.getCapturerObserver());
-            cameraCapturer.startCapture(640, 480, 24);
+            boolean startedHd = false;
+            if (isHdVideoCapable()) {
+                try {
+                    cameraCapturer.startCapture(1280, 720, 24);
+                    startedHd = true;
+                } catch (Throwable ignored) {}
+            }
+            if (!startedHd) {
+                cameraCapturer.startCapture(640, 480, 24);
+            }
             localRenderer.setMirror(useFront);
-            localVideoTrack.setEnabled(!cameraOff);
+            localVideoTrack.setEnabled(!cameraOff && !localHeld);
         } catch (Throwable ignored) {
             cameraOff = true;
             showNotice("क्यामेरा सुरु गर्न सकिएन।");
@@ -5654,9 +5705,33 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void toggleMute() {
         muted = !muted;
-        if (localAudioTrack != null) localAudioTrack.setEnabled(!muted);
+        if (localAudioTrack != null) localAudioTrack.setEnabled(!muted && !localHeld);
         if (btnMute != null) btnMute.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         emitState("mute", muted ? "muted" : "unmuted");
+        updateControlsUi();
+    }
+
+    private void toggleHold() {
+        if (btnHold != null) btnHold.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        applyLocalHold(!localHeld, true);
+    }
+
+    private void applyLocalHold(boolean held, boolean notifyPeer) {
+        if (ending || localHeld == held) return;
+        localHeld = held;
+        if (localAudioTrack != null) localAudioTrack.setEnabled(!muted && !localHeld);
+        if (localVideoTrack != null) {
+            localVideoTrack.setEnabled(!localHeld && (("video".equals(mode) && !cameraOff) || screenSharing));
+        }
+        if (notifyPeer) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("held", held);
+                emitSignal("call_hold", payload, "");
+            } catch (Throwable ignored) {}
+        }
+        showNotice(held ? "कल होल्डमा राखियो।" : "कल पुनः सुरु भयो।");
+        emitState("hold", held ? "held" : "resumed");
         updateControlsUi();
     }
 
@@ -5701,7 +5776,7 @@ public class NativeCallActivity extends AppCompatActivity {
         if (cameraCapturer == null && eglBase != null && localVideoSource != null) {
             startCameraCaptureInternal(frontCamera);
         }
-        if (localVideoTrack != null) localVideoTrack.setEnabled(true);
+        if (localVideoTrack != null) localVideoTrack.setEnabled(!localHeld);
         try {
             JSONObject payload = new JSONObject();
             payload.put("cameraOff", false);
@@ -6029,20 +6104,20 @@ public class NativeCallActivity extends AppCompatActivity {
             }
         }
 
-        // Adaptive video bitrate with 2-tick hysteresis on step-up
+        // Adaptive video bitrate with 2-tick hysteresis and measured-RTT guard on step-up
         boolean videoActive = "video".equals(mode) || screenSharing || peerScreenSharing;
         if (videoActive && localVideoSender != null) {
             String nextLevel;
-            if (rttSec > 0.45 || effectiveLoss > 0.08) {
+            if (rttSec > 0.42 || effectiveLoss > 0.08) {
                 nextLevel = "poor";
                 goodQualityStreak = 0;
-            } else if (rttSec > 0.22 || effectiveLoss > 0.03) {
+            } else if (rttSec <= 0.0 || rttSec > 0.22 || effectiveLoss > 0.03) {
                 nextLevel = "fair";
                 goodQualityStreak = 0;
             } else {
                 goodQualityStreak += 1;
-                if ("poor".equals(lastQualityLevel) || "fair".equals(lastQualityLevel)) {
-                    nextLevel = goodQualityStreak >= 2 ? "good" : lastQualityLevel;
+                if ("".equals(lastQualityLevel) || "poor".equals(lastQualityLevel) || "fair".equals(lastQualityLevel)) {
+                    nextLevel = goodQualityStreak >= 2 ? "good" : "fair";
                 } else {
                     nextLevel = "good";
                 }
@@ -6057,13 +6132,14 @@ public class NativeCallActivity extends AppCompatActivity {
             lastQualityLevel = lastAudioQualityLevel;
         }
 
-        // Video stall watchdog (runs on both P2P and SFU calls)
-        if (remoteVideoTrack != null && (("video".equals(mode) && !peerCameraOff) || peerScreenSharing)) {
+        // Video stall watchdog (runs on both P2P and SFU calls; paused during hold)
+        if (!localHeld && !peerHeld && remoteVideoTrack != null && (("video".equals(mode) && !peerCameraOff) || peerScreenSharing)) {
             boolean framesStalled = framesDecoded >= 0 && framesDecoded == lastFramesDecoded;
             boolean bytesStalled = bytesReceived >= 0 && bytesReceived == lastBytesReceived;
-            if (framesStalled && bytesStalled) {
+            if (framesStalled) {
                 videoStalledTicks += 1;
-                if (videoStalledTicks >= 3) {
+                int triggerTicks = bytesStalled ? 3 : 4;
+                if (videoStalledTicks >= triggerTicks) {
                     videoStalledTicks = 0;
                     if (sfuActive) {
                         scheduleSfuIceRestart();
@@ -6223,9 +6299,9 @@ public class NativeCallActivity extends AppCompatActivity {
 
             sfuPc.createOffer(new SimpleSdpObserver() {
                 @Override
-                public void onCreateSuccess(SessionDescription offer) {
-                    final SessionDescription tuned = new SessionDescription(offer.type, preferVp8AndCapBitrate(offer.description, 850));
-                    sfuPc.setLocalDescription(new SimpleSdpObserver() {
+                public void onCreateSuccess(final SessionDescription offer) {
+                    final SessionDescription tuned = new SessionDescription(offer.type, preferVp8AndCapBitrate(offer.description, 1200));
+                    final SimpleSdpObserver sfuSetObserver = new SimpleSdpObserver() {
                         @Override
                         public void onSetSuccess() {
                             try {
@@ -6237,7 +6313,8 @@ public class NativeCallActivity extends AppCompatActivity {
 
                                 JSONObject sd = new JSONObject();
                                 sd.put("type", "offer");
-                                sd.put("sdp", tuned.description);
+                                final SessionDescription activeLocal = sfuPc.getLocalDescription() != null ? sfuPc.getLocalDescription() : tuned;
+                                sd.put("sdp", activeLocal.description);
                                 JSONArray tracks = new JSONArray();
                                 if (aTx != null && !aMid.isEmpty()) {
                                     JSONObject tA = new JSONObject();
@@ -6294,7 +6371,9 @@ public class NativeCallActivity extends AppCompatActivity {
                                                 localVideoSender = vTx != null ? vTx.getSender() : null;
                                                 tuneAudioBitrate(AUDIO_BITRATE_BPS);
                                                 if (localVideoSender != null) {
-                                                    tuneVideoBitrate(VIDEO_GOOD_BITRATE_BPS, 24);
+                                                    lastQualityLevel = "";
+                                                    goodQualityStreak = 0;
+                                                    tuneVideoBitrate(VIDEO_INIT_BITRATE_BPS, 18);
                                                 }
                                                 if (oldPc != null && oldPc != sfuPc) {
                                                     try { oldPc.close(); oldPc.dispose(); } catch (Throwable ignored) {}
@@ -6355,6 +6434,20 @@ public class NativeCallActivity extends AppCompatActivity {
                                 finishSfuTask();
                             });
                         }
+                    };
+                    sfuPc.setLocalDescription(new SimpleSdpObserver() {
+                        @Override
+                        public void onSetSuccess() {
+                            sfuSetObserver.onSetSuccess();
+                        }
+                        @Override
+                        public void onSetFailure(String e) {
+                            if (ending) {
+                                sfuSetObserver.onSetFailure(e);
+                                return;
+                            }
+                            sfuPc.setLocalDescription(sfuSetObserver, offer);
+                        }
                     }, tuned);
                 }
                 @Override
@@ -6411,7 +6504,6 @@ public class NativeCallActivity extends AppCompatActivity {
                         finishSfuTask();
                         return;
                     }
-                    sfuSubscribedKeys.addAll(addedKeys);
                     boolean needsReneg = resp.optBoolean("requiresImmediateRenegotiation", false);
                     JSONObject offerSd = resp.optJSONObject("sessionDescription");
                     if (needsReneg && offerSd != null && peerConnection != null) {
@@ -6431,7 +6523,12 @@ public class NativeCallActivity extends AppCompatActivity {
                                                     sd.put("type", "answer");
                                                     sd.put("sdp", ans.description);
                                                     renegBody.put("sessionDescription", sd);
-                                                    sfuProxyRequest("PUT", "/sessions/" + sfuSessionId + "/renegotiate", renegBody, (s2, r2) -> finishSfuTask());
+                                                    sfuProxyRequest("PUT", "/sessions/" + sfuSessionId + "/renegotiate", renegBody, (s2, r2) -> {
+                                                        if (s2 >= 200 && s2 < 300) {
+                                                            sfuSubscribedKeys.addAll(addedKeys);
+                                                        }
+                                                        finishSfuTask();
+                                                    });
                                                 } catch (Throwable ignored) {
                                                     finishSfuTask();
                                                 }
@@ -6445,6 +6542,7 @@ public class NativeCallActivity extends AppCompatActivity {
                             @Override public void onSetFailure(String e) { finishSfuTask(); }
                         }, remoteOffer);
                     } else {
+                        sfuSubscribedKeys.addAll(addedKeys);
                         finishSfuTask();
                     }
                 });
@@ -6527,6 +6625,9 @@ public class NativeCallActivity extends AppCompatActivity {
         try {
             RtpParameters params = localVideoSender.getParameters();
             if (params == null || params.encodings == null || params.encodings.isEmpty()) return;
+            params.degradationPreference = screenSharing
+                ? RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                : RtpParameters.DegradationPreference.BALANCED;
             for (RtpParameters.Encoding enc : params.encodings) {
                 enc.maxBitrateBps = maxBps;
                 enc.maxFramerate = maxFps;
@@ -6542,6 +6643,7 @@ public class NativeCallActivity extends AppCompatActivity {
             if (params == null || params.encodings == null || params.encodings.isEmpty()) return;
             for (RtpParameters.Encoding enc : params.encodings) {
                 enc.maxBitrateBps = maxBps;
+                enc.minBitrateBps = Math.min(AUDIO_MIN_BITRATE_BPS, maxBps);
             }
             localAudioSender.setParameters(params);
         } catch (Throwable ignored) {}
@@ -6564,6 +6666,7 @@ public class NativeCallActivity extends AppCompatActivity {
         map.put("minptime", "20");
         map.put("useinbandfec", "1");
         map.put("usedtx", "1");
+        map.put("cbr", "0");
         map.put("maxaveragebitrate", String.valueOf(AUDIO_BITRATE_BPS));
         map.put("maxplaybackrate", "24000");
         map.put("sprop-maxcapturerate", "24000");
@@ -6697,7 +6800,7 @@ public class NativeCallActivity extends AppCompatActivity {
             @Override
             public void onCreateSuccess(final SessionDescription sdp) {
                 if (ending || peerConnection != pc) return;
-                String tuned = preferVp8AndCapBitrate(sdp.description, 800);
+                String tuned = preferVp8AndCapBitrate(sdp.description, 1150);
                 final SessionDescription next = new SessionDescription(sdp.type, tuned);
                 pc.setLocalDescription(new SimpleSdpObserver() {
                     @Override
@@ -6777,7 +6880,7 @@ public class NativeCallActivity extends AppCompatActivity {
                     @Override
                     public void onCreateSuccess(final SessionDescription answer) {
                         if (ending || peerConnection != pc) return;
-                        String tuned = preferVp8AndCapBitrate(answer.description, 800);
+                        String tuned = preferVp8AndCapBitrate(answer.description, 1150);
                         final SessionDescription next = new SessionDescription(answer.type, tuned);
                         pc.setLocalDescription(new SimpleSdpObserver() {
                             @Override
@@ -6836,6 +6939,16 @@ public class NativeCallActivity extends AppCompatActivity {
                     }
                     updateControlsUi();
                     updatePipParams();
+                }
+                return;
+            }
+            if ("call_hold".equals(type)) {
+                JSONObject p = msg.optJSONObject("payload");
+                boolean nextPeerHeld = p != null && p.optBoolean("held", false);
+                if (peerHeld != nextPeerHeld) {
+                    peerHeld = nextPeerHeld;
+                    showNotice(peerHeld ? "साथीले कल होल्डमा राख्नुभएको छ।" : "साथीले कल पुनः सुरु गर्नुभयो।");
+                    updateControlsUi();
                 }
                 return;
             }
@@ -7343,6 +7456,19 @@ public class NativeCallActivity extends AppCompatActivity {
                     c.drawLine(cx - u * 0.26f, cy - u * 0.08f, cx, cy - u * 0.34f, paint);
                     c.drawLine(cx + u * 0.26f, cy - u * 0.08f, cx, cy - u * 0.34f, paint);
                 }
+            } else if ("hold".equals(icon)) {
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(cx - u * 0.56f, cy - u * 0.72f, cx - u * 0.16f, cy + u * 0.72f);
+                c.drawRoundRect(rect, u * 0.14f, u * 0.14f, paint);
+                rect.set(cx + u * 0.16f, cy - u * 0.72f, cx + u * 0.56f, cy + u * 0.72f);
+                c.drawRoundRect(rect, u * 0.14f, u * 0.14f, paint);
+            } else if ("resume".equals(icon)) {
+                paint.setStyle(Paint.Style.FILL);
+                path.moveTo(cx - u * 0.42f, cy - u * 0.72f);
+                path.lineTo(cx + u * 0.68f, cy);
+                path.lineTo(cx - u * 0.42f, cy + u * 0.72f);
+                path.close();
+                c.drawPath(path, paint);
             } else if ("minimize".equals(icon)) {
                 c.drawLine(cx - u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
                 c.drawLine(cx + u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
@@ -7833,6 +7959,7 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public void onTelecomHoldChanged(String callId, boolean held) {
+                NativeCallActivity.setHeldFromTelecom(callId, held);
                 try {
                     JSONObject obj = new JSONObject();
                     obj.put("interrupted", held);

@@ -2841,6 +2841,10 @@ export const PrivateCall: React.FC<{
   const startCall = async (callMode: Mode, targetUid?: string) => {
     const resolvedTargetUid = targetUid || propFriend?.uid || "";
     if (!resolvedTargetUid || phase !== "idle" || dialingRef.current || callRef.current) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setNotice("इन्टरनेट छैन (No Internet) — कल गर्न नेटवर्क जडान गर्नुहोस्।");
+      return;
+    }
     if (appFeatures?.callsEnabled === false) {
       setNotice("कल सुविधा हाल Admin द्वारा बन्द गरिएको छ।");
       return;

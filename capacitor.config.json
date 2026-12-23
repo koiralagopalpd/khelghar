@@ -8,8 +8,6 @@
     "backgroundColor": "#0E141B"
   },
   "server": {
-    "url": "https://khelghar-b8z.pages.dev",
-    "cleartext": false,
-    "errorPath": "offline.html"
+    "cleartext": false
   }
 }
