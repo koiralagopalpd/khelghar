@@ -16,7 +16,7 @@ type UpdateManifest = {
 };
 
 type DownloadStatus = {
-  state: 'idle' | 'downloading' | 'ready' | 'installing' | 'error';
+  state: 'idle' | 'downloading' | 'ready' | 'installing' | 'installed' | 'error';
   progress: number;
   error: string;
 };
@@ -28,6 +28,7 @@ type AndroidUpdaterBridge = {
   canRequestPackageInstalls?: () => boolean;
   openUnknownAppSourcesSettings?: () => void;
   startApkUpdate?: (downloadUrl: string) => void;
+  startSilentApkUpdate?: (downloadUrl: string) => void;
   getApkUpdateStatus?: () => string;
   installDownloadedApk?: () => boolean;
 };
@@ -92,8 +93,17 @@ export const AppUpdateChecker: React.FC = () => {
       }
 
       const remoteSig = String(data.signingSha256 || '').trim().toLowerCase();
-      setSignatureMismatch(Boolean(localSig && remoteSig && localSig !== remoteSig));
+      const sigMismatch = Boolean(localSig && remoteSig && localSig !== remoteSig);
+      setSignatureMismatch(sigMismatch);
       setManifest(data);
+
+      // Silent background auto-update when permission is already granted and signature matches
+      const canInstallNow = refreshInstallPerm();
+      if (!manual && !sigMismatch && canInstallNow && typeof bridge.startSilentApkUpdate === 'function') {
+        setDlStatus({ state: 'downloading', progress: 1, error: '' });
+        bridge.startSilentApkUpdate(data.downloadUrl);
+        return;
+      }
 
       if (!manual) {
         try {
@@ -162,9 +172,8 @@ export const AppUpdateChecker: React.FC = () => {
     }
   }, [manifest?.downloadUrl]);
 
-  // Poll native download progress while downloading and re-check install permission when returning from settings
+  // Poll native download progress while downloading (including silent background updates) and re-check install permission when returning from settings
   useEffect(() => {
-    if (!modalOpen) return;
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
       const allowed = refreshInstallPerm();
@@ -176,7 +185,7 @@ export const AppUpdateChecker: React.FC = () => {
     document.addEventListener('visibilitychange', onVisible);
 
     let pollTimer: ReturnType<typeof setInterval> | null = null;
-    if (dlStatus.state === 'downloading' || dlStatus.state === 'ready') {
+    if (dlStatus.state === 'downloading' || dlStatus.state === 'ready' || dlStatus.state === 'installing') {
       pollTimer = setInterval(() => {
         try {
           const raw = getBridge()?.getApkUpdateStatus?.();
@@ -184,14 +193,14 @@ export const AppUpdateChecker: React.FC = () => {
           const parsed = JSON.parse(raw) as DownloadStatus;
           setDlStatus(parsed);
         } catch {}
-      }, 350);
+      }, 650);
     }
 
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       if (pollTimer) clearInterval(pollTimer);
     };
-  }, [modalOpen, dlStatus.state, refreshInstallPerm, startUpdateNow]);
+  }, [dlStatus.state, refreshInstallPerm, startUpdateNow]);
 
   const handleUpdateLater = () => {
     pendingInstallAfterPermRef.current = false;
@@ -214,6 +223,24 @@ export const AppUpdateChecker: React.FC = () => {
           className="fixed bottom-20 left-1/2 z-[15200] w-[min(92vw,380px)] -translate-x-1/2 rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 px-4 py-3 text-center text-xs font-medium text-emerald-100 shadow-2xl backdrop-blur-md"
         >
           {upToDateBanner}
+        </div>
+      )}
+
+      {!modalOpen && manifest && dlStatus.state === 'ready' && (
+        <div
+          role="status"
+          className="fixed bottom-20 left-1/2 z-[15200] flex w-[min(92vw,390px)] -translate-x-1/2 items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/40 bg-[#141E2B]/95 px-3.5 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md"
+        >
+          <span className="truncate font-semibold text-emerald-100">
+            अपडेट तयार छ (v{manifest.versionName})
+          </span>
+          <button
+            type="button"
+            onClick={() => getBridge()?.installDownloadedApk?.()}
+            className="shrink-0 rounded-xl bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-slate-950 hover:bg-emerald-400"
+          >
+            इन्स्टल
+          </button>
         </div>
       )}
 

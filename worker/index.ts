@@ -945,10 +945,38 @@ async function currentUser(req:Request,env:Env){
  return auth.user;
 }
 async function session(uid:string,env:Env){const raw=b64(crypto.getRandomValues(new Uint8Array(32)));await env.DB.prepare("INSERT INTO sessions(id_hash,uid,expires_at,created_at) VALUES(?,?,?,?)").bind(await digest(raw),uid,Date.now()+2592000000,Date.now()).run();return raw;}
+const CAPACITOR_ORIGIN = "https://localhost";
+function isTrustedOrigin(origin:string|null,expectedOrigin:string){
+  return !origin||origin===expectedOrigin||origin===CAPACITOR_ORIGIN;
+}
+function withCapacitorCors(req:Request,res:Response):Response{
+  const origin=req.headers.get("Origin");
+  if(origin!==CAPACITOR_ORIGIN||res.status===101)return res;
+  const headers=new Headers(res.headers);
+  headers.set("Access-Control-Allow-Origin",CAPACITOR_ORIGIN);
+  headers.set("Access-Control-Allow-Credentials","true");
+  headers.append("Vary","Origin");
+  return new Response(res.body,{status:res.status,statusText:res.statusText,headers});
+}
 export default {
  async fetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise<unknown>)=>void}):Promise<Response>{
+  const res=await handleWorkerFetch(req,env,ctx);
+  return withCapacitorCors(req,res);
+ }
+};
+async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise<unknown>)=>void}):Promise<Response>{
   const url=new URL(req.url), path=url.pathname;
-  if(path.startsWith("/api/")&&!["GET","HEAD","OPTIONS"].includes(req.method)){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"Cross-origin request blocked"},403);}
+  if(path.startsWith("/api/")&&req.method==="OPTIONS"&&req.headers.get("Origin")===CAPACITOR_ORIGIN){
+    return new Response(null,{status:204,headers:{
+      "Access-Control-Allow-Origin":CAPACITOR_ORIGIN,
+      "Access-Control-Allow-Credentials":"true",
+      "Access-Control-Allow-Methods":"GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers":"content-type, authorization, x-client-platform, x-child-session, x-chat-id, x-recipient-uid, x-message-id, x-e2ee-meta, x-file-name, x-file-size, x-reply-to-id, x-reply-to-text, x-reply-to-sender",
+      "Access-Control-Max-Age":"86400",
+      "Vary":"Origin"
+    }});
+  }
+  if(path.startsWith("/api/")&&!["GET","HEAD","OPTIONS"].includes(req.method)){const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return json({error:"Cross-origin request blocked"},403);}
   if(path==="/api/health"){
     let d1=false,durableObjects=false,error="";
     try{await env.DB.prepare("SELECT 1 AS ok").first();d1=true;}catch(e){error=e instanceof Error?e.message:"D1 binding unavailable";}
@@ -2114,7 +2142,7 @@ export default {
       return json({error:"Private Chat route not found"},404);
     }
     if(path==="/api/presence/ws"&&req.method==="GET"&&req.headers.get("Upgrade")==="websocket"){
-      const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});
+      const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});
       await env.DB.prepare("UPDATE users SET updated_at=? WHERE uid=?").bind(Date.now(),user.uid).run().catch(()=>{});
       const hub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("presence:"+user.uid));
       return hub.fetch("https://room.internal/presence/ws?uid="+encodeURIComponent(user.uid)+"&sid="+encodeURIComponent(authCtx.sessionHash||""),{headers:{Upgrade:"websocket"}});
@@ -2304,7 +2332,7 @@ export default {
       return json({ok:true});
     }
     if(path==="/api/call-inbox/ws"&&req.method==="GET"&&req.headers.get("Upgrade")==="websocket"){
-      const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});
+      const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});
       const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
       return inbox.fetch("https://room.internal/call/ws?uid="+encodeURIComponent(user.uid)+"&sid="+encodeURIComponent(authCtx.sessionHash||""),{headers:{Upgrade:"websocket"}});
     }
@@ -3893,7 +3921,7 @@ export default {
    }catch(e){return json({error:e instanceof Error?e.message:"Server error"},500);}
   }
   if(path==="/ws/g/live"&&req.headers.get("Upgrade")==="websocket"){
-    const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});
+    const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});
     const user=await currentUser(req,env);if(!user||user.isBanned)return new Response("Unauthorized",{status:401});
     const features=await getAppFeatures(env.DB);
     const pair=new WebSocketPair();const client=pair[0],server=pair[1];
@@ -3997,9 +4025,8 @@ export default {
     server.addEventListener("close",()=>{clearSetupTimer();try{upstream.close();}catch{}});
     return new Response(null,{status:101,webSocket:client} as any);
   }
-  if(path.startsWith("/ws/group/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});await ensureGroupRoomsSchema(env.DB);const groupId=safeDecodeUriComponent(path.slice("/ws/group/".length));if(!groupId)return new Response("Bad request",{status:400});const member=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,auth.user.uid).first();if(!member)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("group:"+groupId);const wsUrl=new URL("/group/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
-  if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});const chatId=safeDecodeUriComponent(path.slice("/ws/chat/".length));if(!chatId)return new Response("Bad request",{status:400});const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,auth.user.uid,auth.user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);const wsUrl=new URL("/chat/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
-  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(origin&&origin!==url.origin)return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});const roomId=safeDecodeUriComponent(path.slice(4));if(!roomId)return new Response("Bad request",{status:400});const id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isViewer=Boolean(state.room&&(state.room.playerUids?.includes(auth.user.uid)||(Array.isArray(state.room.gameState?._spectatorUids)&&state.room.gameState._spectatorUids.includes(auth.user.uid))));if(!isViewer)return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return stub.fetch(new Request(wsUrl.toString(),req));}
+  if(path.startsWith("/ws/group/")){const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});await ensureGroupRoomsSchema(env.DB);const groupId=safeDecodeUriComponent(path.slice("/ws/group/".length));if(!groupId)return new Response("Bad request",{status:400});const member=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=? AND uid=?").bind(groupId,auth.user.uid).first();if(!member)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("group:"+groupId);const wsUrl=new URL("/group/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
+  if(path.startsWith("/ws/chat/")){const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});const chatId=safeDecodeUriComponent(path.slice("/ws/chat/".length));if(!chatId)return new Response("Bad request",{status:400});const chat=await env.DB.prepare("SELECT id FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,auth.user.uid,auth.user.uid).first();if(!chat)return new Response("Forbidden",{status:403});const id=env.GAME_ROOMS.idFromName("chat:"+chatId);const wsUrl=new URL("/chat/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return env.GAME_ROOMS.get(id).fetch(new Request(wsUrl.toString(),req));}
+  if(path.startsWith("/ws/")){const origin=req.headers.get("Origin");if(!isTrustedOrigin(origin,url.origin))return new Response("Forbidden",{status:403});const auth=await currentUserWithSession(req,env);if(!auth.user||auth.user.isBanned)return new Response("Unauthorized",{status:401});const roomId=safeDecodeUriComponent(path.slice(4));if(!roomId)return new Response("Bad request",{status:400});const id=env.GAME_ROOMS.idFromName(roomId),stub=env.GAME_ROOMS.get(id);const state=await stub.fetch("https://room.internal/state").then(r=>r.json() as any);const isViewer=Boolean(state.room&&(state.room.playerUids?.includes(auth.user.uid)||(Array.isArray(state.room.gameState?._spectatorUids)&&state.room.gameState._spectatorUids.includes(auth.user.uid))));if(!isViewer)return new Response("Forbidden",{status:403});const wsUrl=new URL("/ws",req.url);wsUrl.searchParams.set("uid",auth.user.uid);wsUrl.searchParams.set("sid",auth.sessionHash||"");return stub.fetch(new Request(wsUrl.toString(),req));}
   return env.ASSETS.fetch(req);
- }
-};
+}

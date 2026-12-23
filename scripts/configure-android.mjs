@@ -203,6 +203,12 @@ const appComponents = [
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:theme="@style/AppTheme.NoActionBar" />`,
   },
+  {
+    key: 'android:name=".AppUpdateReceiver"',
+    xml: `        <receiver
+            android:name=".AppUpdateReceiver"
+            android:exported="false" />`,
+  },
 ];
 
 for (const comp of appComponents) {
@@ -2706,9 +2712,11 @@ public class GChautariMessagingService extends MessagingService {
 
 const appUpdaterCode = `package ${pkgName};
 
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
@@ -2718,6 +2726,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -2802,7 +2811,23 @@ public final class AppUpdater {
         }
     }
 
+    public static void updateStatusFromReceiver(String state, String error) {
+        statusState = state != null ? state : "idle";
+        lastError = error != null ? error : "";
+        if ("installed".equals(statusState)) {
+            progressPercent = 100;
+        }
+    }
+
+    public static void startSilentDownload(Context context, final String downloadUrl) {
+        startInternal(context, downloadUrl, true);
+    }
+
     public static void startDownloadAndInstall(Context context, final String downloadUrl) {
+        startInternal(context, downloadUrl, false);
+    }
+
+    private static void startInternal(Context context, final String downloadUrl, final boolean silentAuto) {
         if (context == null || downloadUrl == null) return;
         final String cleanUrl = downloadUrl.trim();
         if (!cleanUrl.startsWith(ALLOWED_START_PREFIX)) {
@@ -2903,6 +2928,22 @@ public final class AppUpdater {
 
                 progressPercent = 100;
                 statusState = "ready";
+                // Never interrupt an active voice/video call with an installer transition
+                if (NativeCallActivity.isCallActive()) {
+                    return;
+                }
+                if (silentAuto) {
+                    // Attempt Android 12+ silent PackageInstaller self-update for matching package
+                    if (Build.VERSION.SDK_INT >= 31 && !"g-chautari-helper.apk".equals(targetFilename)) {
+                        try {
+                            if (installViaPackageInstallerSession(appCtx, apkFile, true)) {
+                                return;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    // Otherwise stay ready in background without popping a disruptive modal
+                    return;
+                }
                 launchInstaller(appCtx);
             } catch (Throwable t) {
                 try { if (tmpFile.exists()) tmpFile.delete(); } catch (Throwable ignored) {}
@@ -2917,12 +2958,66 @@ public final class AppUpdater {
         });
     }
 
+    private static boolean installViaPackageInstallerSession(Context appCtx, File apkFile, boolean silentMode) {
+        if (appCtx == null || apkFile == null || !apkFile.exists() || apkFile.length() < 15000L) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !appCtx.getPackageManager().canRequestPackageInstalls()) {
+            return false;
+        }
+        PackageInstaller installer = appCtx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(appCtx.getPackageName());
+        if (Build.VERSION.SDK_INT >= 31 && silentMode) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        int sessionId = -1;
+        PackageInstaller.Session session = null;
+        try {
+            sessionId = installer.createSession(params);
+            session = installer.openSession(sessionId);
+            try (InputStream in = new FileInputStream(apkFile);
+                 OutputStream out = session.openWrite("g-chautari-update", 0, apkFile.length())) {
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                session.fsync(out);
+            }
+            Intent statusIntent = new Intent(appCtx, AppUpdateReceiver.class);
+            statusIntent.setPackage(appCtx.getPackageName());
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pending = PendingIntent.getBroadcast(appCtx, sessionId, statusIntent, piFlags);
+            statusState = "installing";
+            session.commit(pending.getIntentSender());
+            return true;
+        } catch (Throwable ignored) {
+            if (session != null) {
+                try { session.abandon(); } catch (Throwable ignored2) {}
+            }
+            return false;
+        } finally {
+            if (session != null) {
+                try { session.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static boolean launchInstaller(Context context) {
         if (context == null) return false;
         try {
             Context appCtx = context.getApplicationContext();
             File apkFile = new File(appCtx.getCacheDir(), lastApkFilename);
             if (!apkFile.exists() || apkFile.length() < 15000L) return false;
+            if (Build.VERSION.SDK_INT >= 31 && !"g-chautari-helper.apk".equals(lastApkFilename)) {
+                if (installViaPackageInstallerSession(appCtx, apkFile, true)) {
+                    return true;
+                }
+            }
             Uri apkUri = FileProvider.getUriForFile(appCtx, appCtx.getPackageName() + ".fileprovider", apkFile);
             Intent installIntent = new Intent(Intent.ACTION_VIEW);
             installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
@@ -2934,6 +3029,44 @@ public final class AppUpdater {
             statusState = "error";
             lastError = "इन्स्टल विन्डो खोल्न सकिएन।";
             return false;
+        }
+    }
+}
+`;
+
+const appUpdateReceiverCode = `package ${pkgName};
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInstaller;
+
+public class AppUpdateReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            // Never pop installer confirmation over an active voice/video call
+            if (NativeCallActivity.isCallActive()) {
+                AppUpdater.updateStatusFromReceiver("ready", "");
+                return;
+            }
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    context.startActivity(confirm);
+                    AppUpdater.updateStatusFromReceiver("installing", "");
+                } catch (Throwable ignored) {
+                    AppUpdater.updateStatusFromReceiver("ready", "");
+                }
+            }
+        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+            AppUpdater.updateStatusFromReceiver("installed", "");
+        } else {
+            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            AppUpdater.updateStatusFromReceiver("ready", msg != null ? msg : "");
         }
     }
 }
@@ -4384,6 +4517,7 @@ fs.writeFileSync(path.join(mainActivityDir, 'CallForegroundService.java'), callF
 fs.writeFileSync(path.join(mainActivityDir, 'CallAudioController.java'), callAudioControllerCode);
 fs.writeFileSync(path.join(mainActivityDir, 'GChautariMessagingService.java'), messagingServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'AppUpdater.java'), appUpdaterCode);
+fs.writeFileSync(path.join(mainActivityDir, 'AppUpdateReceiver.java'), appUpdateReceiverCode);
 fs.writeFileSync(path.join(mainActivityDir, 'ScreenCaptureService.java'), screenCaptureServiceCode);
 fs.writeFileSync(path.join(mainActivityDir, 'RemoteHelpOverlayService.java'), remoteHelpOverlayServiceCode);
 
@@ -8618,6 +8752,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void startApkUpdate(final String downloadUrl) {
             AppUpdater.startDownloadAndInstall(getApplicationContext(), downloadUrl);
+        }
+
+        @JavascriptInterface
+        public void startSilentApkUpdate(final String downloadUrl) {
+            AppUpdater.startSilentDownload(getApplicationContext(), downloadUrl);
         }
 
         @JavascriptInterface

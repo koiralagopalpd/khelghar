@@ -47,7 +47,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     playersLabel: '२–४ खेलाडी',
     playerCounts: [2, 3, 4],
     category: 'board_cards',
-    image: '/src/assets/images/card_pasa_ludo_1795956146066.jpg',
+    image: '/assets/ludo-card.webp',
     accentColor: '#E11D48',
   },
   {
@@ -69,7 +69,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     playersLabel: '२ खेलाडी',
     playerCounts: [2],
     category: 'nepali',
-    image: '/src/assets/images/card_bagh_chal_1795956147272.jpg',
+    image: '/assets/baghchal-card.webp',
     accentColor: '#EA580C',
   },
   {
@@ -80,7 +80,7 @@ export const GAMES_CATALOG: GameMeta[] = [
     playersLabel: '२–४ खेलाडी',
     playerCounts: [2, 4],
     category: 'board_cards',
-    image: '/src/assets/images/card_carrom_board_1795956148508.jpg',
+    image: '/assets/carrom-card.webp',
     accentColor: '#10B981',
   },
   {
