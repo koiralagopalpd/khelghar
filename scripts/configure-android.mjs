@@ -4570,8 +4570,11 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -4625,6 +4628,8 @@ public class NativeCallActivity extends AppCompatActivity {
     private static final int VIDEO_FAIR_BITRATE_BPS = 320_000;
     private static final int VIDEO_POOR_BITRATE_BPS = 140_000;
     private static final int AUDIO_BITRATE_BPS = 32_000;
+    private static final int AUDIO_FAIR_BITRATE_BPS = 22_000;
+    private static final int AUDIO_POOR_BITRATE_BPS = 16_000;
     private static final int SCREEN_MAX_EDGE_PX = 960;
     private static final int SCREEN_FPS = 18;
 
@@ -4788,6 +4793,9 @@ public class NativeCallActivity extends AppCompatActivity {
     private long lastBytesReceived = -1L;
     private long lastPacketsReceived = -1L;
     private long lastPacketsLost = -1L;
+    private long lastAudioPacketsReceived = -1L;
+    private long lastAudioPacketsLost = -1L;
+    private String lastAudioQualityLevel = "";
     private int videoStalledTicks = 0;
     private String liveLatencyBadge = "";
 
@@ -5491,6 +5499,7 @@ public class NativeCallActivity extends AppCompatActivity {
         config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
         config.tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED;
         config.iceTransportsType = PeerConnection.IceTransportsType.ALL;
+        config.iceCandidatePoolSize = 2;
 
         peerConnection = factory.createPeerConnection(config, new PeerConnection.Observer() {
             @Override
@@ -5933,11 +5942,14 @@ public class NativeCallActivity extends AppCompatActivity {
     private void handleStatsReport(PeerConnection pc, RTCStatsReport report) {
         if (ending || peerConnection != pc || report == null) return;
         double rttSec = 0.0;
-        double loss = 0.0;
+        double videoLoss = 0.0;
+        double audioLoss = 0.0;
         long framesDecoded = -1L;
         long bytesReceived = -1L;
         long packetsReceived = -1L;
         long packetsLost = -1L;
+        long audioPacketsReceived = -1L;
+        long audioPacketsLost = -1L;
 
         for (RTCStats s : report.getStatsMap().values()) {
             String type = s.getType();
@@ -5949,17 +5961,30 @@ public class NativeCallActivity extends AppCompatActivity {
                 if ("succeeded".equals(String.valueOf(state)) && Boolean.TRUE.equals(nom)) {
                     rttSec = Math.max(rttSec, asDouble(m.get("currentRoundTripTime")));
                 }
-            } else if ("inbound-rtp".equals(type) && "video".equals(String.valueOf(m.get("kind")))) {
-                long f = asLong(m.get("framesDecoded"));
-                long b = asLong(m.get("bytesReceived"));
-                long pr = asLong(m.get("packetsReceived"));
-                long pl = asLong(m.get("packetsLost"));
-                if (f >= 0) framesDecoded = Math.max(framesDecoded, f);
-                if (b >= 0) bytesReceived = Math.max(bytesReceived, b);
-                if (pr >= 0) packetsReceived = Math.max(packetsReceived, pr);
-                if (pl >= 0) packetsLost = Math.max(packetsLost, pl);
-            } else if ("remote-inbound-rtp".equals(type) && "video".equals(String.valueOf(m.get("kind")))) {
-                loss = Math.max(loss, asDouble(m.get("fractionLost")));
+            } else if ("inbound-rtp".equals(type)) {
+                String kind = String.valueOf(m.get("kind"));
+                if ("video".equals(kind)) {
+                    long f = asLong(m.get("framesDecoded"));
+                    long b = asLong(m.get("bytesReceived"));
+                    long pr = asLong(m.get("packetsReceived"));
+                    long pl = asLong(m.get("packetsLost"));
+                    if (f >= 0) framesDecoded = Math.max(framesDecoded, f);
+                    if (b >= 0) bytesReceived = Math.max(bytesReceived, b);
+                    if (pr >= 0) packetsReceived = Math.max(packetsReceived, pr);
+                    if (pl >= 0) packetsLost = Math.max(packetsLost, pl);
+                } else if ("audio".equals(kind)) {
+                    long apr = asLong(m.get("packetsReceived"));
+                    long apl = asLong(m.get("packetsLost"));
+                    if (apr >= 0) audioPacketsReceived = Math.max(audioPacketsReceived, apr);
+                    if (apl >= 0) audioPacketsLost = Math.max(audioPacketsLost, apl);
+                }
+            } else if ("remote-inbound-rtp".equals(type)) {
+                String kind = String.valueOf(m.get("kind"));
+                if ("video".equals(kind)) {
+                    videoLoss = Math.max(videoLoss, asDouble(m.get("fractionLost")));
+                } else if ("audio".equals(kind)) {
+                    audioLoss = Math.max(audioLoss, asDouble(m.get("fractionLost")));
+                }
             }
         }
 
@@ -5967,20 +5992,51 @@ public class NativeCallActivity extends AppCompatActivity {
             long dRec = packetsReceived - lastPacketsReceived;
             long dLost = Math.max(0L, packetsLost - lastPacketsLost);
             if (dRec + dLost >= 8) {
-                loss = Math.max(loss, (double) dLost / (double) (dRec + dLost));
+                videoLoss = Math.max(videoLoss, (double) dLost / (double) (dRec + dLost));
             }
         }
         if (packetsReceived >= 0) lastPacketsReceived = packetsReceived;
         if (packetsLost >= 0) lastPacketsLost = packetsLost;
 
+        if (lastAudioPacketsReceived >= 0 && lastAudioPacketsLost >= 0 && audioPacketsReceived >= lastAudioPacketsReceived) {
+            long dRecA = audioPacketsReceived - lastAudioPacketsReceived;
+            long dLostA = Math.max(0L, audioPacketsLost - lastAudioPacketsLost);
+            if (dRecA + dLostA >= 12) {
+                audioLoss = Math.max(audioLoss, (double) dLostA / (double) (dRecA + dLostA));
+            }
+        }
+        if (audioPacketsReceived >= 0) lastAudioPacketsReceived = audioPacketsReceived;
+        if (audioPacketsLost >= 0) lastAudioPacketsLost = audioPacketsLost;
+
+        double effectiveLoss = Math.max(videoLoss, audioLoss);
+
+        // Adaptive audio bitrate for crisp voice on congested 3G/4G/Wi-Fi
+        if (localAudioSender != null) {
+            String nextAudioLevel;
+            if (rttSec > 0.48 || audioLoss > 0.08) {
+                nextAudioLevel = "poor";
+            } else if (rttSec > 0.25 || audioLoss > 0.035) {
+                nextAudioLevel = "fair";
+            } else {
+                nextAudioLevel = "good";
+            }
+            if (!nextAudioLevel.equals(lastAudioQualityLevel)) {
+                lastAudioQualityLevel = nextAudioLevel;
+                int targetAudioBps = "poor".equals(nextAudioLevel)
+                    ? AUDIO_POOR_BITRATE_BPS
+                    : ("fair".equals(nextAudioLevel) ? AUDIO_FAIR_BITRATE_BPS : AUDIO_BITRATE_BPS);
+                tuneAudioBitrate(targetAudioBps);
+            }
+        }
+
         // Adaptive video bitrate with 2-tick hysteresis on step-up
         boolean videoActive = "video".equals(mode) || screenSharing || peerScreenSharing;
         if (videoActive && localVideoSender != null) {
             String nextLevel;
-            if (rttSec > 0.45 || loss > 0.08) {
+            if (rttSec > 0.45 || effectiveLoss > 0.08) {
                 nextLevel = "poor";
                 goodQualityStreak = 0;
-            } else if (rttSec > 0.22 || loss > 0.03) {
+            } else if (rttSec > 0.22 || effectiveLoss > 0.03) {
                 nextLevel = "fair";
                 goodQualityStreak = 0;
             } else {
@@ -5997,6 +6053,8 @@ public class NativeCallActivity extends AppCompatActivity {
                 int targetFps = "poor".equals(nextLevel) ? 14 : ("fair".equals(nextLevel) ? 18 : 24);
                 tuneVideoBitrate(targetBps, screenSharing ? SCREEN_FPS : targetFps);
             }
+        } else {
+            lastQualityLevel = lastAudioQualityLevel;
         }
 
         // Video stall watchdog (runs on both P2P and SFU calls)
@@ -6489,60 +6547,172 @@ public class NativeCallActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
     }
 
+    private String mergeOpusFmtp(String existingParams) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (existingParams != null && !existingParams.isEmpty()) {
+            for (String part : existingParams.split(";")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty()) continue;
+                int eq = trimmed.indexOf('=');
+                if (eq < 0) {
+                    map.put(trimmed.toLowerCase(Locale.US), "");
+                } else {
+                    map.put(trimmed.substring(0, eq).trim().toLowerCase(Locale.US), trimmed.substring(eq + 1).trim());
+                }
+            }
+        }
+        map.put("minptime", "20");
+        map.put("useinbandfec", "1");
+        map.put("usedtx", "1");
+        map.put("maxaveragebitrate", String.valueOf(AUDIO_BITRATE_BPS));
+        map.put("maxplaybackrate", "24000");
+        map.put("sprop-maxcapturerate", "24000");
+        map.put("stereo", "0");
+        map.put("sprop-stereo", "0");
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(entry.getKey());
+            if (!entry.getValue().isEmpty()) {
+                sb.append('=').append(entry.getValue());
+            }
+        }
+        return sb.toString();
+    }
+
     private String preferVp8AndCapBitrate(String sdp, int maxVideoKbps) {
         if (sdp == null || sdp.isEmpty()) return sdp;
         String[] lines = sdp.split("\\\\r?\\\\n");
         String vp8Pt = null;
         int mVideoIdx = -1;
+        Set<String> opusPts = new HashSet<>();
         Pattern vp8Pat = Pattern.compile("^a=rtpmap:(\\\\d+) VP8/90000", Pattern.CASE_INSENSITIVE);
+        Pattern opusPat = Pattern.compile("^a=rtpmap:(\\\\d+) opus/\\\\d+", Pattern.CASE_INSENSITIVE);
+        Pattern fmtpPat = Pattern.compile("^a=fmtp:(\\\\d+)\\\\s*(.*)$", Pattern.CASE_INSENSITIVE);
         for (int i = 0; i < lines.length; i++) {
             if (lines[i].startsWith("m=video ")) mVideoIdx = i;
             Matcher m = vp8Pat.matcher(lines[i]);
             if (m.find() && vp8Pt == null) vp8Pt = m.group(1);
+            Matcher om = opusPat.matcher(lines[i]);
+            if (om.find()) opusPts.add(om.group(1));
         }
-        StringBuilder out = new StringBuilder(sdp.length() + 128);
+        Set<String> handledOpusFmtp = new HashSet<>();
+        StringBuilder out = new StringBuilder(sdp.length() + 256);
+        boolean inAudio = false;
+        boolean inVideo = false;
+        boolean wroteAudioBw = false;
+        boolean wroteVideoBw = false;
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
-            if (i == mVideoIdx && vp8Pt != null) {
-                String[] parts = line.split(" ");
-                List<String> rebuilt = new ArrayList<>();
-                for (int j = 0; j < Math.min(3, parts.length); j++) rebuilt.add(parts[j]);
-                rebuilt.add(vp8Pt);
-                for (int j = 3; j < parts.length; j++) {
-                    if (!parts[j].equals(vp8Pt)) rebuilt.add(parts[j]);
+            if (line.startsWith("m=")) {
+                inAudio = line.startsWith("m=audio ");
+                inVideo = line.startsWith("m=video ");
+                wroteAudioBw = false;
+                wroteVideoBw = false;
+                if (i == mVideoIdx && vp8Pt != null) {
+                    String[] parts = line.split(" ");
+                    List<String> rebuilt = new ArrayList<>();
+                    for (int j = 0; j < Math.min(3, parts.length); j++) rebuilt.add(parts[j]);
+                    rebuilt.add(vp8Pt);
+                    for (int j = 3; j < parts.length; j++) {
+                        if (!parts[j].equals(vp8Pt)) rebuilt.add(parts[j]);
+                    }
+                    line = TextUtils.join(" ", rebuilt);
                 }
-                line = TextUtils.join(" ", rebuilt);
+                out.append(line).append("\\r\\n");
+                continue;
+            }
+            if (inAudio && line.startsWith("b=AS:")) {
+                if (wroteAudioBw) continue;
+                out.append("b=AS:42\\r\\n");
+                wroteAudioBw = true;
+                continue;
+            }
+            if (inVideo && maxVideoKbps > 0 && line.startsWith("b=AS:")) {
+                if (wroteVideoBw) continue;
+                out.append("b=AS:").append(maxVideoKbps).append("\\r\\n");
+                wroteVideoBw = true;
+                continue;
+            }
+            if (inAudio && line.startsWith("a=ptime:")) {
+                out.append("a=ptime:20\\r\\n");
+                continue;
+            }
+            if (inAudio && line.startsWith("c=") && !wroteAudioBw) {
+                out.append(line).append("\\r\\n");
+                out.append("b=AS:42\\r\\n");
+                wroteAudioBw = true;
+                continue;
+            }
+            if (inVideo && maxVideoKbps > 0 && line.startsWith("c=") && !wroteVideoBw) {
+                out.append(line).append("\\r\\n");
+                out.append("b=AS:").append(maxVideoKbps).append("\\r\\n");
+                wroteVideoBw = true;
+                continue;
+            }
+            Matcher fm = fmtpPat.matcher(line);
+            if (fm.matches() && opusPts.contains(fm.group(1))) {
+                String pt = fm.group(1);
+                handledOpusFmtp.add(pt);
+                out.append("a=fmtp:").append(pt).append(" ").append(mergeOpusFmtp(fm.group(2))).append("\\r\\n");
+                continue;
             }
             out.append(line).append("\\r\\n");
-            if (i == mVideoIdx && maxVideoKbps > 0) {
-                out.append("b=AS:").append(maxVideoKbps).append("\\r\\n");
+            Matcher om = opusPat.matcher(line);
+            if (om.find() && opusPts.contains(om.group(1))) {
+                String pt = om.group(1);
+                boolean hasLater = false;
+                for (int k = i + 1; k < lines.length; k++) {
+                    if (lines[k].startsWith("m=")) break;
+                    if (lines[k].startsWith("a=fmtp:" + pt + " ")) { hasLater = true; break; }
+                }
+                if (!hasLater && !handledOpusFmtp.contains(pt)) {
+                    handledOpusFmtp.add(pt);
+                    out.append("a=fmtp:").append(pt).append(" ").append(mergeOpusFmtp("")).append("\\r\\n");
+                }
             }
         }
         return out.toString();
     }
 
+    private void emitOfferSignal(boolean iceRestart, SessionDescription desc) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "offer");
+            payload.put("sdp", desc.description);
+            emitSignal(iceRestart ? "restart" : "offer", payload, "");
+        } catch (Throwable ignored) {}
+    }
+
     private void createAndSendOffer(final boolean iceRestart) {
         if (peerConnection == null || ending) return;
+        final PeerConnection pc = peerConnection;
         MediaConstraints constraints = new MediaConstraints();
         constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
         constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"));
         if (iceRestart) {
             constraints.mandatory.add(new MediaConstraints.KeyValuePair("IceRestart", "true"));
         }
-        peerConnection.createOffer(new SimpleSdpObserver() {
+        pc.createOffer(new SimpleSdpObserver() {
             @Override
-            public void onCreateSuccess(SessionDescription sdp) {
+            public void onCreateSuccess(final SessionDescription sdp) {
+                if (ending || peerConnection != pc) return;
                 String tuned = preferVp8AndCapBitrate(sdp.description, 800);
                 final SessionDescription next = new SessionDescription(sdp.type, tuned);
-                peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                pc.setLocalDescription(new SimpleSdpObserver() {
                     @Override
                     public void onSetSuccess() {
-                        try {
-                            JSONObject payload = new JSONObject();
-                            payload.put("type", "offer");
-                            payload.put("sdp", next.description);
-                            emitSignal(iceRestart ? "restart" : "offer", payload, "");
-                        } catch (Throwable ignored) {}
+                        emitOfferSignal(iceRestart, next);
+                    }
+                    @Override
+                    public void onSetFailure(String e) {
+                        if (ending || peerConnection != pc) return;
+                        pc.setLocalDescription(new SimpleSdpObserver() {
+                            @Override
+                            public void onSetSuccess() {
+                                emitOfferSignal(iceRestart, sdp);
+                            }
+                        }, sdp);
                     }
                 }, next);
             }
@@ -6565,7 +6735,11 @@ public class NativeCallActivity extends AppCompatActivity {
                 }
                 @Override
                 public void onSetFailure(String e) {
-                    mainHandler.post(() -> applyRemoteOfferInternal(type, sdp));
+                    mainHandler.post(() -> {
+                        if (peerConnection != null && !ending && peerConnection.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                            applyRemoteOfferInternal(type, sdp);
+                        }
+                    });
                 }
             }, rollbackDesc);
             return;
@@ -6573,35 +6747,52 @@ public class NativeCallActivity extends AppCompatActivity {
         applyRemoteOfferInternal(type, sdp);
     }
 
+    private void emitAnswerSignal(SessionDescription desc) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "answer");
+            payload.put("sdp", desc.description);
+            emitSignal("answer", payload, "");
+        } catch (Throwable ignored) {}
+    }
+
     private void applyRemoteOfferInternal(String type, String sdp) {
         if (peerConnection == null || ending || sdp == null || sdp.isEmpty()) return;
+        final PeerConnection pc = peerConnection;
         offerApplied = true;
         SessionDescription remoteDesc = new SessionDescription(
             "offer".equalsIgnoreCase(type) ? SessionDescription.Type.OFFER : SessionDescription.Type.PRANSWER,
             sdp
         );
-        peerConnection.setRemoteDescription(new SimpleSdpObserver() {
+        pc.setRemoteDescription(new SimpleSdpObserver() {
             @Override
             public void onSetSuccess() {
+                if (ending || peerConnection != pc) return;
                 hasRemoteDescription = true;
                 flushPendingRemoteIce();
                 MediaConstraints constraints = new MediaConstraints();
                 constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
                 constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"));
-                peerConnection.createAnswer(new SimpleSdpObserver() {
+                pc.createAnswer(new SimpleSdpObserver() {
                     @Override
-                    public void onCreateSuccess(SessionDescription answer) {
+                    public void onCreateSuccess(final SessionDescription answer) {
+                        if (ending || peerConnection != pc) return;
                         String tuned = preferVp8AndCapBitrate(answer.description, 800);
                         final SessionDescription next = new SessionDescription(answer.type, tuned);
-                        peerConnection.setLocalDescription(new SimpleSdpObserver() {
+                        pc.setLocalDescription(new SimpleSdpObserver() {
                             @Override
                             public void onSetSuccess() {
-                                try {
-                                    JSONObject payload = new JSONObject();
-                                    payload.put("type", "answer");
-                                    payload.put("sdp", next.description);
-                                    emitSignal("answer", payload, "");
-                                } catch (Throwable ignored) {}
+                                emitAnswerSignal(next);
+                            }
+                            @Override
+                            public void onSetFailure(String e) {
+                                if (ending || peerConnection != pc) return;
+                                pc.setLocalDescription(new SimpleSdpObserver() {
+                                    @Override
+                                    public void onSetSuccess() {
+                                        emitAnswerSignal(answer);
+                                    }
+                                }, answer);
                             }
                         }, next);
                     }
@@ -6667,6 +6858,9 @@ public class NativeCallActivity extends AppCompatActivity {
                 return;
             }
             if ("answer".equals(type) && peerConnection != null) {
+                if (peerConnection.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                    return;
+                }
                 JSONObject p = msg.optJSONObject("payload");
                 if (p != null) {
                     SessionDescription remote = new SessionDescription(SessionDescription.Type.ANSWER, p.optString("sdp", ""));
