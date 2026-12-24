@@ -197,7 +197,9 @@ const appComponents = [
     xml: `        <activity
             android:name=".NativeCallActivity"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
+            android:taskAffinity=".call"
+            android:excludeFromRecents="true"
             android:supportsPictureInPicture="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
@@ -902,14 +904,19 @@ public final class IncomingCallHelper {
         if (canPostNotifications) {
             PendingIntent fullScreenPi = PendingIntent.getActivity(appCtx, nid, fullScreenIntent, piFlags);
 
-            Intent acceptIntent = new Intent(appCtx, MainActivity.class);
-            acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            acceptIntent.putExtra("pendingAction", "accept_call");
-            if (!cleanCallId.isEmpty()) acceptIntent.putExtra("callId", cleanCallId);
-            if (chatId != null) acceptIntent.putExtra("chatId", chatId);
-            if (callerUid != null) acceptIntent.putExtra("peerUid", callerUid);
-            acceptIntent.putExtra("callerName", safeName);
-            acceptIntent.putExtra("mode", safeMode);
+            Intent acceptIntent = new Intent(appCtx, NativeCallActivity.class);
+            acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            try {
+                org.json.JSONObject cfg = new org.json.JSONObject();
+                cfg.put("callId", cleanCallId);
+                cfg.put("chatId", chatId != null ? chatId : "");
+                cfg.put("peerUid", callerUid != null ? callerUid : "");
+                cfg.put("peerName", safeName);
+                cfg.put("role", "callee");
+                cfg.put("mode", safeMode);
+                cfg.put("fromColdAccept", true);
+                acceptIntent.putExtra(NativeCallActivity.EXTRA_CONFIG_JSON, cfg.toString());
+            } catch (Throwable ignored) {}
             PendingIntent acceptPi = PendingIntent.getActivity(appCtx, nid + 1, acceptIntent, piFlags);
 
             Intent declineIntent = new Intent(appCtx, CallActionReceiver.class);
@@ -1030,7 +1037,7 @@ public final class IncomingCallHelper {
             : safePreview;
 
         Intent openIntent = new Intent(appCtx, MainActivity.class);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         openIntent.putExtra("pendingAction", "open_chat");
         openIntent.putExtra("chatId", cleanChatId);
         if (actorUid != null && !actorUid.trim().isEmpty()) {
@@ -1533,15 +1540,23 @@ public class IncomingCallActivity extends AppCompatActivity {
             }
             TelecomCallManager.markAnswered(callId);
             IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, false);
-            Intent mainIntent = new Intent(IncomingCallActivity.this, MainActivity.class);
-            mainIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            mainIntent.putExtra("pendingAction", "accept_call");
-            mainIntent.putExtra("callId", callId);
-            mainIntent.putExtra("chatId", chatId);
-            mainIntent.putExtra("peerUid", peerUid);
-            mainIntent.putExtra("callerName", callerName);
-            mainIntent.putExtra("mode", mode);
-            startActivity(mainIntent);
+            try {
+                CallForegroundService.startForCall(getApplicationContext(), callId, chatId, peerUid, callerName, "video".equalsIgnoreCase(mode), "callee");
+            } catch (Throwable ignored) {}
+            Intent callIntent = new Intent(IncomingCallActivity.this, NativeCallActivity.class);
+            callIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            try {
+                org.json.JSONObject cfg = new org.json.JSONObject();
+                cfg.put("callId", callId != null ? callId : "");
+                cfg.put("chatId", chatId != null ? chatId : "");
+                cfg.put("peerUid", peerUid != null ? peerUid : "");
+                cfg.put("peerName", callerName != null && !callerName.trim().isEmpty() ? callerName.trim() : "साथी");
+                cfg.put("role", "callee");
+                cfg.put("mode", "video".equalsIgnoreCase(mode) ? "video" : "audio");
+                cfg.put("fromColdAccept", true);
+                callIntent.putExtra(NativeCallActivity.EXTRA_CONFIG_JSON, cfg.toString());
+            } catch (Throwable ignored) {}
+            startActivity(callIntent);
             finishAndRemoveTaskSafely();
         });
         acceptCol.addView(acceptBtn, new LinearLayout.LayoutParams(dp(72), dp(72)));
@@ -1656,13 +1671,33 @@ public class CallActionReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (ACTION_END_ACTIVE_CALL.equals(action)) {
             final String callId = safeStr(intent.getStringExtra("callId"));
+            final String chatId = safeStr(intent.getStringExtra("chatId"));
+            final String peerUid = safeStr(intent.getStringExtra("peerUid"));
+            final String role = safeStr(intent.getStringExtra("role"));
+            final boolean connected = intent.getBooleanExtra("connected", false);
+            final Context appCtx = context.getApplicationContext();
+            final String endReason = ("caller".equals(role) && !connected) ? "cancelled" : "hangup";
+            if (!callId.isEmpty()) {
+                IncomingCallHelper.markCallEnded(appCtx, callId);
+            }
+            boolean handledByNative = NativeCallActivity.endCallFromAction(appCtx, callId, endReason);
+            if (!handledByNative && !callId.isEmpty() && !chatId.isEmpty() && !peerUid.isEmpty()) {
+                final PendingResult pendingResult = goAsync();
+                NETWORK_EXECUTOR.execute(() -> {
+                    try {
+                        sendEndSignal(appCtx, callId, chatId, peerUid, endReason);
+                    } finally {
+                        try { pendingResult.finish(); } catch (Throwable ignored) {}
+                    }
+                });
+            }
             MainActivity.notifyCallActionToForeground("hangup_call", callId);
             if (callId.isEmpty()) {
                 TelecomCallManager.endAllActiveCalls();
             } else {
                 TelecomCallManager.endCall(callId);
             }
-            CallForegroundService.stop(context.getApplicationContext());
+            CallForegroundService.stop(appCtx);
             return;
         }
         if (!ACTION_DECLINE_CALL.equals(action)) return;
@@ -1690,11 +1725,17 @@ public class CallActionReceiver extends BroadcastReceiver {
         NETWORK_EXECUTOR.execute(() -> sendRejectSignal(appCtx, safeStr(callId), safeStr(chatId), safeStr(peerUid)));
     }
 
+    public static void sendEndSignalAsync(Context context, final String callId, final String chatId, final String peerUid, final String reason) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        NETWORK_EXECUTOR.execute(() -> sendEndSignal(appCtx, safeStr(callId), safeStr(chatId), safeStr(peerUid), safeStr(reason)));
+    }
+
     private static String safeStr(String value) {
         return value == null ? "" : value.trim();
     }
 
-    private static void sendRejectSignal(Context context, String callId, String chatId, String peerUid) {
+    private static void sendSignal(Context context, String type, String callId, String chatId, String peerUid, String reason) {
         try {
             if (!SAFE_UUID.matcher(callId).matches() || !SAFE_ID.matcher(chatId).matches() || !SAFE_ID.matcher(peerUid).matches()) {
                 return;
@@ -1710,13 +1751,14 @@ public class CallActionReceiver extends BroadcastReceiver {
             conn.setReadTimeout(5000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("X-Client-Platform", "capacitor-android");
             conn.setRequestProperty("Authorization", "Bearer " + token.trim());
 
             JSONObject body = new JSONObject();
-            body.put("type", "reject");
+            body.put("type", type);
             body.put("callId", callId);
             body.put("toUid", peerUid);
-            body.put("reason", "rejected");
+            body.put("reason", reason != null && !reason.isEmpty() ? reason : "hangup");
 
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {
@@ -1726,6 +1768,14 @@ public class CallActionReceiver extends BroadcastReceiver {
             conn.disconnect();
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void sendRejectSignal(Context context, String callId, String chatId, String peerUid) {
+        sendSignal(context, "reject", callId, chatId, peerUid, "rejected");
+    }
+
+    private static void sendEndSignal(Context context, String callId, String chatId, String peerUid, String reason) {
+        sendSignal(context, "end", callId, chatId, peerUid, (reason != null && !reason.isEmpty()) ? reason : "hangup");
     }
 }
 `;
@@ -1751,11 +1801,22 @@ import androidx.core.content.ContextCompat;
 
 public class CallForegroundService extends Service {
     public static final String ACTION_START = "${pkgName}.ACTION_START_CALL_SERVICE";
+    public static final String ACTION_UPDATE = "${pkgName}.ACTION_UPDATE_CALL_SERVICE";
+    public static final String ACTION_PROMOTE = "${pkgName}.ACTION_PROMOTE_CALL_SERVICE";
     public static final String ACTION_STOP = "${pkgName}.ACTION_STOP_CALL_SERVICE";
     private static final int SERVICE_NOTIFICATION_ID = 7002;
     private static volatile boolean running = false;
+    private static volatile boolean fgPromoted = false;
+    private static volatile boolean hasCameraFgsType = false;
+    private static volatile String lastCallId = "";
+    private static volatile String lastChatId = "";
+    private static volatile String lastPeerUid = "";
     private static volatile String lastPeerName = "";
+    private static volatile String lastRole = "caller";
     private static volatile boolean lastIsVideo = false;
+    private static volatile boolean lastConnected = false;
+    private static volatile boolean lastHeld = false;
+    private static volatile String lastStatusText = "";
     private PowerManager.WakeLock cpuWakeLock = null;
     private WifiManager.WifiLock wifiLock = null;
 
@@ -1763,18 +1824,38 @@ public class CallForegroundService extends Service {
         return running;
     }
 
+    public static boolean isForegroundPromoted() {
+        return fgPromoted;
+    }
+
+    public static String getActiveCallId() {
+        return lastCallId;
+    }
+
     public static void start(Context context, String peerName, boolean isVideo) {
+        startForCall(context, lastCallId, lastChatId, lastPeerUid, peerName, isVideo, lastRole);
+    }
+
+    public static void startForCall(Context context, String callId, String chatId, String peerUid, String peerName, boolean isVideo, String role) {
         if (context == null) return;
         String cleanPeer = (peerName != null && !peerName.trim().isEmpty()) ? peerName.trim() : "साथी";
-        if (running && cleanPeer.equals(lastPeerName) && isVideo == lastIsVideo) {
+        String cleanCallId = callId != null ? callId.trim() : "";
+        String cleanChatId = chatId != null ? chatId.trim() : "";
+        String cleanPeerUid = peerUid != null ? peerUid.trim() : "";
+        String cleanRole = (role != null && !role.trim().isEmpty()) ? role.trim() : "caller";
+        if (running && fgPromoted && cleanCallId.equals(lastCallId) && cleanPeer.equals(lastPeerName) && isVideo == lastIsVideo && cleanRole.equals(lastRole)) {
             return;
         }
         try {
             Intent intent = new Intent(context, CallForegroundService.class);
             intent.setAction(ACTION_START);
+            intent.putExtra("callId", cleanCallId);
+            intent.putExtra("chatId", cleanChatId);
+            intent.putExtra("peerUid", cleanPeerUid);
             intent.putExtra("peerName", cleanPeer);
             intent.putExtra("isVideo", isVideo);
-            if (running) {
+            intent.putExtra("role", cleanRole);
+            if (running && fgPromoted) {
                 context.startService(intent);
             } else if (Build.VERSION.SDK_INT >= 26) {
                 context.startForegroundService(intent);
@@ -1782,14 +1863,94 @@ public class CallForegroundService extends Service {
                 context.startService(intent);
             }
         } catch (Throwable ignored) {
+            try {
+                Intent fallback = new Intent(context, CallForegroundService.class);
+                fallback.setAction(ACTION_START);
+                fallback.putExtra("callId", cleanCallId);
+                fallback.putExtra("chatId", cleanChatId);
+                fallback.putExtra("peerUid", cleanPeerUid);
+                fallback.putExtra("peerName", cleanPeer);
+                fallback.putExtra("isVideo", isVideo);
+                fallback.putExtra("role", cleanRole);
+                context.startService(fallback);
+            } catch (Throwable ignored2) {}
         }
+    }
+
+    public static void ensureForegroundPromoted(Context context) {
+        if (context == null) return;
+        if (fgPromoted && running) return;
+        try {
+            Intent intent = new Intent(context, CallForegroundService.class);
+            intent.setAction(ACTION_PROMOTE);
+            intent.putExtra("callId", lastCallId);
+            intent.putExtra("chatId", lastChatId);
+            intent.putExtra("peerUid", lastPeerUid);
+            intent.putExtra("peerName", lastPeerName);
+            intent.putExtra("isVideo", lastIsVideo);
+            intent.putExtra("role", lastRole);
+            intent.putExtra("connected", lastConnected);
+            intent.putExtra("held", lastHeld);
+            intent.putExtra("statusText", lastStatusText);
+            if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void upgradeForCamera(Context context) {
+        if (context == null || !running || hasCameraFgsType) return;
+        if (!NativeCallActivity.isActivityInForeground()) return;
+        try {
+            Intent intent = new Intent(context, CallForegroundService.class);
+            intent.setAction(ACTION_PROMOTE);
+            intent.putExtra("upgradeCamera", true);
+            intent.putExtra("callId", lastCallId);
+            intent.putExtra("chatId", lastChatId);
+            intent.putExtra("peerUid", lastPeerUid);
+            intent.putExtra("peerName", lastPeerName);
+            intent.putExtra("isVideo", true);
+            intent.putExtra("role", lastRole);
+            intent.putExtra("connected", lastConnected);
+            intent.putExtra("held", lastHeld);
+            intent.putExtra("statusText", lastStatusText);
+            context.startService(intent);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void updateCallState(Context context, String statusText, boolean isVideo, boolean connected, boolean held) {
+        if (context == null || !running) return;
+        lastStatusText = statusText != null ? statusText : "";
+        lastIsVideo = isVideo;
+        lastConnected = connected;
+        lastHeld = held;
+        try {
+            Intent intent = new Intent(context, CallForegroundService.class);
+            intent.setAction(ACTION_UPDATE);
+            intent.putExtra("statusText", lastStatusText);
+            intent.putExtra("isVideo", isVideo);
+            intent.putExtra("connected", connected);
+            intent.putExtra("held", held);
+            context.startService(intent);
+        } catch (Throwable ignored) {}
     }
 
     public static void stop(Context context) {
         if (context == null) return;
         running = false;
+        fgPromoted = false;
+        hasCameraFgsType = false;
+        lastCallId = "";
+        lastChatId = "";
+        lastPeerUid = "";
         lastPeerName = "";
+        lastRole = "caller";
         lastIsVideo = false;
+        lastConnected = false;
+        lastHeld = false;
+        lastStatusText = "";
         try {
             Intent intent = new Intent(context, CallForegroundService.class);
             intent.setAction(ACTION_STOP);
@@ -1798,15 +1959,21 @@ public class CallForegroundService extends Service {
         }
     }
 
-    private Notification buildOngoingNotification(String peerName, boolean isVideo) {
+    private Notification buildOngoingNotification(String peerName, boolean isVideo, String statusText, boolean connected, boolean held) {
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // Open NativeCallActivity directly without CLEAR_TOP so returning to an active call NEVER destroys it!
+        Intent openIntent = new Intent(this, NativeCallActivity.isCallActive() ? NativeCallActivity.class : MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         openIntent.putExtra("pendingAction", "resume_call");
         PendingIntent openPi = PendingIntent.getActivity(this, SERVICE_NOTIFICATION_ID, openIntent, piFlags);
 
         Intent hangupIntent = new Intent(this, CallActionReceiver.class);
         hangupIntent.setAction(CallActionReceiver.ACTION_END_ACTIVE_CALL);
+        hangupIntent.putExtra("callId", lastCallId != null ? lastCallId : "");
+        hangupIntent.putExtra("chatId", lastChatId != null ? lastChatId : "");
+        hangupIntent.putExtra("peerUid", lastPeerUid != null ? lastPeerUid : "");
+        hangupIntent.putExtra("role", lastRole != null ? lastRole : "caller");
+        hangupIntent.putExtra("connected", connected);
         PendingIntent hangupPi = PendingIntent.getBroadcast(this, SERVICE_NOTIFICATION_ID + 1, hangupIntent, piFlags);
 
         int statIcon = getResources().getIdentifier("ic_stat_chautari", "drawable", getPackageName());
@@ -1817,10 +1984,21 @@ public class CallForegroundService extends Service {
             .setImportant(true)
             .build();
 
+        String body;
+        if (statusText != null && !statusText.trim().isEmpty()) {
+            body = statusText.trim();
+        } else if (held) {
+            body = "कल होल्डमा छ — खोल्न थिच्नुहोस्";
+        } else if (connected) {
+            body = isVideo ? "भिडियो कल चलिरहेको छ — खोल्न थिच्नुहोस्" : "आवाज कल चलिरहेको छ — खोल्न थिच्नुहोस्";
+        } else {
+            body = "जडान हुँदैछ — खोल्न थिच्नुहोस्";
+        }
+
         return new NotificationCompat.Builder(this, IncomingCallHelper.ACTIVE_CALL_CHANNEL_ID)
             .setSmallIcon(statIcon)
             .setContentTitle("G CHAUTARI · " + peerName)
-            .setContentText(isVideo ? "भिडियो कल चलिरहेको छ — खोल्न थिच्नुहोस्" : "आवाज कल चलिरहेको छ — खोल्न थिच्नुहोस्")
+            .setContentText(body)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -1832,9 +2010,64 @@ public class CallForegroundService extends Service {
             .build();
     }
 
+    private boolean promoteForegroundInternal(Notification notification, boolean includeCamera) {
+        if (Build.VERSION.SDK_INT < 30) {
+            startForeground(SERVICE_NOTIFICATION_ID, notification);
+            hasCameraFgsType = includeCamera;
+            return true;
+        }
+        boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean hasCam = includeCamera && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED && NativeCallActivity.isActivityInForeground();
+        if (Build.VERSION.SDK_INT >= 34) {
+            int fullType = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
+            if (hasMic) fullType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            if (hasCam) fullType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+            try {
+                startForeground(SERVICE_NOTIFICATION_ID, notification, fullType);
+                hasCameraFgsType = hasCam;
+                return true;
+            } catch (Throwable ignored) {}
+            if (hasMic) {
+                try {
+                    startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    hasCameraFgsType = false;
+                    return true;
+                } catch (Throwable ignored) {}
+                try {
+                    startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    hasCameraFgsType = false;
+                    return true;
+                } catch (Throwable ignored) {}
+            }
+            try {
+                startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
+                hasCameraFgsType = false;
+                return true;
+            } catch (Throwable ignored) {}
+            return false;
+        }
+        int legacyType = 0;
+        if (hasMic) legacyType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        if (hasCam) legacyType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+        if (legacyType != 0) {
+            try {
+                startForeground(SERVICE_NOTIFICATION_ID, notification, legacyType);
+                hasCameraFgsType = hasCam;
+                return true;
+            } catch (Throwable ignored) {}
+        }
+        try {
+            startForeground(SERVICE_NOTIFICATION_ID, notification);
+            hasCameraFgsType = false;
+            return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (ACTION_STOP.equals(action)) {
             releaseResources();
             stopForegroundSafely();
             stopSelf();
@@ -1843,82 +2076,67 @@ public class CallForegroundService extends Service {
 
         IncomingCallHelper.ensureNotificationChannels(this);
 
-        String peerName = intent != null ? intent.getStringExtra("peerName") : null;
-        if (peerName == null || peerName.trim().isEmpty()) peerName = "साथी";
-        peerName = peerName.trim();
-        boolean isVideo = intent != null && intent.getBooleanExtra("isVideo", false);
-
-        Notification notification = buildOngoingNotification(peerName, isVideo);
-        lastPeerName = peerName;
-        lastIsVideo = isVideo;
-
-        // If already in foreground, just update the notification cleanly without risking Android 14+ background FGS type restrictions.
-        if (running) {
-            try {
-                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    nm.notify(SERVICE_NOTIFICATION_ID, notification);
-                }
-            } catch (Throwable ignored) {
+        if (ACTION_UPDATE.equals(action) && intent != null) {
+            lastStatusText = intent.getStringExtra("statusText") != null ? intent.getStringExtra("statusText") : lastStatusText;
+            lastIsVideo = intent.getBooleanExtra("isVideo", lastIsVideo);
+            lastConnected = intent.getBooleanExtra("connected", lastConnected);
+            lastHeld = intent.getBooleanExtra("held", lastHeld);
+            Notification updated = buildOngoingNotification(lastPeerName.isEmpty() ? "साथी" : lastPeerName, lastIsVideo, lastStatusText, lastConnected, lastHeld);
+            if (fgPromoted) {
+                try {
+                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) nm.notify(SERVICE_NOTIFICATION_ID, updated);
+                } catch (Throwable ignored) {}
+            } else {
+                fgPromoted = promoteForegroundInternal(updated, lastIsVideo);
             }
             acquireWakeLock();
             return START_STICKY;
         }
 
-        try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-                boolean hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
-                int fgsType = 0;
-                if (Build.VERSION.SDK_INT >= 34) {
-                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
-                }
-                if (hasMic) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                if (isVideo && hasCam) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-
-                if (fgsType != 0) {
-                    try {
-                        startForeground(SERVICE_NOTIFICATION_ID, notification, fgsType);
-                    } catch (Throwable fgsErr) {
-                        // Android 14+ fallbacks: phoneCall+mic, then mic-only, then phoneCall-only
-                        boolean started = false;
-                        if (hasMic) {
-                            try {
-                                startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                                started = true;
-                            } catch (Throwable ignored2) {
-                            }
-                        }
-                        if (!started && Build.VERSION.SDK_INT >= 34) {
-                            try {
-                                startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
-                                started = true;
-                            } catch (Throwable ignored3) {
-                            }
-                        }
-                        if (!started) throw fgsErr;
-                    }
-                } else if (Build.VERSION.SDK_INT >= 34) {
-                    try {
-                        startForeground(SERVICE_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
-                    } catch (Throwable ignored4) {
-                        running = false;
-                        stopForegroundSafely();
-                        stopSelf();
-                        return START_NOT_STICKY;
-                    }
-                } else {
-                    startForeground(SERVICE_NOTIFICATION_ID, notification);
-                }
-            } else {
-                startForeground(SERVICE_NOTIFICATION_ID, notification);
+        if (intent != null) {
+            String cid = intent.getStringExtra("callId");
+            if (cid != null && !cid.trim().isEmpty()) lastCallId = cid.trim();
+            String chId = intent.getStringExtra("chatId");
+            if (chId != null && !chId.trim().isEmpty()) lastChatId = chId.trim();
+            String pUid = intent.getStringExtra("peerUid");
+            if (pUid != null && !pUid.trim().isEmpty()) lastPeerUid = pUid.trim();
+            String pName = intent.getStringExtra("peerName");
+            if (pName != null && !pName.trim().isEmpty()) lastPeerName = pName.trim();
+            String r = intent.getStringExtra("role");
+            if (r != null && !r.trim().isEmpty()) lastRole = r.trim();
+            if (intent.hasExtra("isVideo")) lastIsVideo = intent.getBooleanExtra("isVideo", lastIsVideo);
+            if (intent.hasExtra("connected")) lastConnected = intent.getBooleanExtra("connected", lastConnected);
+            if (intent.hasExtra("held")) lastHeld = intent.getBooleanExtra("held", lastHeld);
+            if (intent.hasExtra("statusText")) {
+                String st = intent.getStringExtra("statusText");
+                if (st != null) lastStatusText = st;
             }
-            running = true;
+        }
+        String peerName = lastPeerName.isEmpty() ? "साथी" : lastPeerName;
+        boolean upgradeCamera = intent != null && intent.getBooleanExtra("upgradeCamera", false);
+        Notification notification = buildOngoingNotification(peerName, lastIsVideo, lastStatusText, lastConnected, lastHeld);
+        running = true;
+
+        if (fgPromoted && !upgradeCamera) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(SERVICE_NOTIFICATION_ID, notification);
+            } catch (Throwable ignored) {}
             acquireWakeLock();
-        } catch (Throwable ignored) {
-            running = false;
-            stopForegroundSafely();
-            stopSelf();
+            return START_STICKY;
+        }
+
+        boolean promoted = promoteForegroundInternal(notification, lastIsVideo || upgradeCamera);
+        fgPromoted = promoted || fgPromoted;
+        acquireWakeLock();
+        if (!fgPromoted) {
+            // Never silently kill an active call on transient Android 14+ background FGS refusal!
+            // NativeCallActivity.onResume() calls ensureForegroundPromoted() as soon as the call UI is visible.
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(SERVICE_NOTIFICATION_ID, notification);
+            } catch (Throwable ignored) {}
         }
         return START_STICKY;
     }
@@ -1953,8 +2171,17 @@ public class CallForegroundService extends Service {
 
     private void releaseResources() {
         running = false;
+        fgPromoted = false;
+        hasCameraFgsType = false;
+        lastCallId = "";
+        lastChatId = "";
+        lastPeerUid = "";
         lastPeerName = "";
+        lastRole = "caller";
         lastIsVideo = false;
+        lastConnected = false;
+        lastHeld = false;
+        lastStatusText = "";
         try {
             if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
                 cpuWakeLock.release();
@@ -2717,15 +2944,22 @@ public final class CallAudioController {
             l = listener;
             ctx = appContext;
         }
+        String json = getStateJson(ctx);
+        try {
+            NativeCallActivity.onAudioRouteChanged(json);
+        } catch (Throwable ignored) {}
         if (l != null) {
             try {
-                l.onAudioRouteChanged(getStateJson(ctx));
+                l.onAudioRouteChanged(json);
             } catch (Throwable ignored) {
             }
         }
     }
 
     private static void notifyInterruption(boolean nowInterrupted, String reason) {
+        try {
+            NativeCallActivity.onAudioInterruptionChanged(nowInterrupted, reason);
+        } catch (Throwable ignored) {}
         Listener l;
         synchronized (LOCK) {
             l = listener;
@@ -3385,8 +3619,8 @@ public class ScreenCaptureService extends Service {
 
     private Notification buildNotification() {
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Intent openIntent = new Intent(this, NativeCallActivity.isCallActive() ? NativeCallActivity.class : MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         PendingIntent pi = PendingIntent.getActivity(this, 102, openIntent, piFlags);
 
         Intent stopIntent = new Intent(this, ScreenCaptureService.class);
@@ -3966,7 +4200,7 @@ public class RemoteHelpOverlayService extends Service {
         PendingIntent stopPi = PendingIntent.getService(this, 201, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         PendingIntent openPi = PendingIntent.getActivity(this, 202, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         String who = (currentPeerName != null && !currentPeerName.isEmpty()) ? currentPeerName : "साथी";
@@ -5065,15 +5299,23 @@ public class MainActivity extends BridgeActivity {
                     dispatchNativeEvent("khelghar:open-chat", pendingRouteJson);
                     dispatchNativeEvent("khelghar:native-call-action", pendingRouteJson);
 
-                    Intent openUi = new Intent(getApplicationContext(), MainActivity.class);
-                    openUi.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    openUi.putExtra("pendingAction", "accept_call");
-                    openUi.putExtra("callId", callId != null ? callId : "");
-                    openUi.putExtra("chatId", chatId != null ? chatId : "");
-                    openUi.putExtra("peerUid", peerUid != null ? peerUid : "");
-                    openUi.putExtra("callerName", callerName != null ? callerName : "");
-                    openUi.putExtra("mode", mode != null ? mode : "audio");
-                    startActivity(openUi);
+                    try {
+                        CallForegroundService.startForCall(getApplicationContext(), callId, chatId, peerUid, callerName, "video".equalsIgnoreCase(mode), "callee");
+                    } catch (Throwable ignored) {}
+                    Intent openCall = new Intent(getApplicationContext(), NativeCallActivity.class);
+                    openCall.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    try {
+                        JSONObject cfg = new JSONObject();
+                        cfg.put("callId", callId != null ? callId : "");
+                        cfg.put("chatId", chatId != null ? chatId : "");
+                        cfg.put("peerUid", peerUid != null ? peerUid : "");
+                        cfg.put("peerName", callerName != null && !callerName.trim().isEmpty() ? callerName.trim() : "साथी");
+                        cfg.put("role", "callee");
+                        cfg.put("mode", "video".equalsIgnoreCase(mode) ? "video" : "audio");
+                        cfg.put("fromColdAccept", true);
+                        openCall.putExtra(NativeCallActivity.EXTRA_CONFIG_JSON, cfg.toString());
+                    } catch (Throwable ignored) {}
+                    startActivity(openCall);
                 } catch (Throwable ignored) {
                 }
             }
@@ -5081,7 +5323,11 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onTelecomDisconnect(String callId, String chatId, String peerUid, boolean isReject) {
                 try {
-                    CallForegroundService.stop(getApplicationContext());
+                    // NEVER tear down CallForegroundService/audio if this Telecom event does not match the active native call!
+                    boolean matchedNative = NativeCallActivity.endCallFromTelecom(callId, isReject);
+                    if (matchedNative || !NativeCallActivity.isCallActive()) {
+                        CallForegroundService.stop(getApplicationContext());
+                    }
                     JSONObject detail = new JSONObject();
                     detail.put("action", "hangup_call");
                     detail.put("callId", callId != null ? callId : "");
@@ -6244,24 +6490,47 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setNativeUserUid(final String uid) {
+            try {
+                if (uid != null && !uid.trim().isEmpty()) {
+                    SharedPreferences capStorage = getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+                    capStorage.edit().putString("gchautari.native.uid", uid.trim()).apply();
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public boolean startNativeCall(final String configJson) {
             try {
                 suppressNextPiP = true;
                 suppressPiPUntilMs = System.currentTimeMillis() + 3500L;
                 updatePictureInPictureParams();
+                String preCallId = "";
+                String preChatId = "";
+                String prePeerUid = "";
                 String prePeerName = "साथी";
+                String preRole = "caller";
                 boolean preIsVideo = false;
                 try {
                     if (configJson != null && !configJson.isEmpty()) {
                         JSONObject cfg = new JSONObject(configJson);
+                        preCallId = cfg.optString("callId", "").trim();
+                        preChatId = cfg.optString("chatId", "").trim();
+                        prePeerUid = cfg.optString("peerUid", "").trim();
+                        String myUid = cfg.optString("myUid", "").trim();
+                        if (!myUid.isEmpty()) {
+                            SharedPreferences capStorage = getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+                            capStorage.edit().putString("gchautari.native.uid", myUid).apply();
+                        }
                         String pn = cfg.optString("peerName", "").trim();
                         if (!pn.isEmpty()) prePeerName = pn;
+                        preRole = cfg.optString("role", "caller").trim();
                         preIsVideo = "video".equalsIgnoreCase(cfg.optString("mode", "audio"));
                     }
                 } catch (Throwable ignored) {}
                 // Immediately start the foreground call service before opening NativeCallActivity so OS never kills the process mid-launch
                 try {
-                    CallForegroundService.start(getApplicationContext(), prePeerName, preIsVideo);
+                    CallForegroundService.startForCall(getApplicationContext(), preCallId, preChatId, prePeerUid, prePeerName, preIsVideo, preRole);
                 } catch (Throwable ignored) {}
                 runOnUiThread(() -> {
                     try {

@@ -128,6 +128,7 @@ declare global {
       isNativeWebRtcSupported?: () => boolean;
       isNativeCallActive?: () => boolean;
       getNativeCallStateJson?: () => string;
+      setNativeUserUid?: (uid: string) => void;
       startNativeCall?: (configJson: string) => boolean;
       deliverNativeCallSignal?: (signalJson: string) => void;
       deliverNativeSfuResponse?: (reqId: string, status: number, bodyJson: string) => void;
@@ -790,6 +791,7 @@ export const PrivateCall: React.FC<{
   const isSettingRemoteAnswerPendingRef = useRef(false);
   const iceServersFetchedAtRef = useRef(getCachedIceServersSync().fetchedAt);
   const nativeCallActiveRef = useRef(false);
+  const nativeCallLaunchedAtRef = useRef(0);
   const waitingCallRef = useRef<typeof waitingCall>(null);
   waitingCallRef.current = waitingCall;
   const waitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2966,6 +2968,7 @@ export const PrivateCall: React.FC<{
         );
         if (launched) {
           nativeCallActiveRef.current = true;
+          nativeCallLaunchedAtRef.current = Date.now();
           setIsMinimized(true);
           return;
         }
@@ -3099,6 +3102,7 @@ export const PrivateCall: React.FC<{
         );
         if (launched) {
           nativeCallActiveRef.current = true;
+          nativeCallLaunchedAtRef.current = Date.now();
           setIsMinimized(true);
           try {
             window.GChautariAndroid?.clearIncomingCall?.(active.id);
@@ -3421,11 +3425,14 @@ export const PrivateCall: React.FC<{
       if (!bridge?.isNativeCallActive && !bridge?.getNativeCallStateJson) return;
       try {
         const activeNow = bridge.isNativeCallActive ? Boolean(bridge.isNativeCallActive()) : true;
+        // Startup grace period: never dismiss a call that was just launched while NativeCallActivity is still initializing.
+        if (!activeNow && Date.now() - nativeCallLaunchedAtRef.current < 12000) return;
         const rawJson = bridge.getNativeCallStateJson ? bridge.getNativeCallStateJson() : "";
         let parsed: { active?: boolean; callId?: string; connected?: boolean; startedAt?: number; mode?: string; muted?: boolean } | null = null;
         if (rawJson) {
           try { parsed = JSON.parse(rawJson); } catch {}
         }
+        if (parsed?.active === false && Date.now() - nativeCallLaunchedAtRef.current < 12000) return;
         const cur = callRef.current;
         const stillSameCall =
           activeNow &&
@@ -3451,9 +3458,58 @@ export const PrivateCall: React.FC<{
       }
     };
 
+    const syncFromNativeIfActive = () => {
+      if (nativeCallActiveRef.current || callRef.current) return;
+      const bridge = window.GChautariAndroid;
+      if (!bridge?.getNativeCallStateJson) return;
+      try {
+        const rawJson = bridge.getNativeCallStateJson();
+        if (!rawJson) return;
+        const st = JSON.parse(rawJson) as {
+          active?: boolean;
+          callId?: string;
+          peerUid?: string;
+          peerName?: string;
+          mode?: string;
+          role?: string;
+          muted?: boolean;
+          connected?: boolean;
+          startedAt?: number;
+        };
+        if (!st?.active || !st.callId || !st.peerUid) return;
+        const nextMode: Mode = st.mode === "video" ? "video" : "audio";
+        const nextRole: "caller" | "callee" = st.role === "callee" ? "callee" : "caller";
+        const peerProfile = ensurePeerProfile(String(st.peerUid), st.peerName ? String(st.peerName) : undefined);
+        activeCallFriendUid = String(st.peerUid);
+        window.__gchautariCallActive = true;
+        nativeCallActiveRef.current = true;
+        nativeCallLaunchedAtRef.current = Date.now();
+        callRef.current = {
+          id: String(st.callId),
+          mode: nextMode,
+          role: nextRole,
+          remoteUid: String(st.peerUid),
+          startedAt: st.connected ? Number(st.startedAt || Date.now()) : 0,
+        };
+        setMode(nextMode);
+        setMuted(Boolean(st.muted));
+        setCallerName(st.peerName || peerProfile.displayName);
+        setIsMinimized(true);
+        setPhase(st.connected ? "connected" : "connecting");
+      } catch (err) {
+        console.warn("[GChautariCall] syncFromNativeIfActive failed", err);
+      }
+    };
+
+    try {
+      window.GChautariAndroid?.setNativeUserUid?.(currentUser.uid);
+    } catch {}
+    syncFromNativeIfActive();
+
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        reconcileNativeCall();
+        if (!nativeCallActiveRef.current) syncFromNativeIfActive();
+        else reconcileNativeCall();
       }
     };
     const reconcileTimer = window.setInterval(reconcileNativeCall, 2500);

@@ -47,6 +47,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -73,6 +74,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -132,11 +136,16 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private static volatile NativeCallActivity activeInstance = null;
     private static volatile String activeCallIdStatic = "";
+    private static volatile boolean activityInForeground = false;
     private static final ConcurrentLinkedQueue<String> pendingSignals = new ConcurrentLinkedQueue<>();
     private static volatile boolean webRtcInitialized = false;
 
     public static boolean isCallActive() {
         return activeInstance != null && !activeCallIdStatic.isEmpty() && !activeInstance.isFinishing();
+    }
+
+    public static boolean isActivityInForeground() {
+        return activityInForeground && activeInstance != null && !activeInstance.isFinishing() && !activeInstance.ending;
     }
 
     public static String getActiveCallStateJson() {
@@ -166,6 +175,34 @@ public class NativeCallActivity extends AppCompatActivity {
         NativeCallActivity inst = activeInstance;
         if (inst == null || inst.isFinishing() || stateJson == null || stateJson.isEmpty()) return;
         inst.runOnUiThread(() -> inst.syncAudioStateFromJson(stateJson));
+    }
+
+    public static void onAudioInterruptionChanged(boolean interrupted, String reason) {
+        NativeCallActivity inst = activeInstance;
+        if (inst == null || inst.isFinishing() || inst.ending) return;
+        inst.runOnUiThread(() -> inst.handleAudioInterruption(interrupted, reason != null ? reason : ""));
+    }
+
+    public static boolean endCallFromAction(Context ctx, String targetCallId, String reason) {
+        NativeCallActivity inst = activeInstance;
+        if (inst == null || inst.isFinishing()) return false;
+        if (targetCallId != null && !targetCallId.isEmpty() && !targetCallId.equals(inst.callId)) {
+            return false;
+        }
+        final String safeReason = (reason != null && !reason.isEmpty()) ? reason : "hangup";
+        inst.runOnUiThread(() -> inst.finishCallInternal(true, safeReason));
+        return true;
+    }
+
+    public static boolean endCallFromTelecom(String targetCallId, boolean isReject) {
+        NativeCallActivity inst = activeInstance;
+        if (inst == null || inst.isFinishing()) return false;
+        if (targetCallId == null || targetCallId.isEmpty() || !targetCallId.equals(inst.callId)) {
+            return false;
+        }
+        final String reason = isReject ? "rejected" : "telecom_end";
+        inst.runOnUiThread(() -> inst.finishCallInternal(true, reason));
+        return true;
     }
 
     public static void bringToFront(Context ctx) {
@@ -269,6 +306,18 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService netExec = Executors.newFixedThreadPool(3);
+    private final ScheduledExecutorService pollExec = Executors.newSingleThreadScheduledExecutor();
+    private volatile ScheduledFuture<?> pollFuture = null;
+    private volatile boolean pollInFlight = false;
+    private final Map<String, Boolean> seenSignalIds = Collections.synchronizedMap(
+        new LinkedHashMap<String, Boolean>(128, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > 240;
+            }
+        }
+    );
+    private final ConcurrentLinkedQueue<String> pendingAckIds = new ConcurrentLinkedQueue<>();
     private volatile CallPhase callPhase = CallPhase.IDLE;
     private String authToken = "";
     private String myUid = "";
@@ -297,6 +346,14 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean connected = false;
     private boolean ending = false;
     private boolean launchingScreenShare = false;
+    private boolean pausedCameraForBackground = false;
+    private boolean fromColdAccept = false;
+    private boolean waitingForColdOffer = false;
+    private boolean hasExplicitTurnOrIce = false;
+    private boolean audioInterrupted = false;
+    private boolean permissionsReadyForWebRtc = false;
+    private boolean turnReadyForWebRtc = true;
+    private Runnable turnWaitFallbackRunnable = null;
     private boolean peerRinging = false;
     private boolean peerAnswered = false;
     private long connectedAtMs = 0L;
@@ -444,6 +501,13 @@ public class NativeCallActivity extends AppCompatActivity {
             }
         );
 
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                minimizeNativeCall();
+            }
+        });
+
         parseConfig(getIntent() != null ? getIntent().getStringExtra(EXTRA_CONFIG_JSON) : "");
         if (callId.isEmpty() || peerUid.isEmpty()) {
             finish();
@@ -451,10 +515,12 @@ public class NativeCallActivity extends AppCompatActivity {
         }
         activeInstance = this;
         activeCallIdStatic = callId;
+        activityInForeground = true;
         // Never force speakerphone when wired/Bluetooth headphones are connected.
         // Pass "auto" to CallAudioController so priority is: Bluetooth -> Wired -> (video ? speaker : earpiece).
         if ("callee".equals(role)) {
             try { IncomingCallHelper.stopRingingOnly(); } catch (Throwable ignored) {}
+            try { IncomingCallHelper.dismissIncomingCall(getApplicationContext(), callId, false); } catch (Throwable ignored) {}
         }
         speakerOn = false;
         activeAudioRoute = "auto";
@@ -467,14 +533,23 @@ public class NativeCallActivity extends AppCompatActivity {
         transitionPhase(CallPhase.STARTING, "native_ready");
         emitState("starting", "native_ready");
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
-        CallForegroundService.start(getApplicationContext(), peerName, "video".equals(mode));
+        CallForegroundService.startForCall(getApplicationContext(), callId, chatId, peerUid, peerName, "video".equals(mode), role);
         CallAudioController.activate(getApplicationContext(), "video".equals(mode), "auto");
         syncAudioStateFromJson(CallAudioController.getStateJson(getApplicationContext()));
         registerNetworkChangeCallback();
+        startNativeSignalPolling();
+
+        if (fromColdAccept || ("callee".equals(role) && initialOfferSdp.isEmpty())) {
+            waitingForColdOffer = initialOfferSdp.isEmpty();
+            if (!hasExplicitTurnOrIce && !authToken.isEmpty()) {
+                turnReadyForWebRtc = false;
+                fetchTurnCredentialsAsync();
+            }
+        }
 
         if (hasRequiredPermissions()) {
-            transitionPhase(CallPhase.CONNECTING, "permissions_ready");
-            startWebRtcCall();
+            permissionsReadyForWebRtc = true;
+            maybeStartWebRtcWhenReady("permissions_ready");
             maybeRequestBluetoothPermissionOnce();
         } else {
             List<String> perms = new ArrayList<>();
@@ -503,6 +578,14 @@ public class NativeCallActivity extends AppCompatActivity {
                 }
             };
             mainHandler.postDelayed(timeoutRunnable, 45000L);
+        } else if (waitingForColdOffer) {
+            timeoutRunnable = () -> {
+                if (!connected && !offerApplied && !ending) {
+                    emitSignal("end", null, "offer_timeout");
+                    finishCallInternal(false, "offer_timeout");
+                }
+            };
+            mainHandler.postDelayed(timeoutRunnable, 25000L);
         }
     }
 
@@ -514,6 +597,8 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void parseConfig(String raw) {
         iceServers.clear();
+        hasExplicitTurnOrIce = false;
+        fromColdAccept = false;
         if (raw != null && !raw.isEmpty()) {
             try {
                 JSONObject o = new JSONObject(raw);
@@ -526,6 +611,7 @@ public class NativeCallActivity extends AppCompatActivity {
                 role = o.optString("role", "caller");
                 mode = "video".equals(o.optString("mode", "audio")) ? "video" : "audio";
                 sfuEnabled = o.optBoolean("sfuEnabled", false);
+                fromColdAccept = o.optBoolean("fromColdAccept", false);
                 authToken = o.optString("authToken", "").trim();
                 JSONObject offer = o.optJSONObject("offer");
                 if (offer != null) {
@@ -533,46 +619,170 @@ public class NativeCallActivity extends AppCompatActivity {
                     initialOfferSdp = offer.optString("sdp", "");
                 }
                 JSONArray arr = o.optJSONArray("iceServers");
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject s = arr.optJSONObject(i);
-                        if (s == null) continue;
-                        List<String> urls = new ArrayList<>();
-                        Object rawUrls = s.opt("urls");
-                        if (rawUrls instanceof String) {
-                            urls.add((String) rawUrls);
-                        } else if (rawUrls instanceof JSONArray) {
-                            JSONArray uArr = (JSONArray) rawUrls;
-                            for (int j = 0; j < uArr.length(); j++) {
-                                String u = uArr.optString(j, "");
-                                if (!u.isEmpty()) urls.add(u);
-                            }
-                        }
-                        if (urls.isEmpty()) continue;
-                        PeerConnection.IceServer.Builder b = PeerConnection.IceServer.builder(urls);
-                        String user = s.optString("username", "");
-                        String cred = s.optString("credential", "");
-                        if (!user.isEmpty()) b.setUsername(user);
-                        if (!cred.isEmpty()) b.setPassword(cred);
-                        iceServers.add(b.createIceServer());
+                if (arr != null && arr.length() > 0) {
+                    parseIceServersArray(arr);
+                    if (!iceServers.isEmpty()) {
+                        hasExplicitTurnOrIce = true;
                     }
                 }
             } catch (Throwable t) {
                 logCallWarn("parseConfig", t);
             }
         }
-        if (authToken.isEmpty()) {
-            try {
-                SharedPreferences capStorage = getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        try {
+            SharedPreferences capStorage = getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+            if (authToken.isEmpty()) {
                 String stored = capStorage.getString("gchautari.native.session", "");
                 if (stored != null) authToken = stored.trim();
-            } catch (Throwable t) {
-                logCallWarn("readCapacitorToken", t);
             }
+            if (myUid.isEmpty()) {
+                String storedUid = capStorage.getString("gchautari.native.uid", "");
+                if (storedUid != null) myUid = storedUid.trim();
+            }
+        } catch (Throwable t) {
+            logCallWarn("readCapacitorStorage", t);
+        }
+        if (chatId.isEmpty() && !myUid.isEmpty() && !peerUid.isEmpty()) {
+            chatId = myUid.compareTo(peerUid) <= 0 ? (myUid + "_" + peerUid) : (peerUid + "_" + myUid);
         }
         if (iceServers.isEmpty()) {
             iceServers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
             iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+        }
+    }
+
+    private void parseIceServersArray(JSONArray arr) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject s = arr.optJSONObject(i);
+            if (s == null) continue;
+            List<String> urls = new ArrayList<>();
+            Object rawUrls = s.opt("urls");
+            if (rawUrls instanceof String) {
+                urls.add((String) rawUrls);
+            } else if (rawUrls instanceof JSONArray) {
+                JSONArray uArr = (JSONArray) rawUrls;
+                for (int j = 0; j < uArr.length(); j++) {
+                    String u = uArr.optString(j, "");
+                    if (!u.isEmpty()) urls.add(u);
+                }
+            }
+            if (urls.isEmpty()) continue;
+            PeerConnection.IceServer.Builder b = PeerConnection.IceServer.builder(urls);
+            String user = s.optString("username", "");
+            String cred = s.optString("credential", "");
+            if (!user.isEmpty()) b.setUsername(user);
+            if (!cred.isEmpty()) b.setPassword(cred);
+            iceServers.add(b.createIceServer());
+        }
+    }
+
+    private void fetchTurnCredentialsAsync() {
+        if (netExec.isShutdown() || authToken.isEmpty()) {
+            turnReadyForWebRtc = true;
+            maybeStartWebRtcWhenReady("turn_skipped");
+            return;
+        }
+        turnWaitFallbackRunnable = () -> {
+            if (!turnReadyForWebRtc && !ending) {
+                turnReadyForWebRtc = true;
+                logCallInfo("turn fetch timeout — proceeding with STUN fallback");
+                maybeStartWebRtcWhenReady("turn_timeout_fallback");
+            }
+        };
+        mainHandler.postDelayed(turnWaitFallbackRunnable, 3500L);
+        netExec.execute(() -> {
+            HttpResult res = performNativeHttp("GET", API_ORIGIN + "/api/turn-credentials", null);
+            mainHandler.post(() -> {
+                if (turnWaitFallbackRunnable != null) {
+                    mainHandler.removeCallbacks(turnWaitFallbackRunnable);
+                    turnWaitFallbackRunnable = null;
+                }
+                if (ending) return;
+                if (res.status >= 200 && res.status < 300) {
+                    JSONArray arr = res.data.optJSONArray("iceServers");
+                    if (arr != null && arr.length() > 0 && !webrtcStarted) {
+                        iceServers.clear();
+                        parseIceServersArray(arr);
+                        if (iceServers.isEmpty()) {
+                            iceServers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
+                            iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+                        }
+                    }
+                } else {
+                    logCallWarn("fetchTurnCredentialsAsync HTTP " + res.status, null);
+                }
+                turnReadyForWebRtc = true;
+                maybeStartWebRtcWhenReady("turn_ready");
+            });
+        });
+    }
+
+    private void maybeStartWebRtcWhenReady(String reason) {
+        if (ending || webrtcStarted) return;
+        if (!permissionsReadyForWebRtc || !turnReadyForWebRtc) return;
+        transitionPhase(CallPhase.CONNECTING, reason);
+        startWebRtcCall();
+    }
+
+    private void startNativeSignalPolling() {
+        if (pollExec.isShutdown() || authToken.isEmpty() || callId.isEmpty()) return;
+        scheduleNextPoll(150L);
+    }
+
+    private void scheduleNextPoll(long delayMs) {
+        if (ending || pollExec.isShutdown()) return;
+        try {
+            pollFuture = pollExec.schedule(this::pollSignalInboxOnce, Math.max(80L, delayMs), TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {}
+    }
+
+    private void pollSignalInboxOnce() {
+        if (ending || authToken.isEmpty() || callId.isEmpty() || pollInFlight) {
+            return;
+        }
+        pollInFlight = true;
+        try {
+            List<String> ackBatch = new ArrayList<>();
+            String aid;
+            while (ackBatch.size() < 40 && (aid = pendingAckIds.poll()) != null) {
+                if (!aid.isEmpty()) ackBatch.add(aid);
+            }
+            String url = API_ORIGIN + "/api/call-inbox/poll";
+            if (!ackBatch.isEmpty()) {
+                url += "?ack=" + Uri.encode(TextUtils.join(",", ackBatch));
+            }
+            HttpResult res = performNativeHttp("GET", url, null);
+            if (res.status >= 200 && res.status < 300) {
+                JSONArray events = res.data.optJSONArray("events");
+                if (events != null && events.length() > 0) {
+                    for (int i = 0; i < events.length(); i++) {
+                        JSONObject ev = events.optJSONObject(i);
+                        if (ev == null) continue;
+                        String evCallId = ev.optString("callId", "");
+                        // NEVER swallow/ACK events belonging to a different callId!
+                        if (!callId.equals(evCallId)) continue;
+                        String signalType = ev.optString("signalType", "");
+                        if (signalType.isEmpty()) signalType = ev.optString("type", "");
+                        if (!signalType.isEmpty()) {
+                            ev.put("type", signalType);
+                        }
+                        String sigId = ev.optString("signalId", "");
+                        if (!sigId.isEmpty()) {
+                            pendingAckIds.offer(sigId);
+                        }
+                        final String evJson = ev.toString();
+                        mainHandler.post(() -> handleIncomingSignal(evJson));
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            logCallWarn("pollSignalInboxOnce", t);
+        } finally {
+            pollInFlight = false;
+            if (!ending) {
+                scheduleNextPoll(connected ? 1800L : 700L);
+            }
         }
     }
 
@@ -761,8 +971,8 @@ public class NativeCallActivity extends AppCompatActivity {
                 cameraOff = true;
                 showNotice("क्यामेरा नखुलेकाले अडियो मोडमा जडान हुँदैछ।");
             }
-            transitionPhase(CallPhase.CONNECTING, "permissions_granted");
-            startWebRtcCall();
+            permissionsReadyForWebRtc = true;
+            maybeStartWebRtcWhenReady("permissions_granted");
             maybeRequestBluetoothPermissionOnce();
         } else if (requestCode == CAM_PERM_REQUEST_CODE && !ending) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -1536,6 +1746,9 @@ public class NativeCallActivity extends AppCompatActivity {
             if (!startedHd) {
                 cameraCapturer.startCapture(640, 480, 24);
             }
+            if (activityInForeground) {
+                try { CallForegroundService.upgradeForCamera(getApplicationContext()); } catch (Throwable ignored) {}
+            }
             localRenderer.setMirror(useFront);
             localVideoTrack.setEnabled(!cameraOff && !localHeld);
         } catch (Throwable ignored) {
@@ -1608,6 +1821,26 @@ public class NativeCallActivity extends AppCompatActivity {
         }
         showNotice(held ? "कल होल्डमा राखियो।" : "कल पुनः सुरु भयो।");
         emitState("hold", held ? "held" : "resumed");
+        try {
+            CallForegroundService.updateCallState(getApplicationContext(), held ? "होल्डमा" : "", "video".equals(mode), connected, held);
+        } catch (Throwable ignored) {}
+        updateControlsUi();
+    }
+
+    private void handleAudioInterruption(boolean interrupted, String reason) {
+        if (ending) return;
+        audioInterrupted = interrupted;
+        if (interrupted) {
+            stopOutgoingRingback();
+            if (localAudioTrack != null) localAudioTrack.setEnabled(false);
+            showNotice("अन्य कल/अडियोका कारण आवाज रोकिएको छ।");
+        } else {
+            if (localAudioTrack != null) localAudioTrack.setEnabled(!muted && !localHeld);
+            if ("focus_regained".equals(reason)) {
+                try { CallAudioController.reapply(getApplicationContext()); } catch (Throwable ignored) {}
+                showNotice("कलको आवाज पुनः सुरु भयो।");
+            }
+        }
         updateControlsUi();
     }
 
@@ -1882,6 +2115,9 @@ public class NativeCallActivity extends AppCompatActivity {
         if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
         TelecomCallManager.setCallActive(callId);
+        try {
+            CallForegroundService.updateCallState(getApplicationContext(), "", "video".equals(mode), true, localHeld);
+        } catch (Throwable ignored) {}
         emitState("connected", "");
         updateControlsUi();
         startStatsWatchdog();
@@ -2976,6 +3212,11 @@ public class NativeCallActivity extends AppCompatActivity {
             JSONObject msg = new JSONObject(rawJson);
             String sigCallId = msg.optString("callId", "");
             if (!sigCallId.isEmpty() && !sigCallId.equals(callId)) return;
+            String sigId = msg.optString("signalId", "");
+            if (!sigId.isEmpty()) {
+                if (seenSignalIds.containsKey(sigId)) return;
+                seenSignalIds.put(sigId, Boolean.TRUE);
+            }
             String type = msg.optString("type", "");
             if ("ringing".equals(type)) {
                 if (peerAnswered || connected) return;
@@ -3035,7 +3276,17 @@ public class NativeCallActivity extends AppCompatActivity {
             if ("offer".equals(type) || "restart".equals(type)) {
                 JSONObject p = msg.optJSONObject("payload");
                 if (p != null) {
-                    applyRemoteOfferAndAnswer(p.optString("type", "offer"), p.optString("sdp", ""));
+                    String sdp = p.optString("sdp", "");
+                    String offerType = p.optString("type", "offer");
+                    if (!sdp.isEmpty()) {
+                        waitingForColdOffer = false;
+                        if (peerConnection != null && webrtcStarted) {
+                            applyRemoteOfferAndAnswer(offerType, sdp);
+                        } else {
+                            initialOfferType = offerType;
+                            initialOfferSdp = sdp;
+                        }
+                    }
                 }
                 return;
             }
@@ -3393,13 +3644,7 @@ public class NativeCallActivity extends AppCompatActivity {
             return;
         }
         emitState("minimized", "");
-        try {
-            Intent openMain = new Intent(this, MainActivity.class);
-            openMain.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            startActivity(openMain);
-        } catch (Throwable ignored) {
-            moveTaskToBack(true);
-        }
+        moveTaskToBack(true);
     }
 
     private void updatePipParams() {
@@ -3457,7 +3702,17 @@ public class NativeCallActivity extends AppCompatActivity {
     private void releaseAllResources() {
         if (activeInstance == this) activeInstance = null;
         if (callId.equals(activeCallIdStatic)) activeCallIdStatic = "";
+        activityInForeground = false;
         pendingSignals.clear();
+        if (pollFuture != null) {
+            try { pollFuture.cancel(true); } catch (Throwable ignored) {}
+            pollFuture = null;
+        }
+        try { pollExec.shutdownNow(); } catch (Throwable ignored) {}
+        if (turnWaitFallbackRunnable != null) {
+            mainHandler.removeCallbacks(turnWaitFallbackRunnable);
+            turnWaitFallbackRunnable = null;
+        }
         stopOutgoingRingback();
         unregisterNetworkChangeCallback();
         if (timerRunnable != null) mainHandler.removeCallbacks(timerRunnable);
@@ -3526,8 +3781,16 @@ public class NativeCallActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityInForeground = true;
         if (!ending) {
-            CallAudioController.reapply(getApplicationContext());
+            try { CallForegroundService.ensureForegroundPromoted(getApplicationContext()); } catch (Throwable ignored) {}
+            if (pausedCameraForBackground && "video".equals(mode) && !cameraOff && !screenSharing && webrtcStarted && eglBase != null && localVideoSource != null) {
+                pausedCameraForBackground = false;
+                startCameraCaptureInternal(frontCamera);
+            }
+            if (!audioInterrupted) {
+                CallAudioController.reapply(getApplicationContext());
+            }
             if (webrtcStarted && peerConnection != null) {
                 try {
                     PeerConnection.IceConnectionState iceSt = peerConnection.iceConnectionState();
@@ -3537,6 +3800,24 @@ public class NativeCallActivity extends AppCompatActivity {
                 } catch (Throwable ignored) {}
             }
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        activityInForeground = false;
+        if (!ending && !inPiP && !launchingScreenShare && !isChangingConfigurations()) {
+            // Release camera while backgrounded so Android 14+/OEMs never kill the active call process!
+            if (cameraCapturer != null && !screenSharing) {
+                pausedCameraForBackground = true;
+                stopCameraCaptureInternal();
+            }
+        }
+        super.onStop();
     }
 
     @Override
