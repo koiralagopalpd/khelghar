@@ -126,6 +126,8 @@ declare global {
       setRemoteHelpActive?: (active: boolean, peerName: string) => void;
       performRemoteGesture?: (jsonPayload: string) => boolean;
       isNativeWebRtcSupported?: () => boolean;
+      isNativeCallActive?: () => boolean;
+      getNativeCallStateJson?: () => string;
       startNativeCall?: (configJson: string) => boolean;
       deliverNativeCallSignal?: (signalJson: string) => void;
       deliverNativeSfuResponse?: (reqId: string, status: number, bodyJson: string) => void;
@@ -135,6 +137,7 @@ declare global {
       deliverNativeCallWaiting?: (waitingJson: string) => void;
       clearNativeCallWaiting?: (callId: string) => void;
     };
+    __gchautariCallActive?: boolean;
     __gchautariPendingCallAction?: {
       callId?: string;
       peerUid?: string;
@@ -981,7 +984,11 @@ export const PrivateCall: React.FC<{
   }, [phase]);
 
   useEffect(() => {
-    if (phase === "idle") return;
+    if (phase === "idle") {
+      window.__gchautariCallActive = false;
+      return;
+    }
+    window.__gchautariCallActive = true;
     window.dispatchEvent(
       new CustomEvent("khelghar:call-state", {
         detail: {
@@ -1395,6 +1402,7 @@ export const PrivateCall: React.FC<{
     isSettingRemoteAnswerPendingRef.current = false;
     if (activeCallFriendUid && (!endingRemoteUid || activeCallFriendUid === endingRemoteUid)) {
       activeCallFriendUid = null;
+      window.__gchautariCallActive = false;
       window.dispatchEvent(
         new CustomEvent("khelghar:call-state", {
           detail: { active: false, connected: false, expanded: false, mode: "audio", peerUid: "" },
@@ -1952,7 +1960,58 @@ export const PrivateCall: React.FC<{
       if (activeCallFriendUid || callRef.current || dialingRef.current || acceptingRef.current) {
         if (callRef.current?.id === incoming.callId) return;
         if (waitingCallRef.current?.callId === incoming.callId) return;
-        if (waitingCallRef.current || incoming.fromUid === callRef.current?.remoteUid) {
+        const curCall = callRef.current;
+        // Simultaneous call glare: A calls B and B calls A at the exact same time!
+        if (curCall && incoming.fromUid === curCall.remoteUid) {
+          // If already connected with this exact same peer, silently drop duplicate offer
+          if (curCall.startedAt > 0) {
+            markCallEnded(incoming.callId);
+            void signal({ type: "end", callId: incoming.callId, toUid: incoming.fromUid, reason: "glare_merged" }).catch(() => {});
+            return;
+          }
+          // Deterministic tie-breaker: smaller UID keeps outgoing, larger UID cancels outgoing and accepts incoming!
+          const keepMyOutgoing = currentUser.uid < incoming.fromUid;
+          if (curCall.role === "caller" && keepMyOutgoing) {
+            markCallEnded(incoming.callId);
+            void signal({ type: "end", callId: incoming.callId, toUid: incoming.fromUid, reason: "glare_merged" }).catch(() => {});
+            return;
+          }
+          if (curCall.role === "caller" && !keepMyOutgoing) {
+            const losingId = curCall.id;
+            markCallEnded(losingId);
+            void signal({ type: "end", callId: losingId, toUid: curCall.remoteUid, reason: "glare_merged" }).catch(() => {});
+            cleanup(true);
+            // Fall through below to accept the peer's winning incoming call seamlessly!
+            callCancelledRef.current = false;
+            activeCallFriendUid = incoming.fromUid;
+            const winPeer = ensurePeerProfile(incoming.fromUid, incoming.fromName);
+            const winMode: Mode = incoming.mode || "audio";
+            window.__gchautariCallActive = true;
+            window.dispatchEvent(
+              new CustomEvent("khelghar:call-state", {
+                detail: { active: true, connected: false, expanded: true, mode: winMode, peerUid: incoming.fromUid },
+              })
+            );
+            callRef.current = { id: incoming.callId, mode: winMode, role: "callee", remoteUid: incoming.fromUid, startedAt: 0 };
+            offerRef.current = incoming.payload as RTCSessionDescriptionInit;
+            iceQueueRef.current = [...(orphanIceRef.current[incoming.callId] || [])];
+            delete orphanIceRef.current[incoming.callId];
+            setMode(winMode);
+            setCameraOff(winMode !== "video");
+            setSpeakerOn(false);
+            setCallerName(incoming.fromName || winPeer.displayName);
+            setPhase("connecting");
+            setTimeout(() => {
+              void acceptCallRef.current?.();
+            }, 120);
+            return;
+          }
+          // Already callee for this same peer: keep current call, ignore duplicate offer
+          markCallEnded(incoming.callId);
+          void signal({ type: "end", callId: incoming.callId, toUid: incoming.fromUid, reason: "glare_merged" }).catch(() => {});
+          return;
+        }
+        if (waitingCallRef.current) {
           void signal({ type: "reject", callId: incoming.callId, toUid: incoming.fromUid, reason: "busy" }).catch(() => {});
           return;
         }
@@ -2084,6 +2143,11 @@ export const PrivateCall: React.FC<{
           window.GChautariAndroid?.deliverNativeCallSignal?.(JSON.stringify(incoming));
         } catch {}
         if (incoming.type === "end" || incoming.type === "reject") {
+          if (incoming.reason === "glare_merged") {
+            markCallEnded(incoming.callId);
+            cleanup();
+            return;
+          }
           const reason = incoming.reason === "busy" ? "साथी अर्को कलमा व्यस्त हुनुहुन्छ" : incoming.reason === "rejected" ? "कल अस्वीकार गरियो" : incoming.reason === "no_answer" ? "उठाइएन" : incoming.reason === "offline" ? "साथी अफलाइन हुनुहुन्छ" : "कल समाप्त भयो";
           logCall(active, reason);
           cleanup();
@@ -2926,8 +2990,43 @@ export const PrivateCall: React.FC<{
       });
       void applyAudioSenderEncoding(pc, VOICE_CALL_BITRATE_BPS);
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
-      const delivery = await signal({ type: "offer", callId, toUid: resolvedTargetUid, mode: callMode, payload: pc.localDescription });
+      const delivery = await signal({ type: "offer", callId, toUid: resolvedTargetUid, mode: callMode, payload: pc.localDescription }) as {
+        recipientOnline?: boolean;
+        ringMode?: string;
+        glareResolved?: string;
+        peerOffer?: {
+          callId?: string;
+          fromUid?: string;
+          fromName?: string;
+          mode?: Mode;
+          payload?: RTCSessionDescriptionInit;
+        };
+      };
       if (callCancelledRef.current || callRef.current?.id !== callId) return;
+      if (delivery?.glareResolved === "accept_peer" && delivery.peerOffer?.callId && delivery.peerOffer?.fromUid) {
+        const po = delivery.peerOffer;
+        markCallEnded(callId);
+        cleanup(true);
+        callCancelledRef.current = false;
+        activeCallFriendUid = String(po.fromUid);
+        const winPeer = ensurePeerProfile(String(po.fromUid), po.fromName);
+        const winMode: Mode = po.mode === "video" ? "video" : "audio";
+        window.__gchautariCallActive = true;
+        callRef.current = { id: String(po.callId), mode: winMode, role: "callee", remoteUid: String(po.fromUid), startedAt: 0 };
+        offerRef.current = po.payload || null;
+        iceQueueRef.current = [...(orphanIceRef.current[String(po.callId)] || [])];
+        delete orphanIceRef.current[String(po.callId)];
+        setMode(winMode);
+        setCameraOff(winMode !== "video");
+        setSpeakerOn(false);
+        setCallerName(po.fromName || winPeer.displayName);
+        setPhase("connecting");
+        setNotice("एकैसाथ कल मिल्यो — जडान हुँदैछ…");
+        setTimeout(() => {
+          void acceptCallRef.current?.();
+        }, 80);
+        return;
+      }
       if (!delivery.recipientOnline) {
         void signal({ type: "end", callId, toUid: resolvedTargetUid, reason: "offline" }).catch(() => {});
         if (callRef.current) logCall(callRef.current, "साथी अफलाइन हुनुहुन्छ");
@@ -3114,7 +3213,47 @@ export const PrivateCall: React.FC<{
       })
         .then((delivery) => {
           if (data.type === "offer") {
-            if (!delivery?.recipientOnline) {
+            const d = delivery as {
+              recipientOnline?: boolean;
+              ringMode?: string;
+              glareResolved?: string;
+              peerOffer?: {
+                callId?: string;
+                fromUid?: string;
+                fromName?: string;
+                mode?: Mode;
+                payload?: RTCSessionDescriptionInit;
+              };
+            };
+            if (d?.glareResolved === "accept_peer" && d.peerOffer?.callId && d.peerOffer?.fromUid) {
+              const po = d.peerOffer;
+              try {
+                window.GChautariAndroid?.endNativeCall?.(String(data.callId));
+              } catch {}
+              nativeCallActiveRef.current = false;
+              markCallEnded(String(data.callId));
+              cleanup(true);
+              callCancelledRef.current = false;
+              activeCallFriendUid = String(po.fromUid);
+              const winPeer = ensurePeerProfile(String(po.fromUid), po.fromName);
+              const winMode: Mode = po.mode === "video" ? "video" : "audio";
+              window.__gchautariCallActive = true;
+              callRef.current = { id: String(po.callId), mode: winMode, role: "callee", remoteUid: String(po.fromUid), startedAt: 0 };
+              offerRef.current = po.payload || null;
+              iceQueueRef.current = [...(orphanIceRef.current[String(po.callId)] || [])];
+              delete orphanIceRef.current[String(po.callId)];
+              setMode(winMode);
+              setCameraOff(winMode !== "video");
+              setSpeakerOn(false);
+              setCallerName(po.fromName || winPeer.displayName);
+              setPhase("connecting");
+              setNotice("एकैसाथ कल मिल्यो — जडान हुँदैछ…");
+              setTimeout(() => {
+                void acceptCallRef.current?.();
+              }, 120);
+              return;
+            }
+            if (!d?.recipientOnline) {
               try {
                 window.GChautariAndroid?.endNativeCall?.(String(data.callId));
               } catch (err) {
@@ -3126,7 +3265,7 @@ export const PrivateCall: React.FC<{
                 cleanup();
               }
               setNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
-            } else if (delivery?.ringMode === "live") {
+            } else if (d?.ringMode === "live") {
               try {
                 window.GChautariAndroid?.deliverNativeCallSignal?.(
                   JSON.stringify({ type: "ringing", callId: String(data.callId) })
@@ -3218,6 +3357,39 @@ export const PrivateCall: React.FC<{
         setMode(data.mode);
         if (cur) cur.mode = data.mode;
       }
+      if (data.state === "glare_switch" && data.peerOffer) {
+        const po = data.peerOffer as {
+          callId?: string;
+          fromUid?: string;
+          fromName?: string;
+          mode?: Mode;
+          payload?: RTCSessionDescriptionInit;
+        };
+        if (po.callId && po.fromUid) {
+          nativeCallActiveRef.current = false;
+          markCallEnded(String(data.callId));
+          cleanup(true);
+          callCancelledRef.current = false;
+          activeCallFriendUid = String(po.fromUid);
+          const winPeer = ensurePeerProfile(String(po.fromUid), po.fromName);
+          const winMode: Mode = po.mode === "video" ? "video" : "audio";
+          window.__gchautariCallActive = true;
+          callRef.current = { id: String(po.callId), mode: winMode, role: "callee", remoteUid: String(po.fromUid), startedAt: 0 };
+          offerRef.current = po.payload || null;
+          iceQueueRef.current = [...(orphanIceRef.current[String(po.callId)] || [])];
+          delete orphanIceRef.current[String(po.callId)];
+          setMode(winMode);
+          setCameraOff(winMode !== "video");
+          setSpeakerOn(false);
+          setCallerName(po.fromName || winPeer.displayName);
+          setPhase("connecting");
+          setNotice("एकैसाथ कल मिल्यो — जडान हुँदैछ…");
+          setTimeout(() => {
+            void acceptCallRef.current?.();
+          }, 120);
+        }
+        return;
+      }
       if (data.state === "connected") {
         if (cur && !cur.startedAt) {
           cur.startedAt = Number(data.startedAt || Date.now());
@@ -3226,7 +3398,7 @@ export const PrivateCall: React.FC<{
       } else if (data.state === "ended" && nativeCallActiveRef.current) {
         const reason = String(data.reason || "hangup");
         nativeCallActiveRef.current = false;
-        if (cur) {
+        if (cur && reason !== "glare_merged") {
           const msg =
             reason === "no_answer"
               ? "उठाइएन"
@@ -3242,6 +3414,49 @@ export const PrivateCall: React.FC<{
         cleanup();
       }
     };
+
+    const reconcileNativeCall = () => {
+      if (!nativeCallActiveRef.current) return;
+      const bridge = window.GChautariAndroid;
+      if (!bridge?.isNativeCallActive && !bridge?.getNativeCallStateJson) return;
+      try {
+        const activeNow = bridge.isNativeCallActive ? Boolean(bridge.isNativeCallActive()) : true;
+        const rawJson = bridge.getNativeCallStateJson ? bridge.getNativeCallStateJson() : "";
+        let parsed: { active?: boolean; callId?: string; connected?: boolean; startedAt?: number; mode?: string; muted?: boolean } | null = null;
+        if (rawJson) {
+          try { parsed = JSON.parse(rawJson); } catch {}
+        }
+        const cur = callRef.current;
+        const stillSameCall =
+          activeNow &&
+          parsed?.active !== false &&
+          (!cur || !parsed?.callId || String(parsed.callId) === cur.id);
+        if (!stillSameCall) {
+          // Native call ended while WebView was paused/backgrounded — dismiss stuck floating bar!
+          nativeCallActiveRef.current = false;
+          cleanup();
+          return;
+        }
+        if (parsed?.connected && cur) {
+          if (!cur.startedAt) cur.startedAt = Number(parsed.startedAt || Date.now());
+          setPhase("connected");
+        }
+        if (typeof parsed?.muted === "boolean") setMuted(parsed.muted);
+        if (parsed?.mode === "audio" || parsed?.mode === "video") {
+          setMode(parsed.mode);
+          if (cur) cur.mode = parsed.mode;
+        }
+      } catch (err) {
+        console.warn("[GChautariCall] reconcileNativeCall failed", err);
+      }
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        reconcileNativeCall();
+      }
+    };
+    const reconcileTimer = window.setInterval(reconcileNativeCall, 2500);
 
     const onNativeWaitingAction = (evt: Event) => {
       const data = parseEvt((evt as CustomEvent).detail);
@@ -3275,11 +3490,16 @@ export const PrivateCall: React.FC<{
     window.addEventListener("khelghar:native-call-state", onNativeCallState);
     window.addEventListener("khelghar:native-waiting-action", onNativeWaitingAction);
     window.addEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
     return () => {
+      window.clearInterval(reconcileTimer);
       window.removeEventListener("khelghar:native-call-signal", onNativeCallSignal);
       window.removeEventListener("khelghar:native-call-state", onNativeCallState);
       window.removeEventListener("khelghar:native-waiting-action", onNativeWaitingAction);
       window.removeEventListener("khelghar:native-sfu-request", onNativeSfuRequest);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
     };
   }, [currentUser.uid]);
 

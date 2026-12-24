@@ -1410,7 +1410,7 @@ export const CarromGame: React.FC<Props> = ({
   const rightSeat = seatAtVisualPos(1);
 
   return (
-    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Single-Row Action Bar */}
       <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
@@ -1514,8 +1514,8 @@ export const CarromGame: React.FC<Props> = ({
         {(() => {
           const hasSides = leftSeat !== null || rightSeat !== null;
           const boardSideExpr = hasSides
-            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 13rem))'
-            : 'min(95vw, calc(100dvh - 13rem))';
+            ? 'min(calc(96vw - 4.75rem), calc(100dvh - 11.2rem))'
+            : 'min(95vw, calc(100dvh - 11.2rem))';
           return (
             <>
               {topSeat !== null && (

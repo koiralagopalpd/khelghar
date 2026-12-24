@@ -710,7 +710,7 @@ export const PasaLudoGame: React.FC<Props> = ({
   const blSeat = seatAtVisualCorner(3);
 
   return (
-    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Top Bar */}
       <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
@@ -800,13 +800,13 @@ export const PasaLudoGame: React.FC<Props> = ({
       {/* Board + Top/Bottom Edge Player Badges */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
         {moveNotice && (
-          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}>
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(97vw, calc(100dvh - 12.2rem))' }}>
             {moveNotice}
           </div>
         )}
         <div
           className="w-full grid grid-cols-2 gap-1.5"
-          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 12.2rem))' }}
         >
           {renderCornerBadge(tlSeat, 'top', 'left')}
           {renderCornerBadge(trSeat, 'top', 'right')}
@@ -815,7 +815,7 @@ export const PasaLudoGame: React.FC<Props> = ({
         {/* Square 15x15 Rotated Board */}
         <div
           className="w-full aspect-square bg-gradient-to-br from-[#3D2818] via-[#2A1B10] to-[#1C1109] border-2 border-[#7C5330] rounded-2xl p-1 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
-          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 12.2rem))' }}
         >
           <div className="w-full h-full grid grid-cols-15 grid-rows-15 bg-[#FFF6E5] rounded-xl overflow-hidden border-2 border-[#6B4423] relative shadow-inner">
             <style>{`
@@ -1148,7 +1148,7 @@ export const PasaLudoGame: React.FC<Props> = ({
 
         <div
           className="w-full grid grid-cols-2 gap-1.5"
-          style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
+          style={{ maxWidth: 'min(97vw, calc(100dvh - 12.2rem))' }}
         >
           {renderCornerBadge(blSeat, 'bottom', 'left')}
           {renderCornerBadge(brSeat, 'bottom', 'right')}
@@ -1158,7 +1158,7 @@ export const PasaLudoGame: React.FC<Props> = ({
       {/* Compact Bottom Tactile Dice Bar (no text button clutter) */}
       <div
         className="w-full bg-[#1E1712]/95 border border-amber-500/25 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-3 shrink-0"
-        style={{ maxWidth: 'min(97vw, calc(100dvh - 13.5rem))' }}
+        style={{ maxWidth: 'min(97vw, calc(100dvh - 12.2rem))' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <span

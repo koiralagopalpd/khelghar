@@ -71,6 +71,17 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
   const [err, setErr] = useState('');
+  const [privateCallActive, setPrivateCallActive] = useState<boolean>(() => {
+    try {
+      const w = window as unknown as {
+        __gchautariCallActive?: boolean;
+        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+      };
+      return Boolean(w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.());
+    } catch {
+      return false;
+    }
+  });
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const localVadRef = useRef<LocalMicVadController | null>(null);
@@ -440,8 +451,78 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     return () => clearTimeout(t);
   }, [err]);
 
+  const forceDisableMicForPhoneCall = useCallback(() => {
+    localVadRef.current?.stop();
+    localVadRef.current = null;
+    setLocalSpeaking(false);
+    if (sfuSessionRef.current) {
+      void sfuSessionRef.current.unpublishTrackKind('audio').catch(() => {});
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (micOnRef.current) {
+      sendGameTableSignal(room.id, { type: 'room:mic-state', micOn: false });
+      setMicOn(false);
+      setErr('फोन कल चल्दैछ — खेलको माइक बन्द गरिएको छ।');
+    }
+    for (const [peerUid, entry] of pcsRef.current.entries()) {
+      if (!peerMicOn[peerUid]) {
+        sendSignal(peerUid, 'bye');
+        closePeer(peerUid);
+      } else {
+        syncManagedAudioTrack(entry, null, GROUP_VOICE_BITRATE_BPS, true);
+      }
+    }
+  }, [room.id, peerMicOn, sendSignal, closePeer]);
+
+  useEffect(() => {
+    const syncCallState = (active: boolean) => {
+      setPrivateCallActive(active);
+      if (active && (micOnRef.current || localStreamRef.current)) {
+        forceDisableMicForPhoneCall();
+      }
+    };
+    const onCallState = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ active?: boolean }>).detail;
+      const w = window as unknown as {
+        __gchautariCallActive?: boolean;
+        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+      };
+      const nextActive = Boolean(
+        detail?.active || w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.()
+      );
+      syncCallState(nextActive);
+    };
+    const onVisibility = () => {
+      const w = window as unknown as {
+        __gchautariCallActive?: boolean;
+        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+      };
+      syncCallState(Boolean(w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.()));
+    };
+    window.addEventListener('khelghar:call-state', onCallState);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('khelghar:call-state', onCallState);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [forceDisableMicForPhoneCall]);
+
   const toggleMic = async () => {
     if (micBusy) return;
+    if (!micOn) {
+      const w = window as unknown as {
+        __gchautariCallActive?: boolean;
+        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+      };
+      if (privateCallActive || w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.()) {
+        setErr('फोन कल चल्दैछ — पहिले कल सकाएर मात्र खेलको माइक अन गर्नुहोस्।');
+        triggerHaptic('light');
+        return;
+      }
+    }
     setMicBusy(true);
     setErr('');
     try {
@@ -600,16 +681,19 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
             type="button"
             disabled={micBusy}
             onClick={() => void toggleMic()}
+            title={privateCallActive ? 'फोन कल चल्दैछ — खेलको माइक बन्द छ' : undefined}
             className={`flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-xs font-bold shadow-xl backdrop-blur-sm transition ${
-              micOn
-                ? localSpeaking
-                  ? 'border-emerald-300 bg-emerald-400 text-slate-950 shadow-emerald-400/35'
-                  : 'border-emerald-400 bg-emerald-500 text-slate-950'
-                : 'border-emerald-400/40 bg-[#141E2B]/95 text-emerald-100 hover:bg-[#1B2A3C]'
+              privateCallActive
+                ? 'border-amber-400/40 bg-[#141E2B]/90 text-amber-200/80 opacity-80'
+                : micOn
+                  ? localSpeaking
+                    ? 'border-emerald-300 bg-emerald-400 text-slate-950 shadow-emerald-400/35'
+                    : 'border-emerald-400 bg-emerald-500 text-slate-950'
+                  : 'border-emerald-400/40 bg-[#141E2B]/95 text-emerald-100 hover:bg-[#1B2A3C]'
             }`}
           >
             {micOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-            <span>{micOn ? (localSpeaking ? 'बोल्दैछु' : 'टेबल माइक ON') : 'टेबल आवाज'}</span>
+            <span>{privateCallActive ? 'कलमा व्यस्त' : micOn ? (localSpeaking ? 'बोल्दैछु' : 'टेबल माइक ON') : 'टेबल आवाज'}</span>
             {activeSpeakerCount > 0 && (
               <span className="h-2 w-2 rounded-full bg-emerald-300 animate-ping" />
             )}

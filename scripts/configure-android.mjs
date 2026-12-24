@@ -144,6 +144,7 @@ const appComponents = [
     xml: `        <service
             android:name=".CallForegroundService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="phoneCall|microphone|camera" />`,
   },
   {
@@ -1986,6 +1987,11 @@ public class CallForegroundService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        // NEVER kill an active voice/video call or deactivate its audio routing when the user switches apps or clears recents!
+        if (NativeCallActivity.isCallActive()) {
+            super.onTaskRemoved(rootIntent);
+            return;
+        }
         releaseResources();
         stopForegroundSafely();
         stopSelf();
@@ -2150,6 +2156,29 @@ public final class CallAudioController {
         });
     }
 
+    private static volatile long lastUserRouteChangeMs = 0L;
+    private static volatile String lastTelecomRequestedRoute = "";
+    private static volatile long lastTelecomRequestMs = 0L;
+
+    public static void setVideoMode(Context context, boolean isVideo) {
+        if (context == null) return;
+        final Context ctx = context.getApplicationContext();
+        MAIN_HANDLER.post(() -> {
+            synchronized (LOCK) {
+                appContext = ctx;
+                videoCall = isVideo;
+                if (active) {
+                    refreshAvailableDevicesLocked();
+                    // Only let video mode auto-switch to speaker if user is in "auto" and NO headset is connected
+                    if ("auto".equals(preferredRoute) && !bluetoothAvailable && !wiredAvailable) {
+                        applyLocked(ctx, false);
+                    }
+                }
+            }
+            notifyStateChanged();
+        });
+    }
+
     public static void setRoute(Context context, String route) {
         setRouteInternal(context, route, false);
     }
@@ -2162,26 +2191,53 @@ public final class CallAudioController {
         if (context == null) return;
         final Context ctx = context.getApplicationContext();
         final String normalized = normalizeRoute(route);
+        final boolean[] shouldNotify = new boolean[] { false };
         MAIN_HANDLER.post(() -> {
             synchronized (LOCK) {
                 appContext = ctx;
                 if (audioManager == null) {
                     audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 }
-                preferredRoute = normalized;
-                if (active) {
-                    applyLocked(ctx, fromTelecom);
+                if (fromTelecom) {
+                    if (!active) return;
+                    refreshAvailableDevicesLocked();
+                    long now = System.currentTimeMillis();
+                    String desired = resolveDesiredRouteLocked();
+                    // Ignore stale/echoed Telecom callbacks that fight our explicit route or headset priority
+                    if (now - lastUserRouteChangeMs < 3500L && !normalized.equals(desired)) {
+                        return;
+                    }
+                    if ("auto".equals(preferredRoute) && (bluetoothAvailable || wiredAvailable)) {
+                        String expected = bluetoothAvailable ? "bluetooth" : "wired";
+                        if (!normalized.equals(expected)) {
+                            // Android Telecom sometimes announces speaker/earpiece transiently while routing to headset — ignore it
+                            return;
+                        }
+                    }
+                    if (!normalized.equals(activeRoute)) {
+                        activeRoute = normalized;
+                        shouldNotify[0] = true;
+                    }
+                    // Never call applyLocked(ctx, true) recursively from Telecom callback — that causes the 2-4s ping-pong loop!
+                    updateProximityWakeLockLocked(ctx);
+                } else {
+                    lastUserRouteChangeMs = System.currentTimeMillis();
+                    preferredRoute = normalized;
+                    if (active) {
+                        applyLocked(ctx, false);
+                    }
+                    shouldNotify[0] = true;
                 }
             }
-            notifyStateChanged();
+            if (shouldNotify[0]) notifyStateChanged();
         });
     }
 
     public static void setSpeakerCompatible(Context context, boolean isVideo, boolean speakerOn) {
-        setRoute(context, speakerOn ? "speaker" : "auto");
         synchronized (LOCK) {
             videoCall = isVideo;
         }
+        setRoute(context, speakerOn ? "speaker" : "auto");
     }
 
     public static void deactivate(Context context) {
@@ -2193,6 +2249,9 @@ public final class CallAudioController {
                 preferredRoute = "auto";
                 activeRoute = "earpiece";
                 interrupted = false;
+                lastUserRouteChangeMs = 0L;
+                lastTelecomRequestedRoute = "";
+                lastTelecomRequestMs = 0L;
                 releaseProximityWakeLockLocked();
                 unregisterCallbacksLocked();
                 if (audioManager == null && ctx != null) {
@@ -2322,15 +2381,20 @@ public final class CallAudioController {
         if (commDeviceListener == null && Build.VERSION.SDK_INT >= 31) {
             try {
                 AudioManager.OnCommunicationDeviceChangedListener l = device -> {
+                    boolean changed = false;
                     synchronized (LOCK) {
                         if (!active) return;
                         refreshAvailableDevicesLocked();
                         if (device != null) {
-                            activeRoute = routeForDeviceType(device.getType());
+                            String next = routeForDeviceType(device.getType());
+                            if (!next.equals(activeRoute)) {
+                                activeRoute = next;
+                                changed = true;
+                            }
                         }
                         updateProximityWakeLockLocked(ctx);
                     }
-                    notifyStateChanged();
+                    if (changed) notifyStateChanged();
                 };
                 audioManager.addOnCommunicationDeviceChangedListener(ctx.getMainExecutor(), l);
                 commDeviceListener = l;
@@ -2361,27 +2425,44 @@ public final class CallAudioController {
     }
 
     private static void onDevicesChanged(boolean added) {
+        boolean shouldNotify = false;
         synchronized (LOCK) {
             if (!active || appContext == null) return;
             boolean prevBt = bluetoothAvailable;
             boolean prevWired = wiredAvailable;
+            String prevRoute = activeRoute;
             refreshAvailableDevicesLocked();
             if (added) {
-                if (!prevBt && bluetoothAvailable && !"speaker".equals(preferredRoute)) {
+                // Always switch to newly connected Bluetooth or wired headset (WhatsApp/Messenger behavior)
+                if (!prevBt && bluetoothAvailable) {
                     preferredRoute = "bluetooth";
-                } else if (!prevWired && wiredAvailable && !"speaker".equals(preferredRoute) && !"bluetooth".equals(preferredRoute)) {
+                    lastUserRouteChangeMs = System.currentTimeMillis();
+                    shouldNotify = true;
+                } else if (!prevWired && wiredAvailable && !bluetoothAvailable) {
                     preferredRoute = "wired";
+                    lastUserRouteChangeMs = System.currentTimeMillis();
+                    shouldNotify = true;
+                } else if ("auto".equals(preferredRoute)) {
+                    shouldNotify = true;
                 }
             } else {
                 if ("bluetooth".equals(preferredRoute) && !bluetoothAvailable) {
                     preferredRoute = "auto";
+                    shouldNotify = true;
                 } else if ("wired".equals(preferredRoute) && !wiredAvailable) {
                     preferredRoute = "auto";
+                    shouldNotify = true;
+                } else if (prevBt != bluetoothAvailable || prevWired != wiredAvailable) {
+                    shouldNotify = true;
                 }
             }
-            applyLocked(appContext);
+            if (shouldNotify) {
+                applyLocked(appContext, false);
+            } else if (!prevRoute.equals(activeRoute)) {
+                shouldNotify = true;
+            }
         }
-        notifyStateChanged();
+        if (shouldNotify) notifyStateChanged();
     }
 
     private static boolean isBluetoothCommType(int type) {
@@ -2481,7 +2562,12 @@ public final class CallAudioController {
         String desired = resolveDesiredRouteLocked();
 
         if (!fromTelecom) {
-            TelecomCallManager.requestAudioRoute(desired);
+            long now = System.currentTimeMillis();
+            if (!desired.equals(lastTelecomRequestedRoute) || (now - lastTelecomRequestMs) > 1200L) {
+                lastTelecomRequestedRoute = desired;
+                lastTelecomRequestMs = now;
+                TelecomCallManager.requestAudioRoute(desired);
+            }
         }
 
         try {
@@ -2494,6 +2580,14 @@ public final class CallAudioController {
         if (Build.VERSION.SDK_INT >= 31) {
             AudioDeviceInfo target = findCommunicationDeviceLocked(desired);
             if (target != null) {
+                AudioDeviceInfo current = null;
+                try { current = audioManager.getCommunicationDevice(); } catch (Throwable ignored) {}
+                if (current != null && current.getId() == target.getId()) {
+                    // Already routed to exact hardware device — skip redundant switch to prevent glitches
+                    activeRoute = routeForDeviceType(current.getType());
+                    updateProximityWakeLockLocked(ctx);
+                    return;
+                }
                 try {
                     boolean ok = audioManager.setCommunicationDevice(target);
                     if (ok) {
@@ -5021,6 +5115,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onAudioRouteChanged(String stateJson) {
                 dispatchNativeEvent("khelghar:audio-route-changed", stateJson);
+                NativeCallActivity.onAudioRouteChanged(stateJson);
             }
 
             @Override
@@ -6139,11 +6234,35 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean isNativeCallActive() {
+            return NativeCallActivity.isCallActive();
+        }
+
+        @JavascriptInterface
+        public String getNativeCallStateJson() {
+            return NativeCallActivity.getActiveCallStateJson();
+        }
+
+        @JavascriptInterface
         public boolean startNativeCall(final String configJson) {
             try {
                 suppressNextPiP = true;
                 suppressPiPUntilMs = System.currentTimeMillis() + 3500L;
                 updatePictureInPictureParams();
+                String prePeerName = "साथी";
+                boolean preIsVideo = false;
+                try {
+                    if (configJson != null && !configJson.isEmpty()) {
+                        JSONObject cfg = new JSONObject(configJson);
+                        String pn = cfg.optString("peerName", "").trim();
+                        if (!pn.isEmpty()) prePeerName = pn;
+                        preIsVideo = "video".equalsIgnoreCase(cfg.optString("mode", "audio"));
+                    }
+                } catch (Throwable ignored) {}
+                // Immediately start the foreground call service before opening NativeCallActivity so OS never kills the process mid-launch
+                try {
+                    CallForegroundService.start(getApplicationContext(), prePeerName, preIsVideo);
+                } catch (Throwable ignored) {}
                 runOnUiThread(() -> {
                     try {
                         Intent intent = new Intent(MainActivity.this, NativeCallActivity.class);

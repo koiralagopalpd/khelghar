@@ -478,6 +478,24 @@ export class GameRoomHub {
       }
       return Response.json({ok:true});
     }
+    if (url.pathname === "/call/check-reverse-offer" && request.method === "POST") {
+      const body=await request.json().catch(()=>({})) as any;
+      const uid=String(body.uid||"");
+      const fromUid=String(body.fromUid||"");
+      const now=Date.now();
+      if(!uid||!fromUid) return Response.json({found:false,offerEvent:null});
+      const key="callInbox:"+uid;
+      const queue=await this.state.storage.get<any[]>(key)||[];
+      let found:any=null;
+      for(let i=queue.length-1;i>=0;i--){
+        const item=queue[i];
+        if(item&&item.signalType==="offer"&&String(item.fromUid||"")===fromUid&&(now-Number(item.createdAt||0))<25000){
+          found=item;
+          break;
+        }
+      }
+      return Response.json({found:Boolean(found),offerEvent:found});
+    }
     if (url.pathname === "/call/poll" && request.method === "GET") {
       const reqUrl=new URL(request.url);
       const uid=reqUrl.searchParams.get("uid")||"";

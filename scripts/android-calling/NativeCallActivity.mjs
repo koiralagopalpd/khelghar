@@ -52,6 +52,9 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -134,6 +137,35 @@ public class NativeCallActivity extends AppCompatActivity {
 
     public static boolean isCallActive() {
         return activeInstance != null && !activeCallIdStatic.isEmpty() && !activeInstance.isFinishing();
+    }
+
+    public static String getActiveCallStateJson() {
+        NativeCallActivity inst = activeInstance;
+        JSONObject o = new JSONObject();
+        try {
+            boolean active = inst != null && !activeCallIdStatic.isEmpty() && !inst.isFinishing() && !inst.ending;
+            o.put("active", active);
+            if (active) {
+                o.put("callId", inst.callId);
+                o.put("peerUid", inst.peerUid);
+                o.put("peerName", inst.peerName);
+                o.put("mode", inst.mode);
+                o.put("role", inst.role);
+                o.put("muted", inst.muted);
+                o.put("speakerOn", inst.speakerOn);
+                o.put("activeRoute", inst.activeAudioRoute);
+                o.put("connected", inst.connected);
+                o.put("startedAt", inst.connectedAtMs);
+                o.put("phase", inst.callPhase.name());
+            }
+        } catch (Throwable ignored) {}
+        return o.toString();
+    }
+
+    public static void onAudioRouteChanged(String stateJson) {
+        NativeCallActivity inst = activeInstance;
+        if (inst == null || inst.isFinishing() || stateJson == null || stateJson.isEmpty()) return;
+        inst.runOnUiThread(() -> inst.syncAudioStateFromJson(stateJson));
     }
 
     public static void bringToFront(Context ctx) {
@@ -254,6 +286,9 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean localHeld = false;
     private boolean peerHeld = false;
     private boolean speakerOn = false;
+    private String activeAudioRoute = "earpiece";
+    private boolean bluetoothAvail = false;
+    private boolean wiredAvail = false;
     private boolean cameraOff = false;
     private boolean peerCameraOff = false;
     private boolean frontCamera = true;
@@ -263,6 +298,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean ending = false;
     private boolean launchingScreenShare = false;
     private boolean peerRinging = false;
+    private boolean peerAnswered = false;
     private long connectedAtMs = 0L;
     private int iceRestartAttempts = 0;
     private long lastRecoveryAtMs = 0L;
@@ -368,6 +404,12 @@ public class NativeCallActivity extends AppCompatActivity {
     private float pipStartMarginX = 0f;
     private float pipStartMarginY = 0f;
     private boolean pipMoved = false;
+    private int insetTopPx = 0;
+    private int insetBottomPx = 0;
+    private int insetLeftPx = 0;
+    private int insetRightPx = 0;
+    private int dockButtonStripHeightPx = 0;
+    private LinearLayout bottomDockPill;
 
     private ActivityResultLauncher<Intent> screenCaptureLauncher;
     private Intent pendingScreenIntent = null;
@@ -409,7 +451,13 @@ public class NativeCallActivity extends AppCompatActivity {
         }
         activeInstance = this;
         activeCallIdStatic = callId;
-        speakerOn = "video".equals(mode);
+        // Never force speakerphone when wired/Bluetooth headphones are connected.
+        // Pass "auto" to CallAudioController so priority is: Bluetooth -> Wired -> (video ? speaker : earpiece).
+        if ("callee".equals(role)) {
+            try { IncomingCallHelper.stopRingingOnly(); } catch (Throwable ignored) {}
+        }
+        speakerOn = false;
+        activeAudioRoute = "auto";
         cameraOff = !"video".equals(mode);
 
         buildUi();
@@ -420,7 +468,8 @@ public class NativeCallActivity extends AppCompatActivity {
         emitState("starting", "native_ready");
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
         CallForegroundService.start(getApplicationContext(), peerName, "video".equals(mode));
-        CallAudioController.activate(getApplicationContext(), "video".equals(mode), speakerOn ? "speaker" : "auto");
+        CallAudioController.activate(getApplicationContext(), "video".equals(mode), "auto");
+        syncAudioStateFromJson(CallAudioController.getStateJson(getApplicationContext()));
         registerNetworkChangeCallback();
 
         if (hasRequiredPermissions()) {
@@ -750,6 +799,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private void buildUi() {
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.parseColor("#0E141B"));
+        rootLayout.setOnClickListener(v -> toggleControlsVisibility());
 
         // Remote full-screen hardware video renderer
         remoteRenderer = new SurfaceViewRenderer(this);
@@ -758,12 +808,14 @@ public class NativeCallActivity extends AppCompatActivity {
         );
         rootLayout.addView(remoteRenderer, remoteLp);
         remoteRenderer.setVisibility(View.GONE);
+        remoteRenderer.setClickable(true);
         remoteRenderer.setOnClickListener(v -> toggleControlsVisibility());
 
         // Audio / waiting avatar stage
         avatarCenter = new LinearLayout(this);
         avatarCenter.setOrientation(LinearLayout.VERTICAL);
         avatarCenter.setGravity(Gravity.CENTER);
+        avatarCenter.setClickable(true);
         avatarCenter.setOnClickListener(v -> toggleControlsVisibility());
 
         FrameLayout avatarCircle = new FrameLayout(this);
@@ -799,14 +851,15 @@ public class NativeCallActivity extends AppCompatActivity {
 
         rootLayout.addView(avatarCenter, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Top overlay bar
+        // Top overlay bar (padding dynamically adjusted via WindowInsetsCompat)
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(14), dp(40), dp(14), dp(14));
+        insetTopPx = dp(32);
+        topBar.setPadding(dp(14), insetTopPx + dp(10), dp(14), dp(16));
         GradientDrawable topGrad = new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[] { Color.parseColor("#B8070B10"), Color.parseColor("#00070B10") }
+            new int[] { Color.parseColor("#CC070B10"), Color.parseColor("#55070B10"), Color.parseColor("#00070B10") }
         );
         topBar.setBackground(topGrad);
 
@@ -929,56 +982,143 @@ public class NativeCallActivity extends AppCompatActivity {
         localPipCard.setVisibility("video".equals(mode) ? View.VISIBLE : View.GONE);
         attachPipDrag(localPipCard);
 
-        // Bottom control dock
+        // Bottom control dock (responsive sizing + WindowInsetsCompat nav-bar clearance)
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(dp(12), dp(12), dp(12), dp(28));
+        insetBottomPx = dp(24);
+        bottomBar.setPadding(dp(10), dp(12), dp(10), insetBottomPx + dp(10));
         GradientDrawable botGrad = new GradientDrawable(
             GradientDrawable.Orientation.BOTTOM_TOP,
-            new int[] { Color.parseColor("#CC070B10"), Color.parseColor("#00070B10") }
+            new int[] { Color.parseColor("#D9070B10"), Color.parseColor("#66070B10"), Color.parseColor("#00070B10") }
         );
         bottomBar.setBackground(botGrad);
 
-        btnMute = createCircleIconButton("mic", 52, "#33FFFFFF", "#FFFFFF");
-        btnMute.setOnClickListener(v -> toggleMute());
+        bottomDockPill = new LinearLayout(this);
+        bottomDockPill.setOrientation(LinearLayout.HORIZONTAL);
+        bottomDockPill.setGravity(Gravity.CENTER);
+        bottomDockPill.setBackground(roundBgStroke("#B30B1220", "#29FFFFFF", 1f, 34f));
 
-        btnSpeaker = createCircleIconButton("speaker", 52, "#33FFFFFF", "#FFFFFF");
-        btnSpeaker.setOnClickListener(v -> toggleSpeaker());
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float screenWidthDp = (dm != null && dm.density > 0f) ? (dm.widthPixels / dm.density) : 360f;
+        // Budget for 6 buttons + inner margins + outer screen margins on phones from 320dp to tablets
+        float usableDp = Math.max(292f, Math.min(440f, screenWidthDp - 24f));
+        int sideMarginDp = usableDp < 350f ? 3 : 5;
+        int pillPadH = usableDp < 350f ? 6 : 10;
+        int pillPadV = 8;
+        // Total margin space = 12 * sideMarginDp + 2 * pillPadH
+        float availForBtns = usableDp - (12f * sideMarginDp) - (2f * pillPadH);
+        int baseSizeDp = Math.max(40, Math.min(50, (int) Math.floor((availForBtns - 8f) / 6f)));
+        int flipSizeDp = Math.max(38, baseSizeDp - 2);
+        int hangupSizeDp = Math.max(44, Math.min(56, baseSizeDp + 4));
+        dockButtonStripHeightPx = dp(hangupSizeDp + pillPadV * 2 + 24);
+        bottomDockPill.setPadding(dp(pillPadH), dp(pillPadV), dp(pillPadH), dp(pillPadV));
 
-        btnCamera = createCircleIconButton("cam", 52, "#33FFFFFF", "#FFFFFF");
-        btnCamera.setOnClickListener(v -> toggleCamera());
+        btnMute = createCircleIconButton("mic", baseSizeDp, "#33FFFFFF", "#FFFFFF");
+        btnMute.setOnClickListener(v -> {
+            toggleMute();
+            if (controlsVisible && "video".equals(mode) && connected) scheduleControlsAutoHide();
+        });
 
-        btnFlip = createCircleIconButton("flip", 48, "#33FFFFFF", "#FFFFFF");
-        btnFlip.setOnClickListener(v -> flipCamera());
+        btnSpeaker = createCircleIconButton("speaker", baseSizeDp, "#33FFFFFF", "#FFFFFF");
+        btnSpeaker.setOnClickListener(v -> {
+            toggleSpeaker();
+            if (controlsVisible && "video".equals(mode) && connected) scheduleControlsAutoHide();
+        });
 
-        btnScreen = createCircleIconButton("screen", 52, "#33FFFFFF", "#FFFFFF");
-        btnScreen.setOnClickListener(v -> toggleScreenShare());
+        btnCamera = createCircleIconButton("cam", baseSizeDp, "#33FFFFFF", "#FFFFFF");
+        btnCamera.setOnClickListener(v -> {
+            toggleCamera();
+            if (controlsVisible && "video".equals(mode) && connected) scheduleControlsAutoHide();
+        });
 
-        btnHangup = createCircleIconButton("hangup", 58, "#EF4444", "#FFFFFF");
+        btnFlip = createCircleIconButton("flip", flipSizeDp, "#33FFFFFF", "#FFFFFF");
+        btnFlip.setOnClickListener(v -> {
+            flipCamera();
+            if (controlsVisible && "video".equals(mode) && connected) scheduleControlsAutoHide();
+        });
+
+        btnScreen = createCircleIconButton("screen", baseSizeDp, "#33FFFFFF", "#FFFFFF");
+        btnScreen.setOnClickListener(v -> {
+            toggleScreenShare();
+            if (controlsVisible && "video".equals(mode) && connected) scheduleControlsAutoHide();
+        });
+
+        btnHangup = createCircleIconButton("hangup", hangupSizeDp, "#EF4444", "#FFFFFF");
         btnHangup.setOnClickListener(v -> {
             emitSignal("end", null, connected ? "hangup" : "cancelled");
             finishCallInternal(false, "hangup");
         });
 
-        addControlBtn(btnMute, 52, 6);
-        addControlBtn(btnSpeaker, 52, 6);
-        addControlBtn(btnCamera, 52, 6);
-        addControlBtn(btnFlip, 48, 6);
-        addControlBtn(btnScreen, 52, 6);
-        addControlBtn(btnHangup, 58, 6);
+        addControlBtn(btnMute, baseSizeDp, sideMarginDp);
+        addControlBtn(btnSpeaker, baseSizeDp, sideMarginDp);
+        addControlBtn(btnCamera, baseSizeDp, sideMarginDp);
+        addControlBtn(btnFlip, flipSizeDp, sideMarginDp);
+        addControlBtn(btnScreen, baseSizeDp, sideMarginDp);
+        addControlBtn(btnHangup, hangupSizeDp, sideMarginDp);
+
+        bottomBar.addView(bottomDockPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         rootLayout.addView(bottomBar, botLp);
 
+        // Apply real Android system bar / cutout / 3-button navigation bar insets
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout, (v, windowInsets) -> {
+            Insets sys = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            insetTopPx = Math.max(sys.top, dp(12));
+            insetBottomPx = Math.max(sys.bottom, dp(10));
+            insetLeftPx = Math.max(sys.left, 0);
+            insetRightPx = Math.max(sys.right, 0);
+            applySystemInsetsLayout();
+            return windowInsets;
+        });
+
         setContentView(rootLayout);
+        ViewCompat.requestApplyInsets(rootLayout);
+    }
+
+    private void applySystemInsetsLayout() {
+        if (topBar != null) {
+            topBar.setPadding(insetLeftPx + dp(14), insetTopPx + dp(8), insetRightPx + dp(14), dp(14));
+        }
+        if (bottomBar != null) {
+            bottomBar.setPadding(insetLeftPx + dp(8), dp(10), insetRightPx + dp(8), insetBottomPx + dp(12));
+        }
+        if (waitingBanner != null && waitingBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams wlp = (FrameLayout.LayoutParams) waitingBanner.getLayoutParams();
+            wlp.topMargin = insetTopPx + dp(68);
+            wlp.leftMargin = insetLeftPx + dp(14);
+            wlp.rightMargin = insetRightPx + dp(14);
+            waitingBanner.setLayoutParams(wlp);
+        }
+        if (noticeBanner != null && noticeBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams nlp = (FrameLayout.LayoutParams) noticeBanner.getLayoutParams();
+            nlp.topMargin = insetTopPx + dp(72);
+            nlp.leftMargin = insetLeftPx + dp(18);
+            nlp.rightMargin = insetRightPx + dp(18);
+            noticeBanner.setLayoutParams(nlp);
+        }
+        if (localPipCard != null && localPipCard.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) localPipCard.getLayoutParams();
+            int minBottom = insetBottomPx + Math.max(dockButtonStripHeightPx, dp(88));
+            if (plp.bottomMargin < minBottom) {
+                plp.bottomMargin = minBottom;
+            }
+            int minRight = insetRightPx + dp(14);
+            if (plp.rightMargin < minRight) {
+                plp.rightMargin = minRight;
+            }
+            localPipCard.setLayoutParams(plp);
+        }
     }
 
     private void addControlBtn(View v, int sizeDp, int marginDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
         lp.leftMargin = dp(marginDp);
         lp.rightMargin = dp(marginDp);
-        bottomBar.addView(v, lp);
+        bottomDockPill.addView(v, lp);
     }
 
     private void attachPipDrag(View pip) {
@@ -996,10 +1136,11 @@ public class NativeCallActivity extends AppCompatActivity {
                 float dx = ev.getRawX() - pipDragStartX;
                 float dy = ev.getRawY() - pipDragStartY;
                 if (Math.hypot(dx, dy) > dp(6)) pipMoved = true;
-                int maxRight = Math.max(dp(10), rootLayout.getWidth() - v.getWidth() - dp(10));
-                int maxBottom = Math.max(dp(96), rootLayout.getHeight() - v.getHeight() - dp(96));
-                int nextRight = Math.max(dp(8), Math.min(maxRight, Math.round(pipStartMarginX - dx)));
-                int nextBottom = Math.max(dp(96), Math.min(maxBottom, Math.round(pipStartMarginY - dy)));
+                int minBottom = insetBottomPx + dp(20);
+                int maxBottom = Math.max(minBottom, rootLayout.getHeight() - v.getHeight() - insetTopPx - dp(72));
+                int maxRight = Math.max(insetRightPx + dp(10), rootLayout.getWidth() - v.getWidth() - insetLeftPx - dp(10));
+                int nextRight = Math.max(insetRightPx + dp(8), Math.min(maxRight, Math.round(pipStartMarginX - dx)));
+                int nextBottom = Math.max(minBottom, Math.min(maxBottom, Math.round(pipStartMarginY - dy)));
                 lp.rightMargin = nextRight;
                 lp.bottomMargin = nextBottom;
                 v.setLayoutParams(lp);
@@ -1008,8 +1149,8 @@ public class NativeCallActivity extends AppCompatActivity {
                 if (!pipMoved) {
                     flipCamera();
                 } else {
-                    int maxRight = Math.max(dp(16), rootLayout.getWidth() - v.getWidth() - dp(16));
-                    int snapRight = (lp.rightMargin > maxRight / 2) ? maxRight : dp(16);
+                    int maxRight = Math.max(insetRightPx + dp(14), rootLayout.getWidth() - v.getWidth() - insetLeftPx - dp(14));
+                    int snapRight = (lp.rightMargin > maxRight / 2) ? maxRight : (insetRightPx + dp(14));
                     lp.rightMargin = snapRight;
                     v.setLayoutParams(lp);
                 }
@@ -1022,8 +1163,25 @@ public class NativeCallActivity extends AppCompatActivity {
     private void toggleControlsVisibility() {
         if (inPiP) return;
         controlsVisible = !controlsVisible;
-        topBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
-        bottomBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+        if (controlsHideRunnable != null) {
+            mainHandler.removeCallbacks(controlsHideRunnable);
+            controlsHideRunnable = null;
+        }
+        int vis = controlsVisible ? View.VISIBLE : View.GONE;
+        topBar.setVisibility(vis);
+        bottomBar.setVisibility(vis);
+        if (!controlsVisible && noticeBanner != null && !waitingCallId.isEmpty()) {
+            // Keep waiting banner visible if another call is ringing
+        }
+        // Keep local PiP visible gently above nav bar when controls are hidden during video call
+        if (localPipCard != null && localPipCard.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) localPipCard.getLayoutParams();
+            int targetBottom = controlsVisible
+                ? (insetBottomPx + Math.max(dockButtonStripHeightPx, dp(88)))
+                : (insetBottomPx + dp(18));
+            plp.bottomMargin = targetBottom;
+            localPipCard.setLayoutParams(plp);
+        }
         if (controlsVisible && "video".equals(mode) && connected) {
             scheduleControlsAutoHide();
         }
@@ -1036,6 +1194,11 @@ public class NativeCallActivity extends AppCompatActivity {
                 controlsVisible = false;
                 topBar.setVisibility(View.GONE);
                 bottomBar.setVisibility(View.GONE);
+                if (localPipCard != null && localPipCard.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) localPipCard.getLayoutParams();
+                    plp.bottomMargin = insetBottomPx + dp(18);
+                    localPipCard.setLayoutParams(plp);
+                }
             }
         };
         mainHandler.postDelayed(controlsHideRunnable, 4500L);
@@ -1059,7 +1222,12 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void updateControlsUi() {
         updateIconBtn(btnMute, muted ? "mic_off" : "mic", muted ? "#FFFFFF" : "#33FFFFFF", muted ? "#0F172A" : "#FFFFFF");
-        updateIconBtn(btnSpeaker, speakerOn ? "speaker" : "earpiece", speakerOn ? "#10B981" : "#33FFFFFF", "#FFFFFF");
+        boolean isBt = "bluetooth".equals(activeAudioRoute);
+        boolean isWired = "wired".equals(activeAudioRoute);
+        boolean isSpk = "speaker".equals(activeAudioRoute) && !isBt && !isWired;
+        String spkIcon = isBt ? "bluetooth" : (isWired ? "headset" : (isSpk ? "speaker" : "earpiece"));
+        String spkBg = (isBt || isWired) ? "#2563EB" : (isSpk ? "#10B981" : "#33FFFFFF");
+        updateIconBtn(btnSpeaker, spkIcon, spkBg, "#FFFFFF");
         updateIconBtn(btnCamera, cameraOff ? "cam_off" : "cam", cameraOff ? "#FFFFFF" : "#33FFFFFF", cameraOff ? "#0F172A" : "#FFFFFF");
         updateIconBtn(btnScreen, screenSharing ? "screen_off" : "screen", screenSharing ? "#10B981" : "#33FFFFFF", "#FFFFFF");
         if (btnHold != null) {
@@ -1268,17 +1436,39 @@ public class NativeCallActivity extends AppCompatActivity {
 
             @Override
             public void onAddTrack(RtpReceiver receiver, MediaStream[] mediaStreams) {
-                if (receiver != null && receiver.track() instanceof VideoTrack) {
+                if (receiver == null || receiver.track() == null) return;
+                if (receiver.track() instanceof VideoTrack) {
                     final VideoTrack vt = (VideoTrack) receiver.track();
-                    mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                    mainHandler.post(() -> {
+                        peerAnswered = true;
+                        stopOutgoingRingback();
+                        attachRemoteVideoTrack(vt);
+                    });
+                } else if (receiver.track() instanceof org.webrtc.AudioTrack) {
+                    try { receiver.track().setEnabled(true); } catch (Throwable ignored) {}
+                    mainHandler.post(() -> {
+                        peerAnswered = true;
+                        stopOutgoingRingback();
+                    });
                 }
             }
 
             @Override
             public void onTrack(RtpTransceiver transceiver) {
-                if (transceiver != null && transceiver.getReceiver() != null && transceiver.getReceiver().track() instanceof VideoTrack) {
+                if (transceiver == null || transceiver.getReceiver() == null || transceiver.getReceiver().track() == null) return;
+                if (transceiver.getReceiver().track() instanceof VideoTrack) {
                     final VideoTrack vt = (VideoTrack) transceiver.getReceiver().track();
-                    mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                    mainHandler.post(() -> {
+                        peerAnswered = true;
+                        stopOutgoingRingback();
+                        attachRemoteVideoTrack(vt);
+                    });
+                } else if (transceiver.getReceiver().track() instanceof org.webrtc.AudioTrack) {
+                    try { transceiver.getReceiver().track().setEnabled(true); } catch (Throwable ignored) {}
+                    mainHandler.post(() -> {
+                        peerAnswered = true;
+                        stopOutgoingRingback();
+                    });
                 }
             }
         });
@@ -1404,6 +1594,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private void applyLocalHold(boolean held, boolean notifyPeer) {
         if (ending || localHeld == held) return;
         localHeld = held;
+        if (held) stopOutgoingRingback();
         if (localAudioTrack != null) localAudioTrack.setEnabled(!muted && !localHeld);
         if (localVideoTrack != null) {
             localVideoTrack.setEnabled(!localHeld && (("video".equals(mode) && !cameraOff) || screenSharing));
@@ -1420,31 +1611,59 @@ public class NativeCallActivity extends AppCompatActivity {
         updateControlsUi();
     }
 
+    private void syncAudioStateFromJson(String json) {
+        if (json == null || json.isEmpty()) return;
+        try {
+            JSONObject st = new JSONObject(json);
+            String nextRoute = st.optString("activeRoute", activeAudioRoute);
+            bluetoothAvail = st.optBoolean("bluetoothAvailable", bluetoothAvail);
+            wiredAvail = st.optBoolean("wiredAvailable", wiredAvail);
+            if (nextRoute != null && !nextRoute.isEmpty()) {
+                activeAudioRoute = nextRoute;
+            }
+            speakerOn = "speaker".equals(activeAudioRoute) && !st.optBoolean("interrupted", false);
+            if (btnSpeaker != null) updateControlsUi();
+        } catch (Throwable t) {
+            logCallWarn("syncAudioStateFromJson", t);
+        }
+    }
+
     private void toggleSpeaker() {
         if (btnSpeaker != null) btnSpeaker.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         try {
             JSONObject st = new JSONObject(CallAudioController.getStateJson(getApplicationContext()));
             boolean btAvail = st.optBoolean("bluetoothAvailable", false);
-            String activeRoute = st.optString("activeRoute", speakerOn ? "speaker" : "earpiece");
+            boolean wAvail = st.optBoolean("wiredAvailable", false);
+            String curRoute = st.optString("activeRoute", activeAudioRoute);
             String nextRoute;
-            if (btAvail) {
-                if ("bluetooth".equals(activeRoute)) {
-                    nextRoute = "speaker";
-                } else if ("speaker".equals(activeRoute)) {
-                    nextRoute = "earpiece";
-                } else {
-                    nextRoute = "bluetooth";
-                }
+            if (btAvail && wAvail) {
+                if ("bluetooth".equals(curRoute)) nextRoute = "wired";
+                else if ("wired".equals(curRoute)) nextRoute = "speaker";
+                else if ("speaker".equals(curRoute)) nextRoute = "earpiece";
+                else nextRoute = "bluetooth";
+            } else if (btAvail) {
+                if ("bluetooth".equals(curRoute)) nextRoute = "speaker";
+                else if ("speaker".equals(curRoute)) nextRoute = "earpiece";
+                else nextRoute = "bluetooth";
+            } else if (wAvail) {
+                if ("wired".equals(curRoute)) nextRoute = "speaker";
+                else nextRoute = "wired";
             } else {
-                nextRoute = "speaker".equals(activeRoute) ? "earpiece" : "speaker";
+                nextRoute = "speaker".equals(curRoute) ? "earpiece" : "speaker";
             }
+            activeAudioRoute = nextRoute;
             speakerOn = "speaker".equals(nextRoute);
             CallAudioController.setRoute(getApplicationContext(), nextRoute);
-            String label = "bluetooth".equals(nextRoute) ? "Bluetooth" : ("speaker".equals(nextRoute) ? "Speaker" : "Earpiece");
+            String label = "bluetooth".equals(nextRoute)
+                ? "Bluetooth"
+                : ("wired".equals(nextRoute)
+                    ? "Headset"
+                    : ("speaker".equals(nextRoute) ? "Speaker" : "Earpiece"));
             showNotice("अडियो: " + label);
         } catch (Throwable ignored) {
             speakerOn = !speakerOn;
-            CallAudioController.setRoute(getApplicationContext(), speakerOn ? "speaker" : "earpiece");
+            activeAudioRoute = speakerOn ? "speaker" : "earpiece";
+            CallAudioController.setRoute(getApplicationContext(), activeAudioRoute);
         }
         updateControlsUi();
     }
@@ -1453,10 +1672,8 @@ public class NativeCallActivity extends AppCompatActivity {
         cameraOff = false;
         if (!"video".equals(mode)) {
             mode = "video";
-            if (!speakerOn) {
-                speakerOn = true;
-                CallAudioController.setRoute(getApplicationContext(), "speaker");
-            }
+            // Respect connected Bluetooth or wired headphones when upgrading audio -> video
+            CallAudioController.setVideoMode(getApplicationContext(), true);
         }
         if (cameraCapturer == null && eglBase != null && localVideoSource != null) {
             startCameraCaptureInternal(frontCamera);
@@ -1657,6 +1874,7 @@ public class NativeCallActivity extends AppCompatActivity {
         }
         if (connected) return;
         connected = true;
+        peerAnswered = true;
         connectedAtMs = System.currentTimeMillis();
         iceRestartAttempts = 0;
         transitionPhase(CallPhase.CONNECTED, "connected");
@@ -1977,18 +2195,34 @@ public class NativeCallActivity extends AppCompatActivity {
                     if (receiver == null || receiver.track() == null) return;
                     if (receiver.track() instanceof VideoTrack) {
                         final VideoTrack vt = (VideoTrack) receiver.track();
-                        mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                        mainHandler.post(() -> {
+                            peerAnswered = true;
+                            stopOutgoingRingback();
+                            attachRemoteVideoTrack(vt);
+                        });
                     } else if (receiver.track() instanceof org.webrtc.AudioTrack) {
                         try { receiver.track().setEnabled(true); } catch (Throwable ignored) {}
+                        mainHandler.post(() -> {
+                            peerAnswered = true;
+                            stopOutgoingRingback();
+                        });
                     }
                 }
                 @Override public void onTrack(RtpTransceiver transceiver) {
                     if (transceiver == null || transceiver.getReceiver() == null || transceiver.getReceiver().track() == null) return;
                     if (transceiver.getReceiver().track() instanceof VideoTrack) {
                         final VideoTrack vt = (VideoTrack) transceiver.getReceiver().track();
-                        mainHandler.post(() -> attachRemoteVideoTrack(vt));
+                        mainHandler.post(() -> {
+                            peerAnswered = true;
+                            stopOutgoingRingback();
+                            attachRemoteVideoTrack(vt);
+                        });
                     } else if (transceiver.getReceiver().track() instanceof org.webrtc.AudioTrack) {
                         try { transceiver.getReceiver().track().setEnabled(true); } catch (Throwable ignored) {}
+                        mainHandler.post(() -> {
+                            peerAnswered = true;
+                            stopOutgoingRingback();
+                        });
                     }
                 }
             });
@@ -2413,7 +2647,7 @@ public class NativeCallActivity extends AppCompatActivity {
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - lastRecoveryAtMs < 4000L || iceRestartAttempts >= 6) return;
+        if (now - lastRecoveryAtMs < 4000L || iceRestartAttempts >= 10) return;
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
         long delayMs = immediate ? 250L : ("callee".equals(role) && iceRestartAttempts == 0 ? 3200L : 1800L);
         recoveryRunnable = () -> {
@@ -2744,6 +2978,7 @@ public class NativeCallActivity extends AppCompatActivity {
             if (!sigCallId.isEmpty() && !sigCallId.equals(callId)) return;
             String type = msg.optString("type", "");
             if ("ringing".equals(type)) {
+                if (peerAnswered || connected) return;
                 peerRinging = true;
                 if (!connected && topStatusText != null) {
                     topStatusText.setText("घण्टी बज्दैछ…");
@@ -2785,6 +3020,8 @@ public class NativeCallActivity extends AppCompatActivity {
                 return;
             }
             if ("sfu_tracks".equals(type)) {
+                peerAnswered = true;
+                stopOutgoingRingback();
                 JSONObject p = msg.optJSONObject("payload");
                 if (p != null && sfuEnabled) {
                     subscribeToRemoteSfuTracks(p);
@@ -2803,6 +3040,8 @@ public class NativeCallActivity extends AppCompatActivity {
                 return;
             }
             if ("answer".equals(type) && peerConnection != null) {
+                peerAnswered = true;
+                stopOutgoingRingback();
                 final PeerConnection pc = peerConnection;
                 if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
                     return;
@@ -2926,12 +3165,30 @@ public class NativeCallActivity extends AppCompatActivity {
                         mainHandler.post(() -> {
                             if (ending) return;
                             if (res.status >= 200 && res.status < 300) {
+                                String glareResolved = res.data.optString("glareResolved", "");
+                                if ("accept_peer".equals(glareResolved)) {
+                                    JSONObject peerOffer = res.data.optJSONObject("peerOffer");
+                                    if (peerOffer != null) {
+                                        stopOutgoingRingback();
+                                        try {
+                                            JSONObject ev = new JSONObject();
+                                            ev.put("callId", callId);
+                                            ev.put("peerUid", peerUid);
+                                            ev.put("state", "glare_switch");
+                                            ev.put("mode", mode);
+                                            ev.put("peerOffer", peerOffer);
+                                            MainActivity.emitFromNativeCall("khelghar:native-call-state", ev.toString());
+                                        } catch (Throwable t) { logCallWarn("emitGlareSwitch", t); }
+                                        finishCallInternal(false, "glare_merged");
+                                        return;
+                                    }
+                                }
                                 boolean recipientOnline = res.data.optBoolean("recipientOnline", true);
                                 String ringMode = res.data.optString("ringMode", "");
                                 if (!recipientOnline) {
                                     showNotice("साथी अहिले अफलाइन हुनुहुन्छ।");
                                     finishCallInternal(false, "offline");
-                                } else if ("live".equals(ringMode)) {
+                                } else if ("live".equals(ringMode) && !peerAnswered && !connected) {
                                     peerRinging = true;
                                     transitionPhase(CallPhase.RINGING, "peer_live");
                                     if (!connected && topStatusText != null) {
@@ -2989,6 +3246,8 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void showCallWaitingUi(String wCallId, String wChatId, String wPeerUid, String wCallerName, String wMode) {
         if (ending || wCallId == null || wCallId.isEmpty() || wCallId.equals(callId)) return;
+        // Never show call waiting banner when the incoming call is from the exact same peer we are already calling/talking to (glare)
+        if (wPeerUid != null && !wPeerUid.isEmpty() && wPeerUid.equals(peerUid)) return;
         waitingCallId = wCallId;
         waitingChatId = wChatId != null ? wChatId : "";
         waitingPeerUid = wPeerUid != null ? wPeerUid : "";
@@ -3037,24 +3296,28 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     private void startOutgoingRingback() {
-        if (ringbackRunning || ending || connected) return;
+        if (ringbackRunning || ending || connected || peerAnswered || localHeld) return;
         ringbackRunning = true;
         try {
-            ringbackTone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 42);
+            // Use gentle clear ringback volume on voice stream without muting/corrupting call audio path
+            ringbackTone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60);
         } catch (Throwable ignored) {
             ringbackTone = null;
         }
         ringbackRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!ringbackRunning || ending || connected) return;
+                if (!ringbackRunning || ending || connected || peerAnswered || localHeld) {
+                    stopOutgoingRingback();
+                    return;
+                }
                 if (peerRinging && ringbackTone != null) {
                     try {
-                        ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1100);
+                        ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1000);
                     } catch (Throwable ignored) {}
-                    mainHandler.postDelayed(this, 3600L);
+                    mainHandler.postDelayed(this, 3400L);
                 } else {
-                    mainHandler.postDelayed(this, 600L);
+                    mainHandler.postDelayed(this, 500L);
                 }
             }
         };
@@ -3261,7 +3524,28 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (!ending) {
+            CallAudioController.reapply(getApplicationContext());
+            if (webrtcStarted && peerConnection != null) {
+                try {
+                    PeerConnection.IceConnectionState iceSt = peerConnection.iceConnectionState();
+                    if (iceSt == PeerConnection.IceConnectionState.DISCONNECTED || iceSt == PeerConnection.IceConnectionState.FAILED) {
+                        scheduleIceRecovery(true);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        // Never kill an active call on configuration recreation (rotation/fold/theme change)
+        if (isChangingConfigurations()) {
+            super.onDestroy();
+            return;
+        }
         if (transitionPhase(CallPhase.ENDING, "destroyed")) {
             emitState("ended", "destroyed");
             releaseAllResources();
@@ -3332,6 +3616,21 @@ public class NativeCallActivity extends AppCompatActivity {
                     rect.set(cx - u * 0.25f, cy - u * 0.72f, cx + u * 0.88f, cy + u * 0.72f);
                     c.drawArc(rect, -55f, 110f, false, paint);
                 }
+            } else if ("bluetooth".equals(icon)) {
+                path.moveTo(cx - u * 0.42f, cy - u * 0.36f);
+                path.lineTo(cx + u * 0.46f, cy + u * 0.42f);
+                path.lineTo(cx, cy + u * 0.88f);
+                path.lineTo(cx, cy - u * 0.88f);
+                path.lineTo(cx + u * 0.46f, cy - u * 0.42f);
+                path.lineTo(cx - u * 0.42f, cy + u * 0.36f);
+                c.drawPath(path, paint);
+            } else if ("headset".equals(icon)) {
+                rect.set(cx - u * 0.76f, cy - u * 0.78f, cx + u * 0.76f, cy + u * 0.66f);
+                c.drawArc(rect, 180f, 180f, false, paint);
+                rect.set(cx - u * 0.86f, cy + u * 0.02f, cx - u * 0.44f, cy + u * 0.68f);
+                c.drawRoundRect(rect, u * 0.18f, u * 0.18f, paint);
+                rect.set(cx + u * 0.44f, cy + u * 0.02f, cx + u * 0.86f, cy + u * 0.68f);
+                c.drawRoundRect(rect, u * 0.18f, u * 0.18f, paint);
             } else if ("cam".equals(icon) || "cam_off".equals(icon)) {
                 rect.set(cx - u * 0.88f, cy - u * 0.54f, cx + u * 0.34f, cy + u * 0.54f);
                 c.drawRoundRect(rect, u * 0.18f, u * 0.18f, paint);

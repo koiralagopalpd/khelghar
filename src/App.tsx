@@ -2375,7 +2375,7 @@ function GameShell() {
       {activeGame && (
         <>
       {/* Compact Game HUD Header */}
-      <header className={`chautari-topbar sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 items-center justify-between gap-3 shrink-0 z-50 ${activeGame === 'snake_ladder' ? 'hidden md:flex' : 'flex'}`}>
+      <header className="chautari-topbar sticky top-0 h-[68px] min-h-[68px] px-3 sm:px-6 items-center justify-between gap-3 shrink-0 z-50 hidden md:flex">
         <button
           type="button"
           onClick={handleExitGame}

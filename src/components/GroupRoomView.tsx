@@ -1195,8 +1195,57 @@ export const GroupRoomView: React.FC<Props> = ({
     }
   }, [detail?.members, onlineUids, myMicOn, currentUser.uid, ensurePeer, closePeer, syncLocalTracksToPeer]);
 
+  const isPrivateCallActiveNow = useCallback(() => {
+    try {
+      const w = window as unknown as {
+        __gchautariCallActive?: boolean;
+        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+      };
+      return Boolean(w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.());
+    } catch {
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!groupId) return;
+    const onCallState = (evt: Event) => {
+      const evDetail = (evt as CustomEvent<{ active?: boolean }>).detail;
+      const active = Boolean(evDetail?.active || isPrivateCallActiveNow());
+      if (!active || (!myMicOn && !localStreamRef.current)) return;
+      localVadRef.current?.stop();
+      localVadRef.current = null;
+      setLocalSpeaking(false);
+      if (sfuSessionRef.current) {
+        void sfuSessionRef.current.unpublishTrackKind('audio').catch(() => {});
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      void setSocialGroupMic(groupId, false).catch(() => {});
+      setMyMicOn(false);
+      setErr('फोन कल चल्दैछ — ग्रुपको माइक बन्द गरिएको छ।');
+      for (const [peerUid, entry] of pcsRef.current.entries()) {
+        syncLocalTracksToPeer(entry, null);
+        const m = detail?.members?.find((x) => x.uid === peerUid);
+        if (!m?.micOn || !onlineUids.includes(peerUid)) {
+          sendRtcSignal(peerUid, 'bye');
+          closePeer(peerUid);
+        }
+      }
+    };
+    window.addEventListener('khelghar:call-state', onCallState);
+    return () => window.removeEventListener('khelghar:call-state', onCallState);
+  }, [groupId, myMicOn, detail?.members, isPrivateCallActiveNow, onlineUids, sendRtcSignal, closePeer, syncLocalTracksToPeer]);
+
   const toggleMyMic = async () => {
     if (!groupId || micBusy) return;
+    if (!myMicOn && isPrivateCallActiveNow()) {
+      setErr('फोन कल चल्दैछ — पहिले कल सकाएर मात्र ग्रुपको माइक अन गर्नुहोस्।');
+      triggerHaptic('light');
+      return;
+    }
     setMicBusy(true);
     setErr('');
     try {

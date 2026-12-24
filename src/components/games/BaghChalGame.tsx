@@ -540,7 +540,7 @@ export const BaghChalGame: React.FC<Props> = ({
       : null;
 
   return (
-    <div className="h-full w-full flex flex-col items-center justify-between px-2 py-2 max-w-2xl mx-auto select-none overflow-hidden">
+    <div className="h-full w-full flex flex-col items-center justify-between px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-w-2xl mx-auto select-none overflow-hidden">
       {/* Slim Top Bar */}
       <div className="w-full flex items-center justify-between gap-2 shrink-0 h-10">
         <button
@@ -610,20 +610,20 @@ export const BaghChalGame: React.FC<Props> = ({
       {/* Board + Top/Bottom Side Plates */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5">
         {moveNotice && (
-          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}>
+          <div className="w-full rounded-lg border border-rose-400/50 bg-rose-950/80 px-3 py-1 text-center text-xs font-medium text-rose-100" style={{ maxWidth: 'min(96vw, calc((100dvh - 10.6rem) * 25 / 31))' }}>
             {moveNotice}
           </div>
         )}
         <div
           className="w-full"
-          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 10.6rem) * 25 / 31))' }}
         >
           {renderSidePlate(topSide, 'top')}
         </div>
 
         <div
           className="w-full aspect-[25/31] bg-gradient-to-br from-[#3D2516] via-[#2C1B11] to-[#1C1009] border-2 border-[#A47141] rounded-2xl p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative"
-          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 10.6rem) * 25 / 31))' }}
         >
           <svg viewBox="0 0 500 620" className="w-full h-full">
             <defs>
@@ -831,7 +831,7 @@ export const BaghChalGame: React.FC<Props> = ({
 
         <div
           className="w-full"
-          style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
+          style={{ maxWidth: 'min(96vw, calc((100dvh - 10.6rem) * 25 / 31))' }}
         >
           {renderSidePlate(bottomSide, 'bottom')}
         </div>
@@ -840,7 +840,7 @@ export const BaghChalGame: React.FC<Props> = ({
       {/* Slim Bottom Event Hint */}
       <div
         className="w-full bg-[#1E1712] border border-amber-500/20 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 shrink-0"
-        style={{ maxWidth: 'min(96vw, calc((100dvh - 11.8rem) * 25 / 31))' }}
+        style={{ maxWidth: 'min(96vw, calc((100dvh - 10.6rem) * 25 / 31))' }}
       >
         <p className="text-xs text-[#E6D9C7] truncate text-center flex-1">{state.lastEvent}</p>
       </div>

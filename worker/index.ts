@@ -2451,6 +2451,32 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         }
       }
       const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:callMode,fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
+      const actorInbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
+      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
+      let glareResolved="";
+      let cancelledPeerCallId="";
+      if(type==="offer"){
+        try{
+          const revRes=await actorInbox.fetch("https://room.internal/call/check-reverse-offer",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({uid:user.uid,fromUid:toUid})});
+          const revData=await revRes.json() as {found?:boolean;offerEvent?:any};
+          const peerOffer=revData?.found?revData.offerEvent:null;
+          if(peerOffer&&peerOffer.callId&&String(peerOffer.callId)!==callId){
+            const keepCallerOutgoing=user.uid<toUid;
+            if(!keepCallerOutgoing){
+              // Larger UID yields immediately to peer's pending offer: zero duplicate offer, zero ghost FCM push!
+              return json({ok:true,recipientOnline:true,liveWsOnline:true,ringMode:"glare_switch",glareResolved:"accept_peer",peerOffer});
+            }
+            // Smaller UID wins outgoing: clear peer's losing offer and notify peer to merge silently
+            glareResolved="keep_outgoing";
+            cancelledPeerCallId=String(peerOffer.callId);
+            await actorInbox.fetch("https://room.internal/call/clear-call",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({uid:user.uid,callId:cancelledPeerCallId})}).catch(()=>{});
+            const mergeCancel={type:"call:signal",signalType:"end",signalId:crypto.randomUUID(),callId:cancelledPeerCallId,fromUid:user.uid,toUid,mode:callMode,fromName:event.fromName,payload:null,reason:"glare_merged",createdAt:Date.now()};
+            const cancelJob=inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(mergeCancel)}).catch(()=>{});
+            const dismissPeerJob=notifyCallEndedFcm(env,toUid,cancelledPeerCallId,chatId,"glare_merged").catch(()=>{});
+            if(ctx?.waitUntil){ctx.waitUntil(cancelJob);ctx.waitUntil(dismissPeerJob);}else{void cancelJob;void dismissPeerJob;}
+          }
+        }catch{}
+      }
       if(type==="offer"){await addNotification(env.DB,{uid:toUid,type:"incoming_call",title:callMode==="video"?"भिडियो कल आउँदैछ":"आवाज कल आउँदैछ",body:event.fromName+" बाट कल आउँदैछ।",actorUid:user.uid,actorName:event.fromName,targetId:chatId,actionData:{chatId,callId,mode:event.mode},dedupeKey:"call:"+callId});}
       if(["answer","end","reject"].includes(type)){
         await ensureNotificationsTable(env.DB);
@@ -2466,21 +2492,25 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         if(added)await sendPushToUser(env,user.uid,{title:"G CHAUTARI · मिस्ड कल",body:callerName+" को कल छुटेको छ।",tag:"missed-call-"+callId,url:"/?openChat="+encodeURIComponent(chatId),data:{type:"open_chat",chatId:String(chatId)}});
       }
       if(["answer","end","reject"].includes(type)){
-        const actorInbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
         await actorInbox.fetch("https://room.internal/call/clear-call",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({uid:user.uid,callId})}).catch(()=>{});
       }
-      const inbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+toUid));
       const response=await inbox.fetch("https://room.internal/call/enqueue",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(event)});
       const result=await response.json() as any;
+      if(glareResolved){
+        result.glareResolved=glareResolved;
+        result.cancelledPeerCallId=cancelledPeerCallId;
+      }
       if(type==="offer"){
         const liveWs=Boolean(result.liveWsOnline);
         if(liveWs){
           result.ringMode="live";
           result.recipientOnline=true;
-          // Still dispatch push in background for locked/backgrounded Android WebViews without delaying caller setup!
-          const pushJob=notifyIncomingCall(env,toUid,event,chatId).catch(()=>false);
-          if(ctx?.waitUntil) ctx.waitUntil(pushJob);
-          else void pushJob;
+          if(!glareResolved){
+            // Still dispatch push in background for locked/backgrounded Android WebViews without delaying caller setup!
+            const pushJob=notifyIncomingCall(env,toUid,event,chatId).catch(()=>false);
+            if(ctx?.waitUntil) ctx.waitUntil(pushJob);
+            else void pushJob;
+          }
         }else{
           let pushDelivered=false;
           try{pushDelivered=await notifyIncomingCall(env,toUid,event,chatId);}catch{}
