@@ -17,6 +17,7 @@ const USER_STORAGE_PREFIXES = [
   'chautari_ai_state_v1_',
   'gchautari.gMode.',
   'gchautari.e2ee.',
+  'gchautari.cache.',
 ];
 
 function deleteIndexedDb(name: string): Promise<void> {

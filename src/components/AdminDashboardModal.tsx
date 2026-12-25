@@ -62,8 +62,11 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
   const [features, setFeatures] = useState<AppFeatures | null>(null);
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [userSearch, setUserSearch] = useState('');
+  const [userVoiceLimits, setUserVoiceLimits] = useState<Record<string, string>>({});
+  const [busyUserUid, setBusyUserUid] = useState<string | null>(null);
   const [wallpapers, setWallpapers] = useState<WallpaperPreset[]>([]);
   const [reports, setReports] = useState<AdminReportItem[]>([]);
+  const [busyReportId, setBusyReportId] = useState<string | null>(null);
   const [groupQuotas, setGroupQuotas] = useState<AdminGroupQuotaItem[]>([]);
   const [defaultQuota, setDefaultQuota] = useState(1);
   const [quotaEdits, setQuotaEdits] = useState<Record<string, string>>({});
@@ -102,7 +105,11 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
         }
         setQuotaEdits(map);
       } else if (activeTab === 'users') {
-        setUsers(await adminListUsers(userSearch));
+        const list = await adminListUsers(userSearch);
+        setUsers(list);
+        const map: Record<string, string> = {};
+        for (const u of list) map[u.uid] = String(u.aiVoiceDailyLimit ?? 15);
+        setUserVoiceLimits(map);
       } else if (activeTab === 'wallpapers') {
         setWallpapers(await adminListWallpapers());
       } else if (activeTab === 'reports') {
@@ -568,28 +575,66 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                               type="number"
                               min={0}
                               max={200}
-                              defaultValue={u.aiVoiceDailyLimit ?? 15}
-                              onBlur={async (e) => {
-                                const parsed = Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0)));
-                                if (parsed === (u.aiVoiceDailyLimit ?? 15)) return;
-                                await adminUpdateUser(u.uid, { aiVoiceDailyLimit: parsed });
-                                setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceDailyLimit: parsed } : x)));
-                                triggerHaptic('success');
-                              }}
+                              value={userVoiceLimits[u.uid] ?? String(u.aiVoiceDailyLimit ?? 15)}
+                              onChange={(e) =>
+                                setUserVoiceLimits((prev) => ({ ...prev, [u.uid]: e.target.value }))
+                              }
                               className="w-12 rounded bg-[#15202E] px-1 py-0.5 text-center text-[11px] font-bold text-white"
                               aria-label="दैनिक AI Voice सीमा"
                             />
+                            <button
+                              type="button"
+                              disabled={busyUserUid === u.uid}
+                              onClick={async () => {
+                                const rawVal = userVoiceLimits[u.uid] ?? String(u.aiVoiceDailyLimit ?? 15);
+                                const parsed = Math.max(0, Math.min(200, Math.round(Number(rawVal) || 0)));
+                                setBusyUserUid(u.uid);
+                                setErr('');
+                                setMsg('');
+                                try {
+                                  await adminUpdateUser(u.uid, { aiVoiceDailyLimit: parsed });
+                                  setUsers((prev) =>
+                                    prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceDailyLimit: parsed } : x))
+                                  );
+                                  setUserVoiceLimits((prev) => ({ ...prev, [u.uid]: String(parsed) }));
+                                  setMsg(`✓ ${u.displayName || u.email} को दैनिक AI Voice सीमा ${parsed} सेभ भयो।`);
+                                  triggerHaptic('success');
+                                } catch (e) {
+                                  setErr(e instanceof Error ? e.message : 'सीमा अपडेट गर्न सकिएन।');
+                                } finally {
+                                  setBusyUserUid(null);
+                                }
+                              }}
+                              className="ml-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                            >
+                              सेभ
+                            </button>
                           </label>
                           <button
                             type="button"
+                            disabled={busyUserUid === u.uid}
                             onClick={async () => {
                               const next = !u.aiVoiceAllowed;
-                              await adminUpdateUser(u.uid, { aiVoiceAllowed: next });
-                              setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceAllowed: next } : x)));
-                              triggerHaptic('light');
+                              setBusyUserUid(u.uid);
+                              setErr('');
+                              setMsg('');
+                              try {
+                                await adminUpdateUser(u.uid, { aiVoiceAllowed: next });
+                                setUsers((prev) =>
+                                  prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceAllowed: next } : x))
+                                );
+                                setMsg(`✓ ${u.displayName || u.email} को AI Voice ${next ? 'ON' : 'OFF'} गरियो।`);
+                                triggerHaptic('light');
+                              } catch (e) {
+                                setErr(e instanceof Error ? e.message : 'AI Voice अपडेट गर्न सकिएन।');
+                              } finally {
+                                setBusyUserUid(null);
+                              }
                             }}
-                            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
-                              u.aiVoiceAllowed ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35' : 'bg-white/5 text-slate-400'
+                            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold disabled:opacity-50 ${
+                              u.aiVoiceAllowed
+                                ? 'border border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+                                : 'bg-white/5 text-slate-400'
                             }`}
                             title="यो प्रयोगकर्तालाई AI Voice दिने/नदिने"
                           >
@@ -597,12 +642,25 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                           </button>
                           <button
                             type="button"
+                            disabled={busyUserUid === u.uid}
                             onClick={async () => {
                               const next = !u.isBanned;
-                              await adminUpdateUser(u.uid, { isBanned: next });
-                              setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, isBanned: next } : x)));
+                              setBusyUserUid(u.uid);
+                              setErr('');
+                              setMsg('');
+                              try {
+                                await adminUpdateUser(u.uid, { isBanned: next });
+                                setUsers((prev) =>
+                                  prev.map((x) => (x.uid === u.uid ? { ...x, isBanned: next } : x))
+                                );
+                                setMsg(`✓ ${u.displayName || u.email} लाई ${next ? 'Ban' : 'Unban'} गरियो।`);
+                              } catch (e) {
+                                setErr(e instanceof Error ? e.message : 'Ban स्थिति अपडेट गर्न सकिएन।');
+                              } finally {
+                                setBusyUserUid(null);
+                              }
                             }}
-                            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
+                            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold disabled:opacity-50 ${
                               u.isBanned ? 'bg-emerald-600 text-white' : 'bg-rose-600/90 text-white'
                             }`}
                           >
@@ -810,22 +868,44 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                         {!rep.targetBanned && (
                           <button
                             type="button"
+                            disabled={busyReportId === rep.id}
                             onClick={async () => {
-                              await adminUpdateUser(rep.targetUid, { isBanned: true });
-                              await loadTabData('reports');
+                              setBusyReportId(rep.id);
+                              setErr('');
+                              setMsg('');
+                              try {
+                                await adminUpdateUser(rep.targetUid, { isBanned: true });
+                                await loadTabData('reports');
+                                setMsg(`✓ ${rep.targetName} लाई Ban गरियो।`);
+                              } catch (e) {
+                                setErr(e instanceof Error ? e.message : 'Ban गर्न सकिएन।');
+                              } finally {
+                                setBusyReportId(null);
+                              }
                             }}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                            className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
                           >
                             प्रयोगकर्ता Ban
                           </button>
                         )}
                         <button
                           type="button"
+                          disabled={busyReportId === rep.id}
                           onClick={async () => {
-                            await adminDeleteReport(rep.id);
-                            await loadTabData('reports');
+                            setBusyReportId(rep.id);
+                            setErr('');
+                            setMsg('');
+                            try {
+                              await adminDeleteReport(rep.id);
+                              await loadTabData('reports');
+                              setMsg('✓ उजुरी हटाइयो।');
+                            } catch (e) {
+                              setErr(e instanceof Error ? e.message : 'उजुरी हटाउन सकिएन।');
+                            } finally {
+                              setBusyReportId(null);
+                            }
                           }}
-                          className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200"
+                          className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200 disabled:opacity-50"
                         >
                           हटाउनुहोस्
                         </button>

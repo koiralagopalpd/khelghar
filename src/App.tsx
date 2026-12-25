@@ -266,9 +266,7 @@ function GameShell() {
     setToastBanner({ text, tone });
   }, []);
 
-  const isMasterAdmin = Boolean(
-    authUser?.isAdmin && authUser.email?.trim().toLowerCase() === 'koiralagopalpd@gmail.com'
-  );
+  const isMasterAdmin = Boolean(authUser?.isAdmin);
 
   const loadAppConfig = useCallback(async () => {
     try {

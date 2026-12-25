@@ -16,15 +16,9 @@ import {
   Lock,
   MonitorUp,
   MonitorOff,
-  Hand,
-  ShieldAlert,
   PictureInPicture2,
   Expand,
   Shrink,
-  ArrowLeft,
-  Circle,
-  Square,
-  ShieldCheck,
   Music2,
   Play,
   Pause,
@@ -114,17 +108,11 @@ declare global {
       requestScreenShare?: () => void;
       stopScreenShare?: () => void;
       isScreenSharing?: () => boolean;
-      isHelperInstalled?: () => boolean;
-      isAccessibilityEnabled?: () => boolean;
-      openHelperApp?: () => void;
-      openHelperAppSettings?: () => void;
       openAccessibilitySettings?: () => void;
       canDrawOverlays?: () => boolean;
       openOverlaySettings?: () => void;
       openAppSettings?: () => void;
       startApkUpdate?: (downloadUrl: string) => void;
-      setRemoteHelpActive?: (active: boolean, peerName: string) => void;
-      performRemoteGesture?: (jsonPayload: string) => boolean;
       isNativeWebRtcSupported?: () => boolean;
       isNativeCallActive?: () => boolean;
       getNativeCallStateJson?: () => string;
@@ -163,12 +151,7 @@ type SignalType =
   | "screen_state"
   | "cam_state"
   | "call_hold"
-  | "sfu_tracks"
-  | "remote_req"
-  | "remote_accept"
-  | "remote_reject"
-  | "remote_stop"
-  | "remote_gesture";
+  | "sfu_tracks";
 
 type Signal = {
   type: SignalType;
@@ -179,18 +162,6 @@ type Signal = {
   fromName?: string;
   payload?: any;
   reason?: string;
-};
-
-type RemoteRole = "none" | "requesting" | "controller" | "controlled";
-type RemoteGesturePayload = {
-  action: "tap" | "swipe" | "back" | "home" | "recents";
-  x?: number;
-  y?: number;
-  x1?: number;
-  y1?: number;
-  x2?: number;
-  y2?: number;
-  durationMs?: number;
 };
 
 type CallInboxHandler = (packet: any) => void;
@@ -232,9 +203,6 @@ function signalDedupeKey(packet: any): string {
   if (packet?.signalType === "ice") {
     const cand = packet?.payload?.candidate || "";
     return `ice:${packet.callId}:${packet.fromUid}:${cand}`;
-  }
-  if (packet?.signalType === "remote_gesture") {
-    return `rg:${packet.callId}:${packet.createdAt || Date.now()}:${Math.random()}`;
   }
   return `sig:${packet.callId}:${packet.signalType}:${packet.fromUid}:${packet.reason || ""}`;
 }
@@ -716,13 +684,6 @@ export const PrivateCall: React.FC<{
     receivedAt: number;
   } | null>(null);
 
-  const [remoteRole, setRemoteRole] = useState<RemoteRole>("none");
-  const [pendingRemoteReq, setPendingRemoteReq] = useState<{ fromName: string } | null>(null);
-  const [legalAgreed, setLegalAgreed] = useState(false);
-  const [helperInstalled, setHelperInstalled] = useState(false);
-  const [accessibilityOk, setAccessibilityOk] = useState(false);
-  const [overlayOk, setOverlayOk] = useState(false);
-  const [touchRipple, setTouchRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   const [musicState, setMusicState] = useState<{ ready: boolean; playing: boolean }>({ ready: false, playing: false });
   const musicPlayingRef = useRef(false);
   musicPlayingRef.current = musicState.playing;
@@ -737,7 +698,6 @@ export const PrivateCall: React.FC<{
 
   const callContainerRef = useRef<HTMLDivElement | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
-  const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localRef = useRef<MediaStream | null>(null);
   const remoteRef = useRef<MediaStream | null>(null);
   const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -768,9 +728,6 @@ export const PrivateCall: React.FC<{
   const mutedRef = useRef(false);
   mutedRef.current = muted;
   const wasMutedBeforeInterruptRef = useRef(false);
-  const remoteRoleRef = useRef<RemoteRole>("none");
-  remoteRoleRef.current = remoteRole;
-  const pointerDownRef = useRef<{ x: number; y: number; ts: number } | null>(null);
   const pendingCameraRestoreRef = useRef(false);
   const cameraFlippingRef = useRef(false);
   const scheduleIceRecoveryRef = useRef<((immediate?: boolean) => void) | null>(null);
@@ -823,17 +780,7 @@ export const PrivateCall: React.FC<{
     }
   };
 
-  const isAndroidNative = typeof window !== "undefined" && Boolean(window.GChautariAndroid?.isAccessibilityEnabled || window.GChautariAndroid?.requestScreenShare);
-  const remoteHelpEnabledByAdmin = false;
   const screenShareEnabledByAdmin = appFeatures?.screenShareEnabled !== false;
-
-  const refreshNativeRemotePerms = () => {
-    try {
-      setHelperInstalled(Boolean(window.GChautariAndroid?.isHelperInstalled?.()));
-      setAccessibilityOk(Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.()));
-      setOverlayOk(Boolean(window.GChautariAndroid?.canDrawOverlays?.()));
-    } catch {}
-  };
 
   useEffect(() => {
     const onPiPChange = (e: Event) => {
@@ -1023,16 +970,6 @@ export const PrivateCall: React.FC<{
     window.addEventListener("khelghar:minimize-call", onMinimizeCall);
     return () => window.removeEventListener("khelghar:minimize-call", onMinimizeCall);
   }, [phase]);
-
-  useEffect(() => {
-    if (!pendingRemoteReq && remoteRole === "none") return;
-    refreshNativeRemotePerms();
-    const onVis = () => {
-      if (document.visibilityState === "visible") refreshNativeRemotePerms();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, [pendingRemoteReq, remoteRole]);
 
   const logCall = (call: NonNullable<typeof callRef.current>, result: string) => {
     if (call.role !== "caller" || loggedCallsRef.current.has(call.id)) return;
@@ -1364,17 +1301,6 @@ export const PrivateCall: React.FC<{
     timeoutRef.current = null;
   };
 
-  const executeIncomingGesture = (payload: RemoteGesturePayload) => {
-    if (remoteRoleRef.current !== "controlled") return;
-    if (payload.x !== undefined && payload.y !== undefined) {
-      setTouchRipple({ x: payload.x, y: payload.y, key: Date.now() });
-      setTimeout(() => setTouchRipple(null), 500);
-    }
-    try {
-      window.GChautariAndroid?.performRemoteGesture?.(JSON.stringify(payload));
-    } catch {}
-  };
-
   const clearWaitingState = () => {
     const existing = waitingCallRef.current;
     if (waitingTimerRef.current) {
@@ -1447,7 +1373,6 @@ export const PrivateCall: React.FC<{
       window.GChautariAndroid?.stopIncomingRingtone?.();
       window.GChautariAndroid?.stopScreenShare?.();
       window.GChautariAndroid?.setActiveScreenShare?.(false);
-      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
       window.GChautariAndroid?.setActiveVideoCall?.(false);
       window.GChautariAndroid?.setImmersiveMode?.(false);
       try { document.documentElement.style.setProperty("--gchautari-call-bar-offset", "0px"); } catch {}
@@ -1463,12 +1388,6 @@ export const PrivateCall: React.FC<{
     screenFrameLatestUrlRef.current = null;
     screenShareRenegotiatingRef.current = false;
 
-    if (dataChannelRef.current) {
-      try {
-        dataChannelRef.current.close();
-      } catch {}
-      dataChannelRef.current = null;
-    }
     if (webSfuSessionRef.current) {
       webSfuSessionRef.current.close();
       webSfuSessionRef.current = null;
@@ -1502,9 +1421,6 @@ export const PrivateCall: React.FC<{
     setIsScreenSharing(false);
     setPeerScreenSharing(false);
     setPeerCameraOff(false);
-    setRemoteRole("none");
-    setPendingRemoteReq(null);
-    setLegalAgreed(false);
     setMuted(false);
     setCameraOff(false);
     setSpeakerOn(false);
@@ -1549,21 +1465,6 @@ export const PrivateCall: React.FC<{
         window.GChautariAndroid?.endTelecomCall?.(endingCallId);
       }
     } catch {}
-  };
-
-  const attachDataChannel = (dc: RTCDataChannel) => {
-    dataChannelRef.current = dc;
-    dc.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(String(evt.data));
-        if (msg?.type === "remote_gesture" && msg.payload) {
-          executeIncomingGesture(msg.payload as RemoteGesturePayload);
-        }
-      } catch {}
-    };
-    dc.onclose = () => {
-      if (dataChannelRef.current === dc) dataChannelRef.current = null;
-    };
   };
 
   const findVideoSender = (pc: RTCPeerConnection | null): RTCRtpSender | null => {
@@ -1720,20 +1621,10 @@ export const PrivateCall: React.FC<{
     }
   };
 
-  const makePeer = (callId: string, _callMode: Mode, remoteUid: string, isCaller: boolean) => {
+  const makePeer = (callId: string, _callMode: Mode, remoteUid: string, _isCaller: boolean) => {
     if (peerRef.current) return peerRef.current;
     const pc = new RTCPeerConnection(buildPeerConnectionConfig(iceServersRef.current));
     peerRef.current = pc;
-    if (isCaller) {
-      const dc = pc.createDataChannel("remote-control", { ordered: true });
-      attachDataChannel(dc);
-    } else {
-      pc.ondatachannel = (evt) => {
-        if (evt.channel.label === "remote-control") {
-          attachDataChannel(evt.channel);
-        }
-      };
-    }
     pc.onicecandidate = (event) => {
       const active = callRef.current;
       if (!active || active.id !== callId) return;
@@ -2275,27 +2166,6 @@ export const PrivateCall: React.FC<{
         active.mode = "video";
         setMode("video");
       }
-    } else if (incoming.type === "remote_req") {
-      if (!remoteHelpEnabledByAdmin) {
-        void signal({ type: "remote_reject", callId: active.id, toUid: active.remoteUid, reason: "disabled" }).catch(() => {});
-        return;
-      }
-      refreshNativeRemotePerms();
-      setLegalAgreed(false);
-      setPendingRemoteReq({ fromName: incoming.fromName || activePeerRef.current?.displayName || "साथी" });
-    } else if (incoming.type === "remote_accept") {
-      setRemoteRole("controller");
-      setNotice(`${activePeerRef.current?.displayName || "साथी"} ले Remote Help स्वीकार गर्नुभयो! अब तपाईं स्क्रिनमा ट्याप/स्वाइप गर्न सक्नुहुन्छ।`);
-    } else if (incoming.type === "remote_reject") {
-      setRemoteRole("none");
-      setNotice(incoming.reason === "disabled" ? "Remote Help अनुमति उपलब्ध छैन।" : "साथीले Remote Help अस्वीकार गर्नुभयो।");
-    } else if (incoming.type === "remote_stop") {
-      setRemoteRole("none");
-      setPendingRemoteReq(null);
-      try { window.GChautariAndroid?.setRemoteHelpActive?.(false, ""); } catch {}
-      setNotice("Remote Help बन्द गरियो।");
-    } else if (incoming.type === "remote_gesture" && incoming.payload) {
-      executeIncomingGesture(incoming.payload as RemoteGesturePayload);
     } else if (incoming.type === "end" || incoming.type === "reject") {
       const message =
         incoming.reason === "busy"
@@ -2334,19 +2204,9 @@ export const PrivateCall: React.FC<{
         void acceptCallRef.current?.();
       }
     };
-    const onNativeRemoteStop = () => {
-      const active = callRef.current;
-      setRemoteRole("none");
-      if (active) {
-        void signal({ type: "remote_stop", callId: active.id, toUid: active.remoteUid }).catch(() => {});
-      }
-      setNotice("तपाईंले Remote Help तुरुन्तै रोक्नुभयो।");
-    };
     window.addEventListener("khelghar:native-call-action", onNativeCallAction);
-    window.addEventListener("khelghar:remote-help-stopped", onNativeRemoteStop);
     return () => {
       window.removeEventListener("khelghar:native-call-action", onNativeCallAction);
-      window.removeEventListener("khelghar:remote-help-stopped", onNativeRemoteStop);
       unsubscribe();
       cleanup();
       if (activeCallFriendUid && propFriend && activeCallFriendUid === propFriend.uid) activeCallFriendUid = null;
@@ -2991,6 +2851,7 @@ export const PrivateCall: React.FC<{
           setIsMinimized(true);
           return;
         }
+        setNotice("Native कल खुल्न सकेन — वैकल्पिक कल मोड सुरु हुँदैछ।");
       }
       const [{ stream, videoFallbackAudioOnly }, iceResult] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
       if (callCancelledRef.current || callRef.current?.id !== callId) {
@@ -3136,6 +2997,7 @@ export const PrivateCall: React.FC<{
           }
           return;
         }
+        setNotice("Native कल खुल्न सकेन — वैकल्पिक कल मोड सुरु हुँदैछ।");
       }
       const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(active.mode), loadIceServers()]);
       if (callCancelledRef.current || callRef.current?.id !== active.id) {
@@ -3763,122 +3625,6 @@ export const PrivateCall: React.FC<{
     }
   };
 
-  const requestRemoteHelp = async () => {
-    const active = callRef.current;
-    if (!active || phase !== "connected") return;
-    if (!remoteHelpEnabledByAdmin) {
-      setNotice("Remote Help सुविधा Admin द्वारा बन्द गरिएको छ।");
-      return;
-    }
-    triggerHaptic("medium");
-    if (remoteRole === "controller" || remoteRole === "requesting") {
-      await stopRemoteHelp();
-      return;
-    }
-    setRemoteRole("requesting");
-    try {
-      await signal({ type: "remote_req", callId: active.id, toUid: active.remoteUid });
-      setNotice(`${peerForUi.displayName} सँग Remote Help अनुरोध पठाइयो…`);
-    } catch (e) {
-      setRemoteRole("none");
-      setNotice(e instanceof Error ? e.message : "Remote Help अनुरोध पठाउन सकिएन।");
-    }
-  };
-
-  const stopRemoteHelp = async () => {
-    triggerHaptic("heavy");
-    const active = callRef.current;
-    setRemoteRole("none");
-    setPendingRemoteReq(null);
-    try {
-      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
-    } catch {}
-    if (active) {
-      await signal({ type: "remote_stop", callId: active.id, toUid: active.remoteUid }).catch(() => {});
-    }
-  };
-
-  const acceptPendingRemoteHelp = async () => {
-    const active = callRef.current;
-    if (!active || !legalAgreed) return;
-    triggerHaptic("success");
-    const fullControl = Boolean(window.GChautariAndroid?.isAccessibilityEnabled?.());
-    try {
-      window.GChautariAndroid?.setRemoteHelpActive?.(true, pendingRemoteReq?.fromName || peerForUi.displayName);
-      setPendingRemoteReq(null);
-      setRemoteRole("controlled");
-      await signal({ type: "remote_accept", callId: active.id, toUid: active.remoteUid });
-      // Automatically start screen share on target phone if not already sharing so helper sees the whole phone!
-      if (!isScreenSharing && window.GChautariAndroid?.requestScreenShare) {
-        window.GChautariAndroid.requestScreenShare();
-      }
-      setNotice(
-        fullControl
-          ? "Full Remote Help सक्रिय भयो — जुनसुकै बेला रातो STOP बटन थिचेर रोक्न सक्नुहुन्छ।"
-          : "Live Pointer Guide सक्रिय भयो — साथीले देखाएको ठाउँमा तपाईंको स्क्रिनमा चिन्ह देखिनेछ।"
-      );
-    } catch (e) {
-      setRemoteRole("none");
-      window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
-      setNotice(e instanceof Error ? e.message : "Remote Help सुरु गर्न सकिएन।");
-    }
-  };
-
-  const declinePendingRemoteHelp = async () => {
-    const active = callRef.current;
-    setPendingRemoteReq(null);
-    setLegalAgreed(false);
-    if (active) {
-      await signal({ type: "remote_reject", callId: active.id, toUid: active.remoteUid, reason: "rejected" }).catch(() => {});
-    }
-  };
-
-  const sendRemoteGesture = (payload: RemoteGesturePayload) => {
-    const active = callRef.current;
-    if (!active || remoteRoleRef.current !== "controller") return;
-    if (payload.x !== undefined && payload.y !== undefined) {
-      setTouchRipple({ x: payload.x, y: payload.y, key: Date.now() });
-      setTimeout(() => setTouchRipple(null), 350);
-    }
-    const dc = dataChannelRef.current;
-    if (dc && dc.readyState === "open") {
-      try {
-        dc.send(JSON.stringify({ type: "remote_gesture", payload }));
-        return;
-      } catch {}
-    }
-    void signal({ type: "remote_gesture", callId: active.id, toUid: active.remoteUid, payload }).catch(() => {});
-  };
-
-  const getNormalizedVideoCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
-    const vid = remoteVideoRef.current;
-    if (!vid) return null;
-    const rect = vid.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    const vw = vid.videoWidth || rect.width;
-    const vh = vid.videoHeight || rect.height;
-    const containerRatio = rect.width / rect.height;
-    const videoRatio = vw / vh;
-    let renderW = rect.width;
-    let renderH = rect.height;
-    let offsetX = 0;
-    let offsetY = 0;
-    if (peerScreenSharing || remoteRole === "controller") {
-      if (videoRatio > containerRatio) {
-        renderW = rect.width;
-        renderH = rect.width / videoRatio;
-        offsetY = (rect.height - renderH) / 2;
-      } else {
-        renderH = rect.height;
-        renderW = rect.height * videoRatio;
-        offsetX = (rect.width - renderW) / 2;
-      }
-    }
-    const nx = Math.max(0.005, Math.min(0.995, (clientX - rect.left - offsetX) / Math.max(1, renderW)));
-    const ny = Math.max(0.005, Math.min(0.995, (clientY - rect.top - offsetY) / Math.max(1, renderH)));
-    return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
-  };
-
   const selectAudioRoute = (nextRoute: "earpiece" | "speaker" | "bluetooth" | "wired") => {
     triggerHaptic("light");
     setShowAudioPicker(false);
@@ -4490,32 +4236,11 @@ export const PrivateCall: React.FC<{
                   </div>
                 )}
 
-                {/* Emergency Remote Help Stop Banner */}
-                {!inPiP && (remoteRole === "controlled" || remoteRole === "controller") && (
-                  <div className="absolute left-3 right-3 top-14 z-30 flex items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-100 shadow-lg backdrop-blur-md">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <ShieldAlert className="h-4 w-4 shrink-0 text-rose-300" />
-                      <span className="truncate font-semibold">
-                        {remoteRole === "controlled"
-                          ? `${peerForUi.displayName} ले तपाईंको फोन चलाउँदै हुनुहुन्छ`
-                          : `${peerForUi.displayName} को फोन नियन्त्रण सक्रिय (स्क्रिन ट्याप/स्वाइप गर्नुहोस्)`}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void stopRemoteHelp()}
-                      className="shrink-0 rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500"
-                    >
-                      रोक्नुहोस्
-                    </button>
-                  </div>
-                )}
-
                 {showVideoStage ? (
                   <div
                     className="relative isolate min-h-0 flex-1 bg-black"
                     onClick={() => {
-                      if (remoteRole !== "controller" && (isImmersive || phase === "connected")) {
+                      if (isImmersive || phase === "connected") {
                         if (!isImmersive) {
                           setIsImmersive(true);
                           setHideControlsInImmersive(true);
@@ -4527,32 +4252,6 @@ export const PrivateCall: React.FC<{
                         }
                       }
                     }}
-                    onPointerDown={(e) => {
-                      if (remoteRole !== "controller" || !remoteStream) return;
-                      pointerDownRef.current = { x: e.clientX, y: e.clientY, ts: Date.now() };
-                    }}
-                    onPointerUp={(e) => {
-                      if (remoteRole !== "controller" || !remoteStream || !pointerDownRef.current) return;
-                      const start = pointerDownRef.current;
-                      pointerDownRef.current = null;
-                      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
-                      const endPt = getNormalizedVideoCoords(e.clientX, e.clientY);
-                      if (!endPt) return;
-                      if (dist < 14) {
-                        sendRemoteGesture({ action: "tap", x: endPt.x, y: endPt.y });
-                      } else {
-                        const startPt = getNormalizedVideoCoords(start.x, start.y);
-                        if (!startPt) return;
-                        sendRemoteGesture({
-                          action: "swipe",
-                          x1: startPt.x,
-                          y1: startPt.y,
-                          x2: endPt.x,
-                          y2: endPt.y,
-                          durationMs: Math.max(120, Math.min(550, Date.now() - start.ts)),
-                        });
-                      }
-                    }}
                   >
                     <video
                       ref={remoteVideoRef}
@@ -4561,17 +4260,10 @@ export const PrivateCall: React.FC<{
                       muted
                       className={
                         "relative z-0 h-full w-full " +
-                        (peerScreenSharing || remoteRole === "controller" ? "object-contain bg-black" : "object-cover") +
+                        (peerScreenSharing ? "object-contain bg-black" : "object-cover") +
                         (peerCameraOff && !peerScreenSharing ? " opacity-0" : "")
                       }
                     />
-                    {touchRipple && (
-                      <span
-                        key={touchRipple.key}
-                        className="pointer-events-none absolute z-30 h-10 w-10 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-emerald-400 bg-emerald-400/30"
-                        style={{ left: `${touchRipple.x * 100}%`, top: `${touchRipple.y * 100}%` }}
-                      />
-                    )}
                     {(!remoteStream || ((mode === "audio" || peerCameraOff) && !peerScreenSharing)) && (
                       <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-[#0F242B] via-[#0D1622] to-[#080C12] px-6 text-center text-white">
                         <div className="relative flex items-center justify-center">
@@ -4630,7 +4322,7 @@ export const PrivateCall: React.FC<{
                         )}
                       </div>
                     )}
-                    {remoteStream && !inPiP && !(isImmersive && hideControlsInImmersive) && remoteRole === "none" && (
+                    {remoteStream && !inPiP && !(isImmersive && hideControlsInImmersive) && (
                       <div
                         className={
                           "absolute left-4 z-10 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur-md tabular-nums " +
@@ -4685,38 +4377,11 @@ export const PrivateCall: React.FC<{
                   </button>
                 )}
 
-                {/* Controller Virtual Android Navigation Bar */}
-                {!inPiP && remoteRole === "controller" && (
-                  <div className="flex items-center justify-around border-t border-emerald-400/20 bg-[#0C1520] px-4 py-2 text-xs text-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => sendRemoteGesture({ action: "back" })}
-                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" /> Back
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => sendRemoteGesture({ action: "home" })}
-                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
-                    >
-                      <Circle className="h-3.5 w-3.5" /> Home
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => sendRemoteGesture({ action: "recents" })}
-                      className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/15 active:scale-95"
-                    >
-                      <Square className="h-3.5 w-3.5" /> Recents
-                    </button>
-                  </div>
-                )}
-
                 {/* Bottom Controls */}
                 {!inPiP && !(isImmersive && hideControlsInImmersive) && (
                   <div
                     className={
-                      showVideoStage && remoteRole !== "controller"
+                      showVideoStage
                         ? "absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3 pt-10 " +
                           (isImmersive
                             ? "pb-6"
@@ -4785,7 +4450,7 @@ export const PrivateCall: React.FC<{
                             </div>
                           </div>
                         )}
-                        {phase === "connected" && (appFeatures?.gamesEnabled !== false || screenShareEnabledByAdmin || (mode === "video" && remoteHelpEnabledByAdmin)) && (
+                        {phase === "connected" && (appFeatures?.gamesEnabled !== false || screenShareEnabledByAdmin) && (
                           <div className="flex flex-wrap items-center justify-center gap-2">
                             {appFeatures?.gamesEnabled !== false && (
                               <button
@@ -4813,33 +4478,6 @@ export const PrivateCall: React.FC<{
                               >
                                 {isScreenSharing ? <MonitorOff className="h-3.5 w-3.5" /> : <MonitorUp className="h-3.5 w-3.5" />}
                                 <span>{isScreenSharing ? "Share रोक्नुहोस्" : "Screen Share"}</span>
-                              </button>
-                            )}
-                            {(mode === "video" || peerScreenSharing || isScreenSharing) && remoteHelpEnabledByAdmin && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  remoteRole === "controlled"
-                                    ? void stopRemoteHelp()
-                                    : void requestRemoteHelp()
-                                }
-                                className={
-                                  "flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-95 " +
-                                  (remoteRole === "controller" || remoteRole === "controlled"
-                                    ? "bg-rose-600 text-white"
-                                    : remoteRole === "requesting"
-                                      ? "bg-sky-500 text-slate-950"
-                                      : "border border-emerald-400/25 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25")
-                                }
-                              >
-                                <Hand className="h-3.5 w-3.5" />
-                                <span>
-                                  {remoteRole === "controller" || remoteRole === "controlled"
-                                    ? "Remote रोक्नुहोस्"
-                                    : remoteRole === "requesting"
-                                      ? "अनुरोध रद्द"
-                                      : "Remote Help"}
-                                </span>
                               </button>
                             )}
                           </div>
@@ -5069,112 +4707,6 @@ export const PrivateCall: React.FC<{
                   </div>
                 )}
 
-                {/* Remote Help Legal Consent + Android System Control Modal */}
-                {pendingRemoteReq && (
-                  <div className="fixed inset-0 z-[14200] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-                    <div className="w-full max-w-md rounded-3xl border border-amber-400/35 bg-[#121C29] p-5 text-white shadow-2xl">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
-                          <ShieldCheck className="h-6 w-6" />
-                        </div>
-                        <div>
-                          <h3 className="text-base font-bold text-white">Remote Help अनुमति अनुरोध</h3>
-                          <p className="text-xs text-slate-300">{pendingRemoteReq.fromName} ले तपाईंको फोन चलाएर मद्दत गर्न चाहनुहुन्छ</p>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 space-y-2 rounded-2xl border border-white/10 bg-[#0D141F] p-3.5 text-xs leading-relaxed text-slate-300">
-                        <p className="font-semibold text-amber-200">कानुनी र सुरक्षा सूचना:</p>
-                        <ul className="list-disc space-y-1 pl-4">
-                          <li>यो स्वीकार गरेपछि साथीले तपाईंको स्क्रिन देख्न र पूरा Android फोन (अन्य एपहरू समेत) मा ट्याप/स्वाइप गर्न सक्नुहुन्छ।</li>
-                          <li>Remote Help चालु हुँदा बैंक एप, OTP वा गोप्य पासवर्ड नखोल्नुहोस्।</li>
-                          <li>तपाईंले जुनसुकै बेला माथिको रातो <strong>रोक्नुहोस् (STOP)</strong> बटन थिचेर नियन्त्रण तुरुन्त बन्द गर्न सक्नुहुन्छ।</li>
-                        </ul>
-                      </div>
-
-                      {isAndroidNative && (
-                        <div className="mt-3 space-y-2">
-                          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
-                            <span className={overlayOk ? "font-semibold text-emerald-300" : "text-amber-200"}>
-                              {overlayOk
-                                ? "✓ Live Pointer गाइड र STOP बटन सक्रिय छ"
-                                : "१. अन्य एपमाथि Pointer र STOP बटन (अनुमति)"}
-                            </span>
-                            {!overlayOk && (
-                              <button
-                                type="button"
-                                onClick={() => window.GChautariAndroid?.openOverlaySettings?.()}
-                                className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
-                              >
-                                अन गर्नुहोस्
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
-                            <span className={accessibilityOk ? "font-semibold text-emerald-300" : "text-slate-300"}>
-                              {accessibilityOk
-                                ? "✓ पूरा टच कन्ट्रोल (Helper) सक्रिय छ"
-                                : helperInstalled
-                                  ? "२. वैकल्पिक: Helper Accessibility अन गर्नुहोस्"
-                                  : "२. वैकल्पिक: पूरा टच कन्ट्रोल (Helper प्लगइन)"}
-                            </span>
-                            {!accessibilityOk && helperInstalled && (
-                              <button
-                                type="button"
-                                onClick={() => window.GChautariAndroid?.openHelperApp?.()}
-                                className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
-                              >
-                                खोल्नुहोस्
-                              </button>
-                            )}
-                          </div>
-
-                          {helperInstalled && !accessibilityOk && (
-                            <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
-                              <span>Android 13+ मा 'Restricted' देखिए Helper App Settings ▸ माथि ⋮ ▸ Allow restricted settings थिच्नुहोस्</span>
-                              <button
-                                type="button"
-                                onClick={() => window.GChautariAndroid?.openHelperAppSettings?.()}
-                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[11px] font-bold text-slate-950"
-                              >
-                                App Info
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-xs text-slate-200">
-                        <input
-                          type="checkbox"
-                          checked={legalAgreed}
-                          onChange={(e) => setLegalAgreed(e.target.checked)}
-                          className="mt-0.5 h-4 w-4 rounded border-white/30 bg-white/10 text-emerald-500"
-                        />
-                        <span>मैले माथिका सर्त पढेँ र स्वेच्छाले Remote Help अनुमति दिन सहमत छु।</span>
-                      </label>
-
-                      <div className="mt-5 flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => void declinePendingRemoteHelp()}
-                          className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
-                        >
-                          अस्वीकार गर्नुहोस्
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!legalAgreed}
-                          onClick={() => void acceptPendingRemoteHelp()}
-                          className="flex-1 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
-                        >
-                          स्वीकार र सुरु गर्नुहोस्
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
             <canvas

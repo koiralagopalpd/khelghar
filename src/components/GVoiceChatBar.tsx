@@ -192,6 +192,18 @@ export function speakGText(rawText: string, onEnd?: () => void, mode?: string): 
         return;
       }
       if (res.status === 403 || res.status === 429) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('khelghar:g-voice-error', {
+              detail: {
+                message:
+                  typeof data?.error === 'string' && data.error.trim()
+                    ? data.error.trim()
+                    : 'AI Voice अहिले उपलब्ध छैन।',
+              },
+            })
+          );
+        }
         onEnd?.();
         return;
       }

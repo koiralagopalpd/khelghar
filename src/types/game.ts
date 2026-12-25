@@ -25,7 +25,6 @@ export interface UserProfile {
   isPublicProfile: boolean;
   birthday?: string;
   isAdmin?: boolean;
-  remoteHelpAllowed?: boolean;
   aiVoiceAllowed?: boolean;
   aiVoiceDailyLimit?: number;
   selectedWallpaperId?: string;
@@ -40,7 +39,6 @@ export interface AppFeatures {
   callsEnabled: boolean;
   videoCallsEnabled: boolean;
   screenShareEnabled: boolean;
-  remoteHelpEnabled: boolean;
   locationShareEnabled: boolean;
   scheduledMessagesEnabled: boolean;
   gAiEnabled: boolean;

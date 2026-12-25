@@ -63,6 +63,9 @@ import {
 import {
   blockUser,
   clearGChatHistory,
+  clearGAIMemory,
+  deleteGAIMemoryNote,
+  getGAIMemory,
   addKhelgharToGroupRoom,
   deleteSentMessage,
   findUserByUsername,
@@ -629,15 +632,32 @@ export const SocialDrawer: React.FC<Props> = ({
     return () => window.removeEventListener('gchautari:gmode-changed', onModeChanged);
   }, []);
   const [clearingGChat, setClearingGChat] = useState(false);
+  const [gMemoryOpen, setGMemoryOpen] = useState(false);
+  const [gMemoryLoading, setGMemoryLoading] = useState(false);
+  const [gMemoryNotes, setGMemoryNotes] = useState<string[]>([]);
+  const [gMemoryConsent, setGMemoryConsent] = useState(false);
+  const [gMemoryError, setGMemoryError] = useState('');
   const [gProfileComplete, setGProfileComplete] = useState(true);
   const [gSending, setGSending] = useState(false);
   const [gVoiceOpen, setGVoiceOpen] = useState(false);
   const [gSpeakingId, setGSpeakingId] = useState<string | null>(null);
   useEffect(() => {
+    const onVoiceErr = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        setInviteError(detail.message);
+      }
+      setGSpeakingId(null);
+    };
+    window.addEventListener('khelghar:g-voice-error', onVoiceErr);
+    return () => window.removeEventListener('khelghar:g-voice-error', onVoiceErr);
+  }, []);
+  useEffect(() => {
     if (!isOpen || tab !== 'chat' || activeFriend?.uid !== KHELGHAR_CONTACT.uid) {
       stopGSpeech();
       setGSpeakingId(null);
       setGVoiceOpen(false);
+      setGMemoryOpen(false);
     }
   }, [isOpen, tab, activeFriend?.uid]);
 
@@ -1383,6 +1403,41 @@ export const SocialDrawer: React.FC<Props> = ({
       setInviteError(err instanceof Error ? err.message : 'G सँग कुरा गर्न सकिएन।');
     } finally {
       setGSending(false);
+    }
+  };
+
+  const openGMemory = async () => {
+    setGMemoryOpen(true);
+    setGMemoryLoading(true);
+    setGMemoryError('');
+    try {
+      const data = await getGAIMemory(childMode ? 'child' : gMode);
+      setGMemoryNotes(Array.isArray(data.notes) ? data.notes : []);
+      setGMemoryConsent(Boolean(data.memoryConsent));
+    } catch (err) {
+      setGMemoryError(err instanceof Error ? err.message : 'स्मृति लोड गर्न सकिएन।');
+    } finally {
+      setGMemoryLoading(false);
+    }
+  };
+
+  const handleDeleteGMemoryNote = async (index: number) => {
+    setGMemoryError('');
+    try {
+      const next = await deleteGAIMemoryNote(index, childMode ? 'child' : gMode);
+      setGMemoryNotes(next);
+    } catch (err) {
+      setGMemoryError(err instanceof Error ? err.message : 'हटाउन सकिएन।');
+    }
+  };
+
+  const handleClearAllGMemory = async () => {
+    setGMemoryError('');
+    try {
+      await clearGAIMemory(childMode ? 'child' : gMode);
+      setGMemoryNotes([]);
+    } catch (err) {
+      setGMemoryError(err instanceof Error ? err.message : 'सबै हटाउन सकिएन।');
     }
   };
 
@@ -2376,18 +2431,29 @@ export const SocialDrawer: React.FC<Props> = ({
                       </div>
                     )}
 
-                {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && messages.length > 0 && (
+                {tab === 'chat' && activeFriend && activeFriend.uid === KHELGHAR_CONTACT.uid && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      disabled={clearingGChat || gSending}
-                      onClick={() => void handleClearGChat()}
-                      className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
-                      aria-label="नयाँ च्याट सुरु गर्नुहोस्"
-                      title="नयाँ च्याट"
+                      onClick={() => void openGMemory()}
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      aria-label="G को स्मृति हेर्नुहोस्"
+                      title="G स्मृति"
                     >
-                      <RotateCcw className="h-4 w-4" />
+                      <Bookmark className="h-4 w-4" />
                     </button>
+                    {messages.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingGChat || gSending}
+                        onClick={() => void handleClearGChat()}
+                        className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+                        aria-label="नयाँ च्याट सुरु गर्नुहोस्"
+                        title="नयाँ च्याट"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -3874,6 +3940,76 @@ export const SocialDrawer: React.FC<Props> = ({
           </Suspense>
         );
       })()}
+
+      {gMemoryOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setGMemoryOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#101824] p-4 text-slate-100 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">G को स्मृति ({childMode || gMode === 'child' ? 'बच्चा मोड' : 'वयस्क मोड'})</h3>
+                <p className="text-[11px] text-slate-400">
+                  {gMemoryConsent ? 'नयाँ जानकारी सम्झन अनुमति खुलै छ।' : 'स्मृति अनुमति बन्द छ (सेटिङबाट खोल्न सकिन्छ)।'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGMemoryOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-slate-300 hover:bg-white/10"
+                aria-label="बन्द गर्नुहोस्"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {gMemoryError && (
+              <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {gMemoryError}
+              </div>
+            )}
+
+            <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+              {gMemoryLoading ? (
+                <div className="py-6 text-center text-xs text-slate-400">लोड हुँदैछ...</div>
+              ) : gMemoryNotes.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">अहिलेसम्म कुनै स्मृति सुरक्षित छैन।</div>
+              ) : (
+                gMemoryNotes.map((note, idx) => (
+                  <div key={`${idx}-${note.slice(0, 12)}`} className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                    <p className="text-xs leading-relaxed text-slate-100">{note}</p>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteGMemoryNote(idx)}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-300 hover:bg-rose-500/20"
+                      aria-label="यो स्मृति हटाउनुहोस्"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {gMemoryNotes.length > 0 && (
+              <div className="mt-4 flex justify-end border-t border-white/10 pt-3">
+                <button
+                  type="button"
+                  onClick={() => void handleClearAllGMemory()}
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
+                >
+                  सबै स्मृति हटाउनुहोस्
+                </button>
+              </div>
+            )}
+          </div>
+        </div>,
+        document.body
+      )}
     </>
   );
 };

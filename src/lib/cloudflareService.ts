@@ -376,7 +376,7 @@ export async function joinGameRoomByCode(input:string,p:UserProfile):Promise<Gam
 export async function startGameRoom(id:string,state:Record<string,unknown>){const r=await getRoomById(id);if(!r)throw new Error('Room not found');const next={...r,status:'playing' as const,currentTurnSeat:0,gameState:state,updatedAt:Date.now()};const res=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(id),'PUT',next);roomCache.set(id,res?.room||next);}
 export async function updateGameRoom(room:GameRoom,patch:Partial<GameRoom>){const base=roomCache.get(room.id)||room;const attemptPut=async(src:GameRoom)=>{const next={...src,...patch,updatedAt:Date.now()};const res=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(room.id),'PUT',next);const saved=res?.room||next;roomCache.set(room.id,saved);return saved;};try{return await attemptPut(base);}catch(err){const status=(err as {status?:number}|null)?.status;if(status===409){const fresh=await getRoomById(room.id);if(fresh)return attemptPut(fresh);}throw err;}}
 const SERVER_GROUP_META_KEYS=['_groupId','_spectatorUids','_invitedUids','_declinedUids','_forfeitedUids','_forfeitedSeats','_roomControl'] as const;
-export async function submitRoomMove(p:{roomId:string;moveCount:number;currentTurnSeat:number;gameState:Record<string,unknown>;winnerUid?:string;winnerName?:string}){const r=roomCache.get(p.roomId)||(await getRoomById(p.roomId));if(!r)throw new Error('Room not found');const mergedGameState:Record<string,unknown>={...p.gameState};const existingState=(r.gameState||{}) as Record<string,unknown>;for(const k of SERVER_GROUP_META_KEYS){if(existingState[k]!==undefined&&mergedGameState[k]===undefined){mergedGameState[k]=existingState[k];}}const next={...r,status:p.winnerUid?'finished' as const:'playing' as const,moveCount:Math.max(p.moveCount,r.moveCount+1),currentTurnSeat:p.currentTurnSeat,winnerUid:p.winnerUid||'',winnerName:(p.winnerName||'').slice(0,40),gameState:mergedGameState,updatedAt:Date.now()};try{const res=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(p.roomId),'PUT',next);roomCache.set(p.roomId,res?.room||next);}catch(err){roomCache.delete(p.roomId);throw err;}}
+export async function submitRoomMove(p:{roomId:string;moveCount:number;currentTurnSeat:number;gameState:Record<string,unknown>;winnerUid?:string;winnerName?:string}){const buildNext=(base:GameRoom)=>{const mergedGameState:Record<string,unknown>={...p.gameState};const existingState=(base.gameState||{}) as Record<string,unknown>;for(const k of SERVER_GROUP_META_KEYS){if(existingState[k]!==undefined&&mergedGameState[k]===undefined){mergedGameState[k]=existingState[k];}}return{...base,status:p.winnerUid?'finished' as const:'playing' as const,moveCount:Math.max(p.moveCount,base.moveCount+1),currentTurnSeat:p.currentTurnSeat,winnerUid:p.winnerUid||'',winnerName:(p.winnerName||'').slice(0,40),gameState:mergedGameState,updatedAt:Date.now()};};const r=roomCache.get(p.roomId)||(await getRoomById(p.roomId));if(!r)throw new Error('Room not found');const next=buildNext(r);try{const res=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(p.roomId),'PUT',next);roomCache.set(p.roomId,res?.room||next);}catch(err){const status=(err as {status?:number}|null)?.status;if(status===409){roomCache.delete(p.roomId);const fresh=await getRoomById(p.roomId).catch(()=>null);if(fresh&&fresh.status==='playing'&&fresh.currentTurnSeat===r.currentTurnSeat){const stripMeta=(s:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const [k,v] of Object.entries(s)){if(!SERVER_GROUP_META_KEYS.includes(k as typeof SERVER_GROUP_META_KEYS[number]))out[k]=v;}return JSON.stringify(out);};if(stripMeta(fresh.gameState||{})===stripMeta(r.gameState||{})){const retryNext=buildNext(fresh);const retryRes=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(p.roomId),'PUT',retryNext);roomCache.set(p.roomId,retryRes?.room||retryNext);return;}}}roomCache.delete(p.roomId);throw err;}}
 export async function deleteGameRoom(id:string){await api('/room-hub/'+encodeURIComponent(id),'DELETE').catch((e)=>{if(!/404|not found/i.test(String(e)))throw e;});await api('/data/rooms/'+encodeURIComponent(id),'DELETE').catch((e)=>{if(!/404|not found/i.test(String(e)))throw e;});roomCache.delete(id);}
 export async function deleteWaitingRoom(id:string){try{await deleteGameRoom(id);}catch{}}
 export async function updateRoomControl(p:{room:GameRoom;control:RoomControlMeta;statusOverride?:'playing'|'finished'}){const base=roomCache.get(p.room.id)||p.room;const attemptPut=async(room:GameRoom)=>{const next={...room,status:p.statusOverride??room.status,moveCount:room.moveCount+1,gameState:{...room.gameState,_roomControl:p.control},updatedAt:Date.now()};const res=await api<{ok?:boolean;room?:GameRoom}>('/room-hub/'+encodeURIComponent(room.id),'PUT',next);roomCache.set(p.room.id,res?.room||next);};try{await attemptPut(base);}catch(err){const status=(err as {status?:number}|null)?.status;if(status===409){const fresh=await getRoomById(p.room.id);if(fresh){await attemptPut(fresh);return;}}throw err;}}
@@ -442,15 +442,15 @@ export interface GAIMemoryData {
  notes:string[];
  memoryConsent:boolean;
 }
-export async function getGAIMemory():Promise<GAIMemoryData>{
- return api<GAIMemoryData>('/g/memory');
+export async function getGAIMemory(mode:'child'|'adult'='child'):Promise<GAIMemoryData>{
+ return api<GAIMemoryData>('/g/memory?mode='+encodeURIComponent(mode));
 }
-export async function deleteGAIMemoryNote(index:number):Promise<string[]>{
- const r=await api<{ok:boolean;notes:string[]}>('/g/memory?index='+encodeURIComponent(String(index)),'DELETE');
+export async function deleteGAIMemoryNote(index:number,mode:'child'|'adult'='child'):Promise<string[]>{
+ const r=await api<{ok:boolean;notes:string[]}>('/g/memory?mode='+encodeURIComponent(mode)+'&index='+encodeURIComponent(String(index)),'DELETE');
  return r.notes||[];
 }
-export async function clearGAIMemory():Promise<void>{
- await api('/g/memory','DELETE');
+export async function clearGAIMemory(mode:'child'|'adult'='child'):Promise<void>{
+ await api('/g/memory?mode='+encodeURIComponent(mode),'DELETE');
 }
 export async function clearGChatHistory(mode:'child'|'adult'='child'):Promise<void>{
  await api('/g/chat?mode='+encodeURIComponent(mode),'DELETE');
@@ -542,7 +542,7 @@ export interface AdminOverviewStats{
  totalUsers:number;bannedUsers:number;totalMessages:number;activeRooms:number;openReports:number;pendingScheduled:number;activeWallpapers:number;
 }
 export interface AdminUserItem{
- uid:string;email:string;username:string|null;displayName:string;avatarColor:string;avatarUrl?:string;role:string;isBanned:boolean;remoteHelpAllowed:boolean;aiVoiceAllowed:boolean;aiVoiceDailyLimit:number;aiVoiceUsedToday:number;selectedWallpaperId:string;birthday:string;createdAt:number;lastSeenAt:number;isAdmin:boolean;
+ uid:string;email:string;username:string|null;displayName:string;avatarColor:string;avatarUrl?:string;role:string;isBanned:boolean;aiVoiceAllowed:boolean;aiVoiceDailyLimit:number;aiVoiceUsedToday:number;selectedWallpaperId:string;birthday:string;createdAt:number;lastSeenAt:number;isAdmin:boolean;
 }
 export interface AdminReportItem{
  id:string;reporterUid:string;reporterName:string;targetUid:string;targetName:string;targetBanned:boolean;reason:string;details:string;createdAt:number;

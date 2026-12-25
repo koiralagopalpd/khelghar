@@ -509,14 +509,14 @@ const isAdminUser=(u:any)=>String(u?.email||"").trim().toLowerCase()===ADMIN_EMA
 type AppFeatures={
  maintenanceMode:boolean;maintenanceMessage:string;minApkVersionCode:number;
  callsEnabled:boolean;videoCallsEnabled:boolean;screenShareEnabled:boolean;
- remoteHelpEnabled:boolean;locationShareEnabled:boolean;scheduledMessagesEnabled:boolean;
+ locationShareEnabled:boolean;scheduledMessagesEnabled:boolean;
  gAiEnabled:boolean;gAiVoiceEnabled:boolean;defaultAiVoiceDailyLimit:number;gamesEnabled:boolean;registrationEnabled:boolean;
  defaultMaxGroupsPerUser:number;dailyWallpaperLimit:number;
 };
 const DEFAULT_FEATURES:AppFeatures={
  maintenanceMode:false,maintenanceMessage:"एप मर्मत कार्य हुँदैछ। कृपया केही समयपछि फेरि खोल्नुहोस्।",minApkVersionCode:0,
  callsEnabled:true,videoCallsEnabled:true,screenShareEnabled:true,
- remoteHelpEnabled:false,locationShareEnabled:true,scheduledMessagesEnabled:true,
+ locationShareEnabled:true,scheduledMessagesEnabled:true,
  gAiEnabled:true,gAiVoiceEnabled:true,defaultAiVoiceDailyLimit:15,gamesEnabled:true,registrationEnabled:true,
  defaultMaxGroupsPerUser:1,dailyWallpaperLimit:5
 };
@@ -914,7 +914,6 @@ function formatPublicUser(u:any){
  return{
   ...u,
   isBanned:Number(u.isBanned||0)===1&&!isAdminUser(u),
-  remoteHelpAllowed:false,
   aiVoiceAllowed:isAdminUser(u)||Number(u.aiVoiceAllowed??1)===1,
   aiVoiceDailyLimit:Number.isFinite(Number(u.aiVoiceDailyLimit))?Math.max(0,Math.min(200,Math.round(Number(u.aiVoiceDailyLimit)))):15,
   selectedWallpaperId:String(u.selectedWallpaperId||""),
@@ -959,7 +958,7 @@ async function getRequestSessionHash(req:Request){
 async function currentUserWithSession(req:Request,env:Env):Promise<{user:any;sessionHash:string}>{
  await ensureMessengerSafetySchema(env.DB);
  await ensureSuperFeaturesSchema(env.DB);
- const userSelect="SELECT u.uid,u.email,u.username,u.username_lower AS usernameLower,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt,u.total_score AS totalScore,u.wins,u.losses,u.games_played AS gamesPlayed,u.ludo_wins AS ludoWins,u.kaudi_wins AS kaudiWins,u.bagh_chal_wins AS baghChalWins,u.carrom_wins AS carromWins,u.is_public_profile AS isPublicProfile,u.email_verified AS emailVerified,u.date_of_birth AS dateOfBirth,u.terms_version AS termsVersion,u.terms_accepted_at AS termsAcceptedAt,u.role,u.is_banned AS isBanned,u.remote_help_allowed AS remoteHelpAllowed,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,u.selected_wallpaper_id AS selectedWallpaperId,u.birthday FROM ";
+ const userSelect="SELECT u.uid,u.email,u.username,u.username_lower AS usernameLower,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.updated_at AS lastSeenAt,u.total_score AS totalScore,u.wins,u.losses,u.games_played AS gamesPlayed,u.ludo_wins AS ludoWins,u.kaudi_wins AS kaudiWins,u.bagh_chal_wins AS baghChalWins,u.carrom_wins AS carromWins,u.is_public_profile AS isPublicProfile,u.email_verified AS emailVerified,u.date_of_birth AS dateOfBirth,u.terms_version AS termsVersion,u.terms_accepted_at AS termsAcceptedAt,u.role,u.is_banned AS isBanned,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,u.selected_wallpaper_id AS selectedWallpaperId,u.birthday FROM ";
  const sessionHash=await getRequestSessionHash(req);
  if(sessionHash){
   const u=formatPublicUser(await env.DB.prepare(userSelect+"sessions s JOIN users u ON u.uid=s.uid WHERE s.id_hash=? AND s.expires_at>?").bind(sessionHash,Date.now()).first<any>());
@@ -1007,6 +1006,9 @@ function withSecurityHeaders(res:Response):Response{
   if(!headers.has("referrer-policy"))headers.set("referrer-policy","strict-origin-when-cross-origin");
   if(!headers.has("strict-transport-security"))headers.set("strict-transport-security","max-age=31536000; includeSubDomains");
   if(!headers.has("permissions-policy"))headers.set("permissions-policy","camera=(self), microphone=(self), geolocation=(self), payment=(), usb=()");
+  if(!headers.has("content-security-policy")&&(headers.get("content-type")||"").includes("text/html")){
+    headers.set("content-security-policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'");
+  }
   return new Response(res.body,{status:res.status,statusText:res.statusText,headers});
 }
 export default {
@@ -1036,6 +1038,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
     return json({ok,service:"khelghar-cloudflare",d1,durableObjects,r2:Boolean(env.CHAT_MEDIA),fcm:Boolean(env.FCM_SERVICE_ACCOUNT_JSON),turn:Boolean(env.TURN_KEY_ID&&env.TURN_KEY_API_TOKEN),realtimeSfu:Boolean(env.REALTIME_APP_ID&&env.REALTIME_APP_SECRET),emailOtp:Boolean(env.RESEND_API_KEY),liveVoice:Boolean(env.GEMINI_API_KEY),...(ok?{}:{error}),time:Date.now()},ok?200:503);
   }
   if(path==="/api/weather/search"&&req.method==="GET"){
+    if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"weather_search",30,60000))return json({error:"धेरै अनुरोध भए। कृपया १ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);
     const q=String(url.searchParams.get("q")||"").trim().slice(0,80);
     if(q.length<2)return json({results:[]});
     try{
@@ -1323,7 +1326,8 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       await clearRateLimit(env.DB,rateKey);
       await clearRateLimit(env.DB,"register:"+email);
       const token=await session(uid,env),isNativeReq=req.headers.get("x-client-platform")==="capacitor-android";
-      return new Response(JSON.stringify({ok:true,user:{uid,email,emailVerified:true,dateOfBirth:pending.date_of_birth,termsVersion:pending.terms_version,termsAcceptedAt:pending.terms_accepted_at,isAdmin:email===ADMIN_EMAIL,remoteHelpAllowed:true,selectedWallpaperId:""},...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":cookie(token,2592000)}});
+      const features=await getAppFeatures(env.DB);
+      return new Response(JSON.stringify({ok:true,user:{uid,email,emailVerified:true,dateOfBirth:pending.date_of_birth,termsVersion:pending.terms_version,termsAcceptedAt:pending.terms_accepted_at,isAdmin:email===ADMIN_EMAIL,aiVoiceAllowed:true,aiVoiceDailyLimit:features.defaultAiVoiceDailyLimit,selectedWallpaperId:""},...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":cookie(token,2592000)}});
     }
     if(path==="/api/auth/login"&&req.method==="POST"){if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_login",30,300000))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const b=await req.json() as any,email=String(b.email||"").trim().toLowerCase();const rateKey="login:"+email;if(await checkRateLimit(env.DB,rateKey))return json({error:"धेरै पटक गलत प्रयास भयो। ५ मिनेटपछि फेरि प्रयास गर्नुहोस्।"},429);const u=await env.DB.prepare("SELECT uid,password_hash,password_salt,is_banned AS isBanned FROM users WHERE email=?").bind(email).first<any>();if(!u?.password_hash){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}if(Number(u.isBanned||0)===1&&email!==ADMIN_EMAIL)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);const salt=Uint8Array.from(atob(u.password_salt),c=>c.charCodeAt(0));if(!(await verifyPassword(String(b.password||""),salt,String(u.password_hash||"")))){await recordRateFailure(env.DB,rateKey,8,300000);return json({error:"Email वा Password मिलेन।"},401);}await clearRateLimit(env.DB,rateKey);if(!String(u.password_hash).startsWith(PASSWORD_HASH_PREFIX)){const upgradedSalt=crypto.getRandomValues(new Uint8Array(16));const upgradedHash=await derivePassword(String(b.password||""),upgradedSalt);await env.DB.prepare("UPDATE users SET password_hash=?,password_salt=?,updated_at=? WHERE uid=?").bind(upgradedHash,b64(upgradedSalt),Date.now(),u.uid).run();}const token=await session(u.uid,env);const isNativeReq=req.headers.get("x-client-platform")==="capacitor-android";return new Response(JSON.stringify({user:await currentUser(new Request(req.url,{headers:{cookie:"khel_session="+token}}),env),...(isNativeReq?{token}:{})}),{headers:{"content-type":"application/json","set-cookie":cookie(token,2592000)}});}
     if(path==="/api/auth/native/exchange"&&req.method==="POST"){if(await consumeApiRateLimit(env.DB,"ip:"+getClientIp(req),"auth_native",20,300000))return json({error:"धेरै अनुरोध भए। ५ मिनेटपछि प्रयास गर्नुहोस्।"},429);const b=await req.json() as any;const handoff=String(b.code||"");if(!/^[A-Za-z0-9_-]{30,100}$/.test(handoff))return json({error:"Native login code अमान्य छ।"},400);await env.DB.prepare("CREATE TABLE IF NOT EXISTS native_oauth_codes (code_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)").run();const row=await env.DB.prepare("UPDATE native_oauth_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? RETURNING uid").bind(Date.now(),await digest(handoff),Date.now()).first<any>();if(!row?.uid)return json({error:"Login code सकियो वा प्रयोग भइसकेको छ। फेरि Google Login गर्नुहोस्।"},401);const token=await session(row.uid,env);const user=await currentUser(new Request(req.url,{headers:{authorization:"Bearer "+token}}),env);if(user?.isBanned)return json({error:"तपाईंको खाता Admin द्वारा निलम्बन (Ban) गरिएको छ।"},403);return new Response(JSON.stringify({token,user}),{headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","set-cookie":cookie(token,2592000)}});}
@@ -1412,6 +1416,9 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         await ensureStatusesSchema(env.DB);
         const stObjs=await env.DB.prepare("SELECT media_key FROM user_statuses WHERE uid=? AND media_key<>''").bind(user.uid).all<any>().catch(()=>({results:[]}));
         for(const s of stObjs.results||[])await env.CHAT_MEDIA.delete(s.media_key).catch(()=>{});
+        await ensureGroupRoomsSchema(env.DB);
+        const grpObjs=await env.DB.prepare("SELECT media_key FROM group_room_messages WHERE sender_uid=? AND media_key<>''").bind(user.uid).all<any>().catch(()=>({results:[]}));
+        for(const g of grpObjs.results||[])await env.CHAT_MEDIA.delete(g.media_key).catch(()=>{});
       }
       await ensureGroupRoomsSchema(env.DB);
       await ensureFamilySchema(env.DB);
@@ -1746,7 +1753,18 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       try{await env.DB.prepare("ALTER TABLE g_ai_usage ADD COLUMN voice_requests INTEGER NOT NULL DEFAULT 0").run();}catch(e){if(!/duplicate column/i.test(String(e)))throw e;}
       await env.DB.prepare("CREATE TABLE IF NOT EXISTS g_ai_memories (actor_key TEXT PRIMARY KEY,notes TEXT NOT NULL DEFAULT '[]',updated_at INTEGER NOT NULL)").run();
     };
-    const checkAndConsumeAiVoiceQuota=async(actorKey:string,consume=true)=>{
+    const getFamilyVoiceQuotaKeys=async(ownerUid:string,extraActorKey?:string)=>{
+      await ensureFamilySchema(env.DB);
+      const famRow=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(ownerUid).first<any>().catch(()=>null);
+      const keys=new Set<string>([ownerUid,"gchild:"+ownerUid]);
+      if(extraActorKey)keys.add(extraActorKey);
+      if(famRow?.familyId){
+        const kids=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND role='child'").bind(famRow.familyId).all<any>().catch(()=>({results:[]}));
+        for(const k of kids.results||[]){if(k?.id)keys.add("child:"+String(k.id));}
+      }
+      return Array.from(keys);
+    };
+    const claimAiVoiceQuota=async(actorKey:string)=>{
       if(!appFeatures.gAiEnabled)return{ok:false,status:403,error:"G AI सेवा हाल Admin द्वारा बन्द गरिएको छ।"};
       if(!appFeatures.gAiVoiceEnabled&&!isAdminUser(user))return{ok:false,status:403,error:"AI Voice सेवा हाल Admin द्वारा बन्द गरिएको छ।"};
       if(!isAdminUser(user)&&!user.aiVoiceAllowed)return{ok:false,status:403,error:"तपाईंको खाताका लागि AI Voice सेवा Admin द्वारा बन्द गरिएको छ।"};
@@ -1755,13 +1773,16 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       const effectiveLimit=isAdminUser(user)?999:Math.max(0,userLim);
       if(effectiveLimit<=0)return{ok:false,status:403,error:"तपाईंको खाताको दैनिक AI Voice सीमा ० राखिएको छ।"};
       const todayKey=getNepalDateKey();
-      const row=await env.DB.prepare("SELECT voice_requests AS voiceRequests FROM g_ai_usage WHERE usage_date=? AND actor_key=?").bind(todayKey,actorKey).first<any>();
-      const used=Number(row?.voiceRequests||0);
-      if(used>=effectiveLimit)return{ok:false,status:429,error:`आजको तपाईंको AI Voice सीमा (${effectiveLimit} पटक) पूरा भयो। भोलि फेरि प्रयोग गर्नुहोस्।`};
-      if(consume){
-        await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,voice_requests,updated_at) VALUES(?,?,0,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET voice_requests=voice_requests+1,updated_at=excluded.updated_at").bind(todayKey,actorKey,Date.now()).run();
-      }
-      return{ok:true,used:used+(consume?1:0),limit:effectiveLimit};
+      const list=await getFamilyVoiceQuotaKeys(user.uid,actorKey);
+      const placeholders=list.map(()=>"?").join(",");
+      const usedBeforeRow=await env.DB.prepare(`SELECT COALESCE(SUM(voice_requests),0) AS total FROM g_ai_usage WHERE usage_date=? AND actor_key IN (${placeholders})`).bind(todayKey,...list).first<any>().catch(()=>null);
+      const claimed=await env.DB.prepare(`INSERT INTO g_ai_usage(usage_date,actor_key,requests,voice_requests,updated_at) SELECT ?,?,0,1,? WHERE (SELECT COALESCE(SUM(g.voice_requests),0) FROM g_ai_usage g WHERE g.usage_date=? AND g.actor_key IN (${placeholders}))<? ON CONFLICT(usage_date,actor_key) DO UPDATE SET voice_requests=voice_requests+1,updated_at=excluded.updated_at RETURNING voice_requests`).bind(todayKey,actorKey,Date.now(),todayKey,...list,effectiveLimit).first<any>();
+      if(!claimed)return{ok:false,status:429,error:`आजको तपाईंको AI Voice सीमा (${effectiveLimit} पटक) पूरा भयो। भोलि फेरि प्रयोग गर्नुहोस्।`};
+      return{ok:true,used:Number(usedBeforeRow?.total||0)+1,limit:effectiveLimit,todayKey};
+    };
+    const refundAiVoiceQuota=async(actorKey:string,todayKey?:string)=>{
+      const key=todayKey||getNepalDateKey();
+      await env.DB.prepare("UPDATE g_ai_usage SET voice_requests=MAX(0,voice_requests-1) WHERE usage_date=? AND actor_key=?").bind(key,actorKey).run().catch(()=>{});
     };
     const resolveGActor=async(modeHint="child")=>{
       await ensureFamilySchema(env.DB);
@@ -1776,10 +1797,11 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       }
       const mode=modeHint==="adult"?"adult":"child";
       let profile=await env.DB.prepare("SELECT preferred_name AS preferredName,about,age_range AS ageRange,school_grade AS schoolGrade,language,interests,behavior_style AS behaviorStyle,memory_consent AS memoryConsent FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>();
-      if(!profile){profile={preferredName:"",about:"",ageRange:"",schoolGrade:"",language:"नेपाली",interests:"[]",behaviorStyle:"मिल्ने साथी",memoryConsent:1};await env.DB.prepare("INSERT OR IGNORE INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(user.uid,"","","","","नेपाली","[]","मिल्ने साथी",1,0,Date.now(),Date.now()).run();}
+      if(!profile){profile={preferredName:"",about:"",ageRange:"",schoolGrade:"",language:"नेपाली",interests:"[]",behaviorStyle:"मिल्ने साथी",memoryConsent:0};await env.DB.prepare("INSERT OR IGNORE INTO g_ai_profiles(uid,preferred_name,about,age_range,school_grade,language,interests,behavior_style,memory_consent,onboarding_complete,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(user.uid,"","","","","नेपाली","[]","मिल्ने साथी",0,0,Date.now(),Date.now()).run();}
       const family=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>();
       if(mode==="child"){
-        return{actorKey:"gchild:"+user.uid,familyId:String(family?.familyId||""),profile:{preferredName:"",about:"",ageRange:"",schoolGrade:"",language:profile.language||"नेपाली",interests:"[]",behaviorStyle:"मायालु र खेलकुदमैत्री साथी",memoryConsent:1},child:true};
+        const parentConsent=Number(profile?.memoryConsent||0)===1?1:0;
+        return{actorKey:"gchild:"+user.uid,familyId:String(family?.familyId||""),profile:{preferredName:"",about:"",ageRange:"",schoolGrade:"",language:profile.language||"नेपाली",interests:"[]",behaviorStyle:"मायालु र खेलकुदमैत्री साथी",memoryConsent:parentConsent},child:true};
       }
       return{actorKey:user.uid,familyId:String(family?.familyId||""),profile,child:false};
     };
@@ -1808,21 +1830,25 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       const modeParam=body?.mode==="adult"?"adult":"child";
       const actor=await resolveGActor(modeParam);
       if("errorResponse"in actor&&actor.errorResponse)return actor.errorResponse;
-      const voiceGate=await checkAndConsumeAiVoiceQuota(actor.actorKey,true);
-      if(!voiceGate.ok)return json({error:voiceGate.error},voiceGate.status);
       const rawText=String(body?.text||"").replace(/\[\[\s*(?:TRANSCRIPT|GAME|MEMORY):\s*[\s\S]*?\]\]/gi,"").replace(/G\s+CHAUTARI/gi,"जी चौतारी").replace(/(^|\s)G(\s|$|[,.!?।])/g,"$1जी$2").replace(/\p{Extended_Pictographic}/gu,"").replace(/[*_`#~•]/g," ").replace(/[—·]/g,", ").replace(/\s+/g," ").trim().slice(0,900);
       if(!rawText)return json({error:"पढ्ने पाठ खाली छ।"},400);
+      const voiceGate=await claimAiVoiceQuota(actor.actorKey);
+      if(!voiceGate.ok)return json({error:voiceGate.error},voiceGate.status);
       try{
         const ttsRes=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_API_KEY,"User-Agent":"aistudio-build"},body:JSON.stringify({model:"gemini-3.8-flash-lite-tts",input:[{type:"text",text:rawText,annotations:[{type:"speech_metadata",style:"Brisk, crisp, warm native Nepali speaker from Nepal chatting naturally like a real human friend at an upbeat conversational pace—clear Devanagari pronunciation, zero slowness"}]}],response_format:{type:"audio"},generation_config:{speech_config:[{voice:"Kore"}]},store:false})});
         const ttsData=await ttsRes.json().catch(()=>({})) as any;
         const audioBase64=String(ttsData?.output_audio?.data||"");
         const audioMimeType=typeof ttsData?.output_audio?.mime_type==="string"&&ttsData.output_audio.mime_type?ttsData.output_audio.mime_type:"audio/wav";
         if(!ttsRes.ok||!audioBase64){
+          await refundAiVoiceQuota(actor.actorKey,voiceGate.todayKey);
           const providerDetail=String(ttsData?.error?.message||ttsData?.message||"").replace(/[\r\n]+/g," ").slice(0,140);
           return json({error:"आवाज तयार पार्न सकिएन।"+(providerDetail?" ("+providerDetail+")":"")},502);
         }
-        return json({audioBase64,mimeType:audioMimeType,voiceUsedToday:voiceGate.used,voiceDailyLimit:voiceGate.limit});
-      }catch{return json({error:"TTS सेवा असफल भयो।"},503);}
+        return json({audioBase64,mimeType:audioMimeType,voiceUsedToday:Number(voiceGate.used||0),voiceDailyLimit:voiceGate.limit});
+      }catch{
+        await refundAiVoiceQuota(actor.actorKey,voiceGate.todayKey);
+        return json({error:"TTS सेवा असफल भयो।"},503);
+      }
     }
     if((path==="/api/g/chat"&&(req.method==="GET"||req.method==="POST"||req.method==="DELETE"))||(path==="/api/g/voice"&&req.method==="POST")){
       if(!appFeatures.gAiEnabled&&req.method==="POST")return json({error:"G AI सेवा हाल Admin द्वारा अस्थायी रूपमा बन्द गरिएको छ।"},403);
@@ -1845,13 +1871,15 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       if(!env.AI)return json({error:"G AI सेवा अझै Cloudflare Workers AI binding सँग जोडिएको छैन।"},503);
       const body=postBody||{};
       let text=String(body.text||"").trim();
+      let voiceTodayKey="";
       if(path==="/api/g/voice"){
-        const voiceGate=await checkAndConsumeAiVoiceQuota(actorKey,true);
-        if(!voiceGate.ok)return json({error:voiceGate.error},voiceGate.status);
         const audioBase64=String(body.audioBase64||"").replace(/^data:[^,]*;base64,/i,"").trim();
         const cleanMime=String(body.mimeType||"audio/webm").split(";")[0].trim().toLowerCase()||"audio/webm";
         if(!audioBase64)return json({error:"आवाज रेकर्ड भएन। फेरि प्रयास गर्नुहोस्।"},400);
         if(audioBase64.length>2*1024*1024)return json({error:"आवाज फाइल धेरै ठूलो भयो। छोटो सन्देश बोल्नुहोस्।"},413);
+        const voiceGate=await claimAiVoiceQuota(actorKey);
+        if(!voiceGate.ok)return json({error:voiceGate.error},voiceGate.status);
+        voiceTodayKey=voiceGate.todayKey||getNepalDateKey();
         let sttErrorDetail="";
         if(env.GEMINI_API_KEY){
           try{
@@ -1878,20 +1906,36 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
               const stt:any=await env.AI.run("@cf/openai/whisper",{audio:Array.from(bytes)});
               text=String(stt?.text||stt?.result?.text||"").trim();
             }catch(error){
+              if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
               const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,140);
               return json({error:"आवाज बुझ्न सकिएन"+(detail||sttErrorDetail?": "+(detail||sttErrorDetail):"।" )},502);
             }
           }
         }
-        if(!text)return json({error:"आवाज स्पष्ट सुनिएन। कृपया फेरि बोल्नुहोस्।"},400);
+        if(!text){
+          if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+          return json({error:"आवाज स्पष्ट सुनिएन। कृपया फेरि बोल्नुहोस्।"},400);
+        }
       }
-      if(!text)return json({error:"सन्देश लेख्नुहोस्।"},400);
-      if(text.length>3500)return json({error:"एक पटकमा ३,५०० अक्षरसम्मको सन्देश पठाउनुहोस्।"},413);
-      const today=new Date().toISOString().slice(0,10),now=Date.now();
-      const usage=await env.DB.prepare("SELECT requests FROM g_ai_usage WHERE usage_date=? AND actor_key=?").bind(today,actorKey).first<any>();
-      if(Number(usage?.requests||0)>=40)return json({error:"आजको G AI को निःशुल्क व्यक्तिगत सीमा पूरा भयो। भोलि फेरि कुरा गर्न सक्नुहुन्छ।"},429);
+      if(!text){
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+        return json({error:"सन्देश लेख्नुहोस्।"},400);
+      }
+      if(text.length>3500){
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+        return json({error:"एक पटकमा ३,५०० अक्षरसम्मको सन्देश पठाउनुहोस्।"},413);
+      }
+      const today=getNepalDateKey(),now=Date.now();
       const global=await env.DB.prepare("SELECT SUM(requests) AS requests FROM g_ai_usage WHERE usage_date=?").bind(today).first<any>();
-      if(Number(global?.requests||0)>=5000)return json({error:"आजको G AI निःशुल्क सेवा सीमा पूरा भयो। भोलि फेरि उपलब्ध हुनेछ।"},429);
+      if(Number(global?.requests||0)>=5000){
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+        return json({error:"आजको G AI निःशुल्क सेवा सीमा पूरा भयो। भोलि फेरि उपलब्ध हुनेछ।"},429);
+      }
+      const reqClaim=await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,voice_requests,updated_at) VALUES(?,?,1,0,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at WHERE g_ai_usage.requests<40 RETURNING requests").bind(today,actorKey,now).first<any>();
+      if(!reqClaim){
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+        return json({error:"आजको G AI को निःशुल्क व्यक्तिगत सीमा पूरा भयो। भोलि फेरि कुरा गर्न सक्नुहुन्छ।"},429);
+      }
       let familyContext="";
       if(familyId){
         const fam=await env.DB.prepare("SELECT g_shared_knowledge AS sharedKnowledge,g_family_rules AS familyRules FROM families WHERE id=?").bind(familyId).first<any>();
@@ -1933,10 +1977,16 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         const content=choiceContent||result?.response||result?.result?.response||result?.output_text||"";
         rawAnswer=typeof content==="string"?content.trim():Array.isArray(content)?content.map((part:any)=>typeof part==="string"?part:part?.text||"").join("").trim():"";
       }catch(error){
+        await env.DB.prepare("UPDATE g_ai_usage SET requests=MAX(0,requests-1) WHERE usage_date=? AND actor_key=?").bind(today,actorKey).run().catch(()=>{});
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
         const detail=String(error instanceof Error?error.message:error).replace(/[\r\n]+/g," ").slice(0,180);
         return json({error:"G AI सेवा असफल भयो"+(detail?": "+detail:"।")+" केही बेरपछि फेरि प्रयास गर्नुहोस्।"},503);
       }
-      if(!rawAnswer)return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
+      if(!rawAnswer){
+        await env.DB.prepare("UPDATE g_ai_usage SET requests=MAX(0,requests-1) WHERE usage_date=? AND actor_key=?").bind(today,actorKey).run().catch(()=>{});
+        if(voiceTodayKey)await refundAiVoiceQuota(actorKey,voiceTodayKey);
+        return json({error:"G बाट उत्तर आएन। फेरि प्रयास गर्नुहोस्।"},502);
+      }
       const validGames=new Set(["pasa_ludo","bagh_chal","carrom","tayal_chal","snake_ladder","call_break","quiz","yatra","twenty_nine","baghchal_puzzle","checkers","akshar_khel","hisab_daud","nepal_khoj"]);
       const gameMatch=rawAnswer.match(/\[\[\s*GAME:\s*([a-z_]+)\s*\]\]/i);
       const suggestedGame=gameMatch&&validGames.has(gameMatch[1].toLowerCase())?gameMatch[1].toLowerCase():"";
@@ -1952,7 +2002,6 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           memoryAdded=true;
         }
       }
-      await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,updated_at) VALUES(?,?,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET requests=requests+1,updated_at=excluded.updated_at").bind(today,actorKey,now).run();
       if(!ephemeral){
         await env.DB.prepare("INSERT INTO g_ai_messages(id,actor_key,role,content,suggested_game,created_at) VALUES(?,?, 'user', ?, '', ?),(?,?, 'assistant', ?, ?, ?)").bind(crypto.randomUUID(),actorKey,text,now,crypto.randomUUID(),actorKey,cleanAnswer,suggestedGame,now+1).run();
         await env.DB.prepare("DELETE FROM g_ai_messages WHERE actor_key=? AND id NOT IN (SELECT id FROM g_ai_messages WHERE actor_key=? ORDER BY created_at DESC LIMIT 80)").bind(actorKey,actorKey).run();
@@ -2481,7 +2530,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       if(await isBlockedBetween(env.DB,user.uid,toUid))return json({error:"यो प्रयोगकर्तालाई कल गर्न मिल्दैन।"},403);
       const relationship=await env.DB.prepare("SELECT id FROM friend_requests WHERE status='accepted' AND ((from_uid=? AND to_uid=?) OR (from_uid=? AND to_uid=?)) LIMIT 1").bind(user.uid,toUid,toUid,user.uid).first<any>();
       if(!relationship)return json({error:"You can only call an accepted friend"},403);
-      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignalTypes=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks"];
       if(!allowedSignalTypes.includes(type)||!/^[a-f0-9-]{36}$/i.test(callId))return json({error:"Invalid call signal"},400);
       if(type==="offer"){
         if(!appFeatures.callsEnabled)return json({error:"अडियो/भिडियो कल सेवा हाल Admin द्वारा बन्द गरिएको छ।"},403);
@@ -2510,9 +2559,6 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         for(const t of payload.tracks){
           if(!t||typeof t.trackName!=="string"||!t.trackName||t.trackName.length>120||typeof t.mid!=="string"||!t.mid||t.mid.length>64||(t.kind!=="audio"&&t.kind!=="video"))return json({error:"Invalid SFU track"},400);
         }
-      }
-      if(type==="remote_req"||type==="remote_accept"||type==="remote_gesture"){
-        return json({error:"Remote Help सुविधा बन्द गरिएको छ।"},410);
       }
       const event={type:"call:signal",signalType:type,signalId:crypto.randomUUID(),callId,fromUid:user.uid,toUid,mode:callMode,fromName:String(user.displayName||user.username||"साथी").slice(0,40),payload:payload||null,reason:String(body.reason||"").slice(0,32),createdAt:Date.now()};
       const actorInbox=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("call-inbox:"+user.uid));
@@ -3118,7 +3164,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       }
     }
     if(path.startsWith("/api/admin/")){
-      if(!isAdminUser(user))return json({error:"Admin अधिकार (koiralagopalpd@gmail.com) मात्र मान्य छ।"},403);
+      if(!isAdminUser(user))return json({error:"Admin अधिकार मात्र मान्य छ।"},403);
       const adminPath=path.slice("/api/admin/".length);
       if(adminPath==="overview"&&req.method==="GET"){
         const [uTotal,uBanned,msgTotal,roomTotal,repTotal,schedPending,wpTotal,features]=await Promise.all([
@@ -3145,7 +3191,6 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
             callsEnabled:typeof b.callsEnabled==="boolean"?b.callsEnabled:prev.callsEnabled,
             videoCallsEnabled:typeof b.videoCallsEnabled==="boolean"?b.videoCallsEnabled:prev.videoCallsEnabled,
             screenShareEnabled:typeof b.screenShareEnabled==="boolean"?b.screenShareEnabled:prev.screenShareEnabled,
-            remoteHelpEnabled:false,
             locationShareEnabled:typeof b.locationShareEnabled==="boolean"?b.locationShareEnabled:prev.locationShareEnabled,
             scheduledMessagesEnabled:typeof b.scheduledMessagesEnabled==="boolean"?b.scheduledMessagesEnabled:prev.scheduledMessagesEnabled,
             gAiEnabled:typeof b.gAiEnabled==="boolean"?b.gAiEnabled:prev.gAiEnabled,
@@ -3181,12 +3226,14 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       }
       if(adminPath==="users"&&req.method==="GET"){
         await ensureGAiTables();
+        await ensureFamilySchema(env.DB);
         const q=String(url.searchParams.get("q")||"").trim().toLowerCase();
         const todayKey=getNepalDateKey();
+        const aiVoiceSumSql="COALESCE((SELECT SUM(g.voice_requests) FROM g_ai_usage g WHERE g.usage_date=? AND (g.actor_key=u.uid OR g.actor_key='gchild:'||u.uid OR g.actor_key IN (SELECT 'child:'||fm2.id FROM family_members fm1 JOIN family_members fm2 ON fm2.family_id=fm1.family_id AND fm2.role='child' WHERE fm1.uid=u.uid AND fm1.role='parent' AND fm1.status='accepted'))),0) AS aiVoiceUsedToday";
         const rows=q
-          ? await env.DB.prepare("SELECT u.uid,u.email,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.role,u.is_banned AS isBanned,u.remote_help_allowed AS remoteHelpAllowed,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,COALESCE((SELECT SUM(g.voice_requests) FROM g_ai_usage g WHERE g.usage_date=? AND (g.actor_key=u.uid OR g.actor_key='gchild:'||u.uid)),0) AS aiVoiceUsedToday,u.selected_wallpaper_id AS selectedWallpaperId,u.birthday,u.created_at AS createdAt,u.updated_at AS lastSeenAt FROM users u WHERE lower(u.email) LIKE ? OR lower(u.username) LIKE ? OR lower(u.display_name) LIKE ? ORDER BY u.updated_at DESC LIMIT 80").bind(todayKey,"%"+q+"%","%"+q+"%","%"+q+"%").all<any>()
-          : await env.DB.prepare("SELECT u.uid,u.email,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.role,u.is_banned AS isBanned,u.remote_help_allowed AS remoteHelpAllowed,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,COALESCE((SELECT SUM(g.voice_requests) FROM g_ai_usage g WHERE g.usage_date=? AND (g.actor_key=u.uid OR g.actor_key='gchild:'||u.uid)),0) AS aiVoiceUsedToday,u.selected_wallpaper_id AS selectedWallpaperId,u.birthday,u.created_at AS createdAt,u.updated_at AS lastSeenAt FROM users u ORDER BY u.updated_at DESC LIMIT 80").bind(todayKey).all<any>();
-        return json({items:(rows.results||[]).map((r:any)=>({...r,isBanned:Number(r.isBanned||0)===1&&String(r.email||"").toLowerCase()!==ADMIN_EMAIL,remoteHelpAllowed:false,aiVoiceAllowed:String(r.email||"").toLowerCase()===ADMIN_EMAIL||Number(r.aiVoiceAllowed??1)===1,aiVoiceDailyLimit:Number.isFinite(Number(r.aiVoiceDailyLimit))?Math.max(0,Math.min(200,Math.round(Number(r.aiVoiceDailyLimit)))):appFeatures.defaultAiVoiceDailyLimit,aiVoiceUsedToday:Number(r.aiVoiceUsedToday||0),isAdmin:String(r.email||"").toLowerCase()===ADMIN_EMAIL}))});
+          ? await env.DB.prepare(`SELECT u.uid,u.email,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.role,u.is_banned AS isBanned,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,${aiVoiceSumSql},u.selected_wallpaper_id AS selectedWallpaperId,u.birthday,u.created_at AS createdAt,u.updated_at AS lastSeenAt FROM users u WHERE lower(u.email) LIKE ? OR lower(u.username) LIKE ? OR lower(u.display_name) LIKE ? ORDER BY u.updated_at DESC LIMIT 80`).bind(todayKey,"%"+q+"%","%"+q+"%","%"+q+"%").all<any>()
+          : await env.DB.prepare(`SELECT u.uid,u.email,u.username,u.display_name AS displayName,u.avatar_color AS avatarColor,u.avatar_url AS avatarUrl,u.role,u.is_banned AS isBanned,u.ai_voice_allowed AS aiVoiceAllowed,u.ai_voice_daily_limit AS aiVoiceDailyLimit,${aiVoiceSumSql},u.selected_wallpaper_id AS selectedWallpaperId,u.birthday,u.created_at AS createdAt,u.updated_at AS lastSeenAt FROM users u ORDER BY u.updated_at DESC LIMIT 80`).bind(todayKey).all<any>();
+        return json({items:(rows.results||[]).map((r:any)=>({...r,isBanned:Number(r.isBanned||0)===1&&String(r.email||"").toLowerCase()!==ADMIN_EMAIL,aiVoiceAllowed:String(r.email||"").toLowerCase()===ADMIN_EMAIL||Number(r.aiVoiceAllowed??1)===1,aiVoiceDailyLimit:Number.isFinite(Number(r.aiVoiceDailyLimit))?Math.max(0,Math.min(200,Math.round(Number(r.aiVoiceDailyLimit)))):appFeatures.defaultAiVoiceDailyLimit,aiVoiceUsedToday:Number(r.aiVoiceUsedToday||0),isAdmin:String(r.email||"").toLowerCase()===ADMIN_EMAIL}))});
       }
       if(adminPath.startsWith("users/")&&req.method==="PATCH"){
         const targetUid=safeDecodeUriComponent(adminPath.slice("users/".length));
@@ -4108,16 +4155,30 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       isChild=true;
       actorKey="child:"+String(childSess.memberId);
     }
+    if(!user.dateOfBirth||user.termsVersion!==LEGAL_VERSION||!user.termsAcceptedAt){
+      try{server.send(JSON.stringify({type:"fallback",error:"पहिले जन्ममिति र Terms & Conditions पूरा गर्नुहोस्।"}));server.close();}catch{}
+      return new Response(null,{status:101,webSocket:client} as any);
+    }
     const defaultLim=Number.isFinite(Number(features.defaultAiVoiceDailyLimit))?Math.max(0,Math.min(200,Math.round(Number(features.defaultAiVoiceDailyLimit)))):15;
     const userLim=Number.isFinite(Number(user.aiVoiceDailyLimit))?Math.max(0,Math.min(200,Math.round(Number(user.aiVoiceDailyLimit)))):defaultLim;
     const effectiveLimit=isAdminUser(user)?999:Math.max(0,userLim);
     const todayKey=getNepalDateKey();
-    const usageRow=await env.DB.prepare("SELECT voice_requests AS voiceRequests FROM g_ai_usage WHERE usage_date=? AND actor_key=?").bind(todayKey,actorKey).first<any>().catch(()=>null);
+    await ensureFamilySchema(env.DB);
+    const famRow=await env.DB.prepare("SELECT family_id AS familyId FROM family_members WHERE uid=? AND role='parent' AND status='accepted' LIMIT 1").bind(user.uid).first<any>().catch(()=>null);
+    const quotaKeys=new Set<string>([user.uid,"gchild:"+user.uid,actorKey]);
+    if(famRow?.familyId){
+      const kids=await env.DB.prepare("SELECT id FROM family_members WHERE family_id=? AND role='child'").bind(famRow.familyId).all<any>().catch(()=>({results:[]}));
+      for(const k of kids.results||[]){if(k?.id)quotaKeys.add("child:"+String(k.id));}
+    }
+    const qList=Array.from(quotaKeys);
+    const qPlace=qList.map(()=>"?").join(",");
+    const usageRow=await env.DB.prepare(`SELECT COALESCE(SUM(voice_requests),0) AS voiceRequests FROM g_ai_usage WHERE usage_date=? AND actor_key IN (${qPlace})`).bind(todayKey,...qList).first<any>().catch(()=>null);
     if(effectiveLimit<=0||Number(usageRow?.voiceRequests||0)>=effectiveLimit){
       try{server.send(JSON.stringify({type:"fallback",error:`आजको AI Voice सीमा (${effectiveLimit} पटक) पूरा भयो। भोलि फेरि प्रयास गर्नुहोस्।`}));server.close();}catch{}
       return new Response(null,{status:101,webSocket:client} as any);
     }
-    await env.DB.prepare("INSERT INTO g_ai_usage(usage_date,actor_key,requests,voice_requests,updated_at) VALUES(?,?,0,1,?) ON CONFLICT(usage_date,actor_key) DO UPDATE SET voice_requests=voice_requests+1,updated_at=excluded.updated_at").bind(todayKey,actorKey,Date.now()).run().catch(()=>{});
+    let liveQuotaRecorded=false;
+    const recordLiveQuota=()=>{if(liveQuotaRecorded)return;liveQuotaRecorded=true;const job=env.DB.prepare(`INSERT INTO g_ai_usage(usage_date,actor_key,requests,voice_requests,updated_at) SELECT ?,?,0,1,? WHERE (SELECT COALESCE(SUM(g.voice_requests),0) FROM g_ai_usage g WHERE g.usage_date=? AND g.actor_key IN (${qPlace}))<? ON CONFLICT(usage_date,actor_key) DO UPDATE SET voice_requests=voice_requests+1,updated_at=excluded.updated_at`).bind(todayKey,actorKey,Date.now(),todayKey,...qList,effectiveLimit).run().catch(()=>{});if(ctx?.waitUntil)ctx.waitUntil(job);};
     const profile=await env.DB.prepare("SELECT preferred_name AS preferredName FROM g_ai_profiles WHERE uid=?").bind(user.uid).first<any>().catch(()=>null);
     const memRow=await env.DB.prepare("SELECT notes FROM g_ai_memories WHERE actor_key=?").bind(actorKey).first<any>().catch(()=>null);
     const savedNotes:string[]=(()=>{try{const p=JSON.parse(memRow?.notes||"[]");return Array.isArray(p)?p.map((x:any)=>String(x)).slice(-6):[];}catch{return[];}})();
@@ -4166,7 +4227,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           try{server.send(JSON.stringify({type:"fallback",error:"Live voice त्रुटि: "+errDetail}));server.close();}catch{}
           return;
         }
-        if(msg.setupComplete&&!readySent){readySent=true;clearSetupTimer();server.send(JSON.stringify({type:"ready"}));}
+        if(msg.setupComplete&&!readySent){readySent=true;clearSetupTimer();recordLiveQuota();server.send(JSON.stringify({type:"ready"}));}
         const content=msg?.serverContent;
         for(const part of content?.modelTurn?.parts??[]){
           if(part?.inlineData?.data)server.send(JSON.stringify({type:"audio",data:part.inlineData.data}));

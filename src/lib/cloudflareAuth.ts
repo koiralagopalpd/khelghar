@@ -14,7 +14,6 @@ export interface CloudflareUser {
   termsAcceptedAt?: number | null;
   isAdmin?: boolean;
   isBanned?: boolean;
-  remoteHelpAllowed?: boolean;
   aiVoiceAllowed?: boolean;
   aiVoiceDailyLimit?: number;
   selectedWallpaperId?: string;
@@ -257,6 +256,19 @@ export async function signOutCloudflare() {
     if (lastFcm) {
       await cloudflareRequest('/push/fcm/subscribe', 'DELETE', { token: lastFcm }).catch(() => {});
     }
+    if (!isNative() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        for (const reg of regs) {
+          const sub = await reg.pushManager?.getSubscription?.();
+          if (sub?.endpoint) {
+            const endpoint = sub.endpoint;
+            await sub.unsubscribe().catch(() => {});
+            await cloudflareRequest('/push/subscribe', 'DELETE', { endpoint }).catch(() => {});
+          }
+        }
+      } catch {}
+    }
     await cloudflareRequest('/auth/logout', 'POST', {});
   } finally {
     nativeToken = null;
@@ -329,6 +341,7 @@ async function completeNativeDeepLink(url: string) {
     nativeToken = accessToken;
     await Preferences.set({ key: 'gchautari.native.session', value: accessToken });
     current = data.user || null;
+    writeCachedUser(current);
     ready = true;
     listeners.forEach((fn) => fn(current));
     await refresh();

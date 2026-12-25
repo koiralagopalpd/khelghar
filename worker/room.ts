@@ -102,6 +102,7 @@ function validateGameStateTransition(
       }
     }
     if (Array.isArray(oldBoard?.tokens) && oldBoard.tokens.length === playerCount) {
+      const oldDice = Number.isInteger(oldBoard?.dice) && oldBoard.dice >= 1 && oldBoard.dice <= 6 ? Number(oldBoard.dice) : null;
       let activeMoved = 0;
       for (let s = 0; s < playerCount; s++) {
         for (let t = 0; t < 4; t++) {
@@ -110,7 +111,9 @@ function validateGameStateTransition(
           if (s === activeSeat) {
             if (next !== prev) {
               activeMoved++;
-              const validStep = (prev === -1 && next === 0) || (prev >= 0 && next > prev && next - prev <= 6);
+              const validStep = oldDice !== null
+                ? (prev === -1 ? next === 0 && oldDice === 6 : prev >= 0 && next - prev === oldDice)
+                : ((prev === -1 && next === 0) || (prev >= 0 && next > prev && next - prev <= 6));
               if (!validStep) return "Invalid token move distance";
             }
           } else if (next !== prev && next !== -1) {
@@ -277,8 +280,25 @@ function validateGameStateTransition(
   if (gameType === "checkers") {
     const board = newBoard?.board;
     if (!Array.isArray(board) || board.length !== 64) return "Invalid Checkers board";
+    let nextP0 = 0, nextP1 = 0;
     for (const c of board) {
-      if (![-2, -1, 0, 1, 2].includes(Number(c))) return "Invalid Checkers piece";
+      const v = Number(c);
+      if (![-2, -1, 0, 1, 2].includes(v)) return "Invalid Checkers piece";
+      if (v > 0) nextP0++;
+      else if (v < 0) nextP1++;
+    }
+    if (newBoard?.turn !== undefined) {
+      const turn = Number(newBoard.turn);
+      if (!Number.isInteger(turn) || turn < 0 || turn >= playerCount) return "Invalid Checkers turn";
+    }
+    if (Array.isArray(oldBoard?.board) && oldBoard.board.length === 64) {
+      let oldP0 = 0, oldP1 = 0;
+      for (const c of oldBoard.board) {
+        const v = Number(c);
+        if (v > 0) oldP0++;
+        else if (v < 0) oldP1++;
+      }
+      if (nextP0 > oldP0 || nextP1 > oldP1) return "Checkers piece count cannot increase";
     }
     if (nextRoom.status === "finished" || (newBoard.winnerSeat !== null && newBoard.winnerSeat !== undefined)) {
       const ws = Number(newBoard.winnerSeat);
@@ -291,9 +311,44 @@ function validateGameStateTransition(
     const hands = newBoard?.hands;
     const teamScores = newBoard?.teamScores;
     if (!Array.isArray(hands) || hands.length !== 4) return "Invalid 29 hands";
-    if (!Array.isArray(teamScores) || teamScores.length !== 2) return "Invalid 29 team scores";
+    if (!Array.isArray(teamScores) || teamScores.length !== 2 || teamScores.some((v: any) => !Number.isFinite(Number(v)) || Number(v) < -50 || Number(v) > 50)) {
+      return "Invalid 29 team scores";
+    }
     if (!["bid", "trump_pick", "play", "round_summary", "finished"].includes(String(newBoard?.phase || ""))) {
       return "Invalid 29 phase";
+    }
+    const trick = Array.isArray(newBoard?.trick) ? newBoard.trick : [];
+    if (trick.length > 4) return "Invalid 29 trick";
+    const seen = new Set<string>();
+    let totalCards = 0;
+    for (let s = 0; s < 4; s++) {
+      if (!Array.isArray(hands[s]) || hands[s].length > 8) return "Invalid 29 seat hand";
+      for (const c of hands[s]) {
+        const rank = Number(c?.rank);
+        if (!c || !["S", "H", "D", "C"].includes(c.suit) || !Number.isInteger(rank) || rank < 7 || rank > 14) {
+          return "Invalid 29 card";
+        }
+        const key = `${c.suit}-${rank}`;
+        if (seen.has(key)) return "Duplicate 29 card";
+        seen.add(key);
+        totalCards++;
+      }
+    }
+    for (const play of trick) {
+      const c = play?.card;
+      const rank = Number(c?.rank);
+      if (!c || !["S", "H", "D", "C"].includes(c.suit) || !Number.isInteger(rank) || rank < 7 || rank > 14) {
+        return "Invalid 29 trick card";
+      }
+      const key = `${c.suit}-${rank}`;
+      if (seen.has(key)) return "Duplicate 29 trick card";
+      seen.add(key);
+      totalCards++;
+    }
+    if (totalCards > 32) return "Too many cards in 29";
+    if (nextRoom.status === "finished" || newBoard.phase === "finished") {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= 4) return "Invalid 29 winner seat";
     }
     return null;
   }
@@ -328,6 +383,12 @@ function validateGameStateTransition(
     }
     if (scores.some((s: any) => !Number.isFinite(Number(s)) || Number(s) < 0 || Number(s) > 20)) {
       return "Out-of-range nepal_khoj score";
+    }
+    if (oldBoard && Array.isArray(oldBoard.scores)) {
+      for (let i = 0; i < Math.min(scores.length, oldBoard.scores.length); i++) {
+        const diff = Number(scores[i]) - Number(oldBoard.scores[i] || 0);
+        if (diff < 0 || diff > 2) return "Invalid nepal_khoj score step";
+      }
     }
     if (matched !== undefined && (!Array.isArray(matched) || matched.length > 32)) {
       return "Invalid nepal_khoj matched list";
@@ -435,7 +496,7 @@ export class GameRoomHub {
     }
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop","remote_gesture"];
+      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks"];
       if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!allowedSignals.includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
       let liveWsOnline=false;
@@ -482,7 +543,7 @@ export class GameRoomHub {
         recipientOnline=true;
       }
       // Persist critical WebRTC signaling until ACKed or expired so transient mobile drops never lose signals.
-      const persistCritical=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","remote_req","remote_accept","remote_reject","remote_stop"].includes(event.signalType);
+      const persistCritical=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks"].includes(event.signalType);
       if(deliveredCount===0||persistCritical){
         queue.push(event);
         await this.state.storage.put(key,queue.slice(-100));

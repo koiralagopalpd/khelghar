@@ -2297,7 +2297,7 @@ public class CallForegroundService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         // NEVER kill an active voice/video call or deactivate its audio routing when the user switches apps or clears recents!
-        if (NativeCallActivity.isCallActive()) {
+        if (NativeCallActivity.isCallActive() || (running && !lastCallId.isEmpty())) {
             super.onTaskRemoved(rootIntent);
             return;
         }
@@ -2309,7 +2309,22 @@ public class CallForegroundService extends Service {
 
     @Override
     public void onDestroy() {
-        releaseResources();
+        boolean keepAudio = NativeCallActivity.isCallActive();
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) cpuWakeLock.release();
+        } catch (Throwable ignored) {}
+        cpuWakeLock = null;
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Throwable ignored) {}
+        wifiLock = null;
+        if (!keepAudio) {
+            releaseResources();
+        } else {
+            running = false;
+            fgPromoted = false;
+            hasCameraFgsType = false;
+        }
         stopForegroundSafely();
         super.onDestroy();
     }
@@ -4606,6 +4621,9 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.security.MessageDigest;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -5882,25 +5900,6 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public boolean isHelperInstalled() {
-            return false;
-        }
-
-        @JavascriptInterface
-        public boolean isAccessibilityEnabled() {
-            return false;
-        }
-
-        @JavascriptInterface
-        public void openHelperApp() {
-        }
-
-        @JavascriptInterface
-        public void openHelperAppSettings() {
-            openAppSettings();
-        }
-
-        @JavascriptInterface
         public void openAccessibilitySettings() {
             runOnUiThread(() -> {
                 try {
@@ -5934,15 +5933,6 @@ public class MainActivity extends BridgeActivity {
                     openAppSettings();
                 }
             });
-        }
-
-        @JavascriptInterface
-        public void setRemoteHelpActive(final boolean active, final String peerName) {
-        }
-
-        @JavascriptInterface
-        public boolean performRemoteGesture(final String jsonPayload) {
-            return false;
         }
 
         @JavascriptInterface
@@ -6200,16 +6190,36 @@ public class MainActivity extends BridgeActivity {
                 try {
                     CallForegroundService.startForCall(getApplicationContext(), preCallId, preChatId, prePeerUid, prePeerName, preIsVideo, preRole);
                 } catch (Throwable ignored) {}
-                runOnUiThread(() -> {
+                final AtomicBoolean launchOk = new AtomicBoolean(false);
+                final Runnable launchTask = () -> {
                     try {
                         Intent intent = new Intent(MainActivity.this, NativeCallActivity.class);
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                         intent.putExtra(NativeCallActivity.EXTRA_CONFIG_JSON, configJson != null ? configJson : "{}");
                         startActivity(intent);
+                        launchOk.set(true);
                     } catch (Throwable ignored) {
+                        launchOk.set(false);
                     }
-                });
-                return true;
+                };
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    launchTask.run();
+                } else {
+                    final CountDownLatch latch = new CountDownLatch(1);
+                    runOnUiThread(() -> {
+                        try {
+                            launchTask.run();
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+                    try {
+                        latch.await(2000L, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return launchOk.get();
             } catch (Throwable ignored) {
                 return false;
             }
