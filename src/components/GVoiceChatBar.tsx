@@ -120,7 +120,7 @@ function playBrowserFallbackSpeech(text: string, seq: number, onEnd?: () => void
   }
 }
 
-export function speakGText(rawText: string, onEnd?: () => void): boolean {
+export function speakGText(rawText: string, onEnd?: () => void, mode?: string): boolean {
   const text = cleanTextForSpeech(rawText);
   if (!text) {
     onEnd?.();
@@ -154,11 +154,17 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
 
   void (async () => {
     try {
+      let childToken = '';
+      try { childToken = sessionStorage.getItem('gchautari.childSession') || ''; } catch {}
       const res = await fetch(apiUrl('/api/g/tts'), {
         method: 'POST',
         credentials: 'include',
-        headers: { 'content-type': 'application/json', ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}) },
-        body: JSON.stringify({ text: cacheKey }),
+        headers: {
+          'content-type': 'application/json',
+          ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}),
+          ...(childToken ? { 'x-child-session': childToken } : {}),
+        },
+        body: JSON.stringify({ text: cacheKey, ...(mode ? { mode } : {}) }),
         signal: controller.signal,
       });
       if (seq !== ttsSessionSeq) return;
@@ -183,6 +189,10 @@ export function speakGText(rawText: string, onEnd?: () => void): boolean {
         audio.onended = finish;
         audio.onerror = finish;
         await audio.play();
+        return;
+      }
+      if (res.status === 403 || res.status === 429) {
+        onEnd?.();
         return;
       }
     } catch (err: any) {
@@ -438,7 +448,10 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
       }
     }, 17000);
 
-    void buildAuthenticatedWsUrl(`/ws/g/live?mode=${encodeURIComponent(mode)}`).then((wsUrl) => {
+    let liveChildToken = '';
+    try { liveChildToken = sessionStorage.getItem('gchautari.childSession') || ''; } catch {}
+    const livePath = `/ws/g/live?mode=${encodeURIComponent(mode)}${liveChildToken ? `&childSession=${encodeURIComponent(liveChildToken)}` : ''}`;
+    void buildAuthenticatedWsUrl(livePath).then((wsUrl) => {
       if (closedRef.current || livePipelineCancelledRef.current || enteredFallback) return;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
@@ -651,7 +664,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
               audio.onended = null;
               audio.onerror = null;
               if (replyText) {
-                const started = speakGText(replyText, finish);
+                const started = speakGText(replyText, finish, mode);
                 if (!started) finish();
               } else {
                 finish();
@@ -667,7 +680,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
             const started = speakGText(replyText, () => {
               setGSpeaking(false);
               resolve();
-            });
+            }, mode);
             if (!started) {
               setGSpeaking(false);
               resolve();
@@ -783,7 +796,7 @@ export const GVoiceChatBar: React.FC<GVoiceChatBarProps> = ({ active, mode, onCl
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-white truncate">{statusLabel}</span>
               {phase === 'live' && (
-                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-200">
                   LIVE {formatCallDuration(callSeconds)}
                 </span>
               )}

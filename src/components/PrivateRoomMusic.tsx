@@ -256,8 +256,8 @@ export const PrivateRoomMusic: React.FC<{ chatId: string; currentUserUid: string
   return (
     <section className="relative z-0 mb-1 flex h-9 min-h-9 shrink-0 items-center gap-1 overflow-hidden rounded-md border border-emerald-400/20 bg-[#141E2B] px-1.5">
       <Music2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-      <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-emerald-100">G Chautari Music</span>
-      <span className="max-w-[40px] shrink-0 truncate text-[8px] text-slate-400">{ready ? 'जोडियो' : 'लोड…'}</span>
+      <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-emerald-100">G Chautari Music</span>
+      <span className="max-w-[40px] shrink-0 truncate text-[11px] text-slate-400">{ready ? 'जोडियो' : 'लोड…'}</span>
       <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; widgetRef.current?.prev(); }} aria-label="अघिल्लो गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipBack className="h-3.5 w-3.5" /></button>
       <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; if (playing) widgetRef.current?.pause(); else widgetRef.current?.play(); }} aria-label={playing ? 'Pause music' : 'Play music'} className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-emerald-600/30 text-emerald-100 disabled:opacity-40 cursor-pointer">{playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</button>
       <button type="button" disabled={!ready} onClick={() => { resumeOnMissedRef.current = false; widgetRef.current?.next(); }} aria-label="अर्को गीत" className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/5 text-slate-100 disabled:opacity-40 cursor-pointer"><SkipForward className="h-3.5 w-3.5" /></button>

@@ -298,6 +298,47 @@ function validateGameStateTransition(
     return null;
   }
 
+  if (gameType === "akshar_khel" || gameType === "hisab_daud") {
+    const scores = newBoard?.scores;
+    if (!Array.isArray(scores) || scores.length < 1 || scores.length > playerCount) {
+      return `Invalid ${gameType} scores`;
+    }
+    if (scores.some((s: any) => !Number.isFinite(Number(s)) || Number(s) < 0 || Number(s) > 10000)) {
+      return `Out-of-range ${gameType} score`;
+    }
+    if (oldBoard && Array.isArray(oldBoard.scores)) {
+      for (let i = 0; i < Math.min(scores.length, oldBoard.scores.length); i++) {
+        if (Number(scores[i]) < Number(oldBoard.scores[i] || 0) || Number(scores[i]) - Number(oldBoard.scores[i] || 0) > 250) {
+          return `Invalid ${gameType} score step`;
+        }
+      }
+    }
+    if (newBoard?.winnerSeat !== null && newBoard?.winnerSeat !== undefined) {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount) return `Invalid ${gameType} winner seat`;
+    }
+    return null;
+  }
+
+  if (gameType === "nepal_khoj") {
+    const scores = newBoard?.scores;
+    const matched = newBoard?.matched;
+    if (!Array.isArray(scores) || scores.length < 1 || scores.length > playerCount) {
+      return "Invalid nepal_khoj scores";
+    }
+    if (scores.some((s: any) => !Number.isFinite(Number(s)) || Number(s) < 0 || Number(s) > 20)) {
+      return "Out-of-range nepal_khoj score";
+    }
+    if (matched !== undefined && (!Array.isArray(matched) || matched.length > 32)) {
+      return "Invalid nepal_khoj matched list";
+    }
+    if (newBoard?.winnerSeat !== null && newBoard?.winnerSeat !== undefined) {
+      const ws = Number(newBoard.winnerSeat);
+      if (!Number.isInteger(ws) || ws < 0 || ws >= playerCount) return "Invalid nepal_khoj winner seat";
+    }
+    return null;
+  }
+
   return null;
 }
 

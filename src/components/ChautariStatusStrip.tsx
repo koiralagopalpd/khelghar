@@ -664,7 +664,7 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
               <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
                 <div>
                   <h3 className="text-sm font-bold text-white">नयाँ २४ घण्टे स्टेटस</h3>
-                  <p className="text-[10px] text-emerald-300/80">तपाईंको साथी सूचीमा मात्र देखिन्छ · २४ घण्टामा स्वतः हट्छ</p>
+                  <p className="text-[11px] text-emerald-300/80">तपाईंको साथी सूचीमा मात्र देखिन्छ · २४ घण्टामा स्वतः हट्छ</p>
                 </div>
                 <button
                   type="button"
@@ -777,7 +777,7 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
                       >
                         <ImagePlus className="h-8 w-8" />
                         <span className="text-xs font-bold">ग्यालेरी वा क्यामेराबाट फोटो छान्नुहोस्</span>
-                        <span className="text-[10px] text-slate-400">JPG, PNG वा WebP</span>
+                        <span className="text-[11px] text-slate-400">JPG, PNG वा WebP</span>
                       </button>
                     )}
                     <input
@@ -850,7 +850,7 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
                   <div className="truncate text-sm font-bold text-white">
                     {activeGroup.isMe ? 'मेरो स्टेटस' : activeGroup.displayName}
                   </div>
-                  <div className="flex items-center gap-2 text-[10px] text-slate-300">
+                  <div className="flex items-center gap-2 text-[11px] text-slate-300">
                     <span>{formatRelativeNe(activeItem.createdAt, Date.now())}</span>
                     <span className="inline-flex items-center gap-0.5 text-emerald-300/85">
                       <Clock className="h-2.5 w-2.5" />
@@ -1053,7 +1053,7 @@ export const ChautariStatusModals: React.FC<ChautariStatusModalProps> = ({
                           />
                           <span className="text-xs font-semibold text-white">{v.displayName}</span>
                         </div>
-                        <span className="text-[10px] text-slate-400">
+                        <span className="text-[11px] text-slate-400">
                           {formatRelativeNe(v.viewedAt, Date.now())}
                         </span>
                       </div>

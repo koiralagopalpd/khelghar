@@ -475,7 +475,7 @@ export const TayalChalGame: React.FC<Props> = ({
                 </div>
               </div>
               <div className="text-right shrink-0">
-                <div className="text-[10px] text-[#A89682]">{isTurn ? 'खेल्दै' : 'प्रतीक्षा'}</div>
+                <div className="text-[11px] text-[#A89682]">{isTurn ? 'खेल्दै' : 'प्रतीक्षा'}</div>
                 {isTurn && (
                   <div className={`font-mono-tabular text-sm font-bold ${secLeft <= 4 ? 'text-rose-400 animate-pulse' : 'text-amber-300'}`}>
                     {secLeft}s

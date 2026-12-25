@@ -1326,7 +1326,7 @@ export function JourneyGame({ onExit }: { onExit?: () => void }) {
             <div className="font-black text-sm md:text-base leading-tight truncate">
               यात्रा क्रश · <span className="text-amber-200">{district.ne}</span>
             </div>
-            <div className="text-[10px] text-purple-100/90 truncate">
+            <div className="text-[11px] text-purple-100/90 truncate">
               चरण {level}/100 · {difficultyLabel}
               {currentCp ? ` · ${currentCp.name}` : ''}
               {loadingRoute ? ' · नक्सा लोड…' : ''}

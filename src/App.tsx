@@ -2480,7 +2480,7 @@ function GameShell() {
             <MessageSquare className="w-4 h-4 text-emerald-300" />
             <span className="hidden sm:inline">साथी र च्याट</span>
             {pendingFriendCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[11px] font-bold">
                 {pendingFriendCount}
               </span>
             )}
@@ -2526,7 +2526,7 @@ function GameShell() {
               <button
                 type="button"
                 onClick={handleExitGame}
-                className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-white/20"
+                className="rounded-lg bg-white/10 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-white/20"
               >
                 बाहिर निस्कनुहोस्
               </button>
@@ -2552,7 +2552,7 @@ function GameShell() {
                 <button
                   type="button"
                   onClick={() => setShowExitChoiceModal(true)}
-                  className="shrink-0 rounded-full bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                  className="shrink-0 rounded-full bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[11px] font-bold text-white cursor-pointer"
                 >
                   बाहिर
                 </button>
@@ -2937,6 +2937,7 @@ function GameShell() {
             open={adminModalOpen && isMasterAdmin}
             onClose={() => setAdminModalOpen(false)}
             currentUserEmail={authUser?.email || null}
+            isAdmin={isMasterAdmin}
             onConfigUpdated={() => void loadAppConfig()}
           />
         )}
@@ -3003,7 +3004,7 @@ function GameShell() {
       {playMode === 'online' && activeRoom && activeRoom.maxPlayers > 2 && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
         <button type="button" onClick={() => setShowSocialDrawer(true)}
           className="fixed right-3 top-20 z-[75] flex items-center gap-2 rounded-full border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
-          👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
+          👥 Friends <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[11px]">{activeRoom.players.length}/{activeRoom.maxPlayers}</span>
         </button>
       )}
       {playMode === 'online' &&
@@ -3062,7 +3063,7 @@ function GameShell() {
                       onTouchMove={() => { if (groupChatLongPressRef.current) clearTimeout(groupChatLongPressRef.current); }}
                       className={`max-w-[85%] rounded-xl px-2.5 py-1.5 ${message.senderUid === profile?.uid ? 'bg-emerald-600/30 text-emerald-50' : 'bg-white/10 text-slate-100'}`}
                     >
-                      <div className="mb-0.5 text-[9px] opacity-70">{message.senderUid === profile?.uid ? 'तपाईं' : message.senderName}</div>
+                      <div className="mb-0.5 text-[11px] opacity-70">{message.senderUid === profile?.uid ? 'तपाईं' : message.senderName}</div>
                       <p className="break-words text-xs">{message.text}</p>
                     </div>
                   </div>
@@ -3087,7 +3088,7 @@ function GameShell() {
             </section>
           )}
           <button type="button" onClick={() => setShowGroupRoomChat((value) => !value)} className="flex items-center gap-2 rounded-2xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-sm">
-            💬 खेलाडी च्याट {groupRoomMessages.length > 0 && <span className="rounded-lg bg-emerald-500 px-1.5 py-0.5 text-[9px] text-slate-950">{groupRoomMessages.length}</span>}
+            💬 खेलाडी च्याट {groupRoomMessages.length > 0 && <span className="rounded-lg bg-emerald-500 px-1.5 py-0.5 text-[11px] text-slate-950">{groupRoomMessages.length}</span>}
           </button>
         </div>
       )}

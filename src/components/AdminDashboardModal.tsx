@@ -13,7 +13,7 @@ import {
   Upload,
   Check,
   Ban,
-  Hand,
+  Mic,
 } from 'lucide-react';
 import type { AdminGroupQuotaItem, AppFeatures, WallpaperPreset } from '../types/game';
 import {
@@ -44,6 +44,7 @@ type Props = {
   open: boolean;
   onClose: () => void;
   currentUserEmail: string | null;
+  isAdmin?: boolean;
   onConfigUpdated: () => void;
 };
 
@@ -54,8 +55,8 @@ const PRESET_GRADIENTS = [
   { label: 'रोयल गुलाबी', bg: 'radial-gradient(circle at 80% 15%, rgba(244,63,94,0.24), transparent 55%), linear-gradient(180deg, #1F1220 0%, #0C111B 100%)', accent: '#F43F5E', me: '#881337', peer: '#241B29' },
 ];
 
-export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUserEmail, onConfigUpdated }) => {
-  const isStrictAdmin = String(currentUserEmail || '').trim().toLowerCase() === 'koiralagopalpd@gmail.com';
+export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUserEmail, isAdmin, onConfigUpdated }) => {
+  const isStrictAdmin = Boolean(isAdmin);
   const [tab, setTab] = useState<AdminTab>('controls');
   const [stats, setStats] = useState<AdminOverviewStats | null>(null);
   const [features, setFeatures] = useState<AppFeatures | null>(null);
@@ -197,10 +198,10 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
     { key: 'callsEnabled', label: 'अडियो/भिडियो कल सेवा', desc: 'सम्पूर्ण कल प्रणाली अन वा बन्द गर्नुहोस्' },
     { key: 'videoCallsEnabled', label: 'भिडियो कल', desc: 'भिडियो स्ट्रिमिङ चालु वा बन्द' },
     { key: 'screenShareEnabled', label: 'Screen Share', desc: 'कलको बेला स्क्रिन सेयर अनुमति' },
-    { key: 'remoteHelpEnabled', label: 'पूरा मोबाइल Remote Help (Global)', desc: 'सबै प्रयोगकर्ताका लागि Remote Help मास्टर स्विच' },
     { key: 'locationShareEnabled', label: 'Real GPS लोकेसन सेयर', desc: 'च्याटमा नक्सा/लोकेसन पठाउने सुविधा' },
     { key: 'scheduledMessagesEnabled', label: 'Auto-Send म्यासेज', desc: 'निर्धारित समयमा पठाइने सन्देश' },
     { key: 'gAiEnabled', label: 'G AI साथी', desc: 'बच्चा र वयस्क AI संवाद सेवा' },
+    { key: 'gAiVoiceEnabled', label: 'G AI आवाज (Voice / TTS / Live)', desc: 'सबै प्रयोगकर्ताका लागि AI Voice मास्टर स्विच' },
     { key: 'gamesEnabled', label: 'मल्टिप्लेयर खेल कोठा', desc: 'नयाँ अनलाइन गेम रूम सिर्जना र जोइन' },
     { key: 'registrationEnabled', label: 'नयाँ खाता दर्ता', desc: 'नयाँ साइन अप खोल्नुहोस् वा बन्द गर्नुहोस्' },
   ];
@@ -274,7 +275,7 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                   ].map((s) => (
                     <div key={s.k} className="rounded-2xl border border-white/10 bg-[#15202E] p-2.5 text-center">
                       <div className="text-lg font-extrabold tabular-nums text-white">{s.v}</div>
-                      <div className="text-[10px] text-slate-400">{s.k}</div>
+                      <div className="text-[11px] text-slate-400">{s.k}</div>
                     </div>
                   ))}
                 </div>
@@ -362,6 +363,26 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                     />
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-2.5">
+                    <div>
+                      <div className="text-xs font-semibold text-emerald-100">Default दैनिक AI Voice सीमा</div>
+                      <div className="text-[11px] text-slate-300">प्रति प्रयोगकर्ता दैनिक AI आवाज/TTS/Live कल संख्या (प्रयोगकर्ता ट्याबबाट अलग सीमा पनि राख्न मिल्छ)</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={features.defaultAiVoiceDailyLimit ?? 15}
+                      onChange={(e) =>
+                        setFeatures({
+                          ...features,
+                          defaultAiVoiceDailyLimit: Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))),
+                        })
+                      }
+                      className="w-20 rounded-lg border border-white/15 bg-[#15202E] px-2.5 py-1.5 text-center text-xs font-bold text-white"
+                    />
+                  </div>
+
                   <div className="divide-y divide-white/[0.06]">
                     {featureRows.map((row) => {
                       const active = Boolean(features[row.key]);
@@ -431,7 +452,7 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                               <span className="truncate text-xs font-bold text-white">{item.displayName || '(नाम छैन)'}</span>
                               {item.username && <span className="text-[11px] text-emerald-300">@{item.username}</span>}
                               {isPending && (
-                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-bold text-slate-950">
                                   थप +{item.requestedExtraGroups} माग
                                 </span>
                               )}
@@ -531,26 +552,48 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                         <div className="flex items-center gap-2">
                           <span className="truncate text-xs font-bold text-white">{u.displayName || '(नाम छैन)'}</span>
                           {u.username && <span className="text-[11px] text-emerald-300">@{u.username}</span>}
-                          {u.isAdmin && <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">ADMIN</span>}
-                          {u.isBanned && <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">BANNED</span>}
+                          {u.isAdmin && <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">ADMIN</span>}
+                          {u.isBanned && <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-[11px] font-bold text-rose-200">BANNED</span>}
                         </div>
                         <div className="truncate text-[11px] text-slate-400">{u.email}</div>
+                        <div className="mt-1 text-[11px] text-emerald-300/80">
+                          आज AI Voice प्रयोग: {u.aiVoiceUsedToday ?? 0} / {u.isAdmin ? '∞' : (u.aiVoiceDailyLimit ?? 15)}
+                        </div>
                       </div>
                       {!u.isAdmin && (
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <label className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0D141F] px-2 py-1 text-[11px] text-slate-300">
+                            सीमा
+                            <input
+                              type="number"
+                              min={0}
+                              max={200}
+                              defaultValue={u.aiVoiceDailyLimit ?? 15}
+                              onBlur={async (e) => {
+                                const parsed = Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0)));
+                                if (parsed === (u.aiVoiceDailyLimit ?? 15)) return;
+                                await adminUpdateUser(u.uid, { aiVoiceDailyLimit: parsed });
+                                setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceDailyLimit: parsed } : x)));
+                                triggerHaptic('success');
+                              }}
+                              className="w-12 rounded bg-[#15202E] px-1 py-0.5 text-center text-[11px] font-bold text-white"
+                              aria-label="दैनिक AI Voice सीमा"
+                            />
+                          </label>
                           <button
                             type="button"
                             onClick={async () => {
-                              const next = !u.remoteHelpAllowed;
-                              await adminUpdateUser(u.uid, { remoteHelpAllowed: next });
-                              setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, remoteHelpAllowed: next } : x)));
+                              const next = !u.aiVoiceAllowed;
+                              await adminUpdateUser(u.uid, { aiVoiceAllowed: next });
+                              setUsers((prev) => prev.map((x) => (x.uid === u.uid ? { ...x, aiVoiceAllowed: next } : x)));
+                              triggerHaptic('light');
                             }}
                             className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
-                              u.remoteHelpAllowed ? 'bg-sky-500/20 text-sky-200 border border-sky-400/30' : 'bg-white/5 text-slate-400'
+                              u.aiVoiceAllowed ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35' : 'bg-white/5 text-slate-400'
                             }`}
-                            title="यो प्रयोगकर्तालाई Remote Help दिने/नदिने"
+                            title="यो प्रयोगकर्तालाई AI Voice दिने/नदिने"
                           >
-                            <Hand className="h-3 w-3" /> Remote: {u.remoteHelpAllowed ? 'ON' : 'OFF'}
+                            <Mic className="h-3 w-3" /> Voice: {u.aiVoiceAllowed ? 'ON' : 'OFF'}
                           </button>
                           <button
                             type="button"
@@ -761,7 +804,7 @@ export const AdminDashboardModal: React.FC<Props> = ({ open, onClose, currentUse
                         </div>
                         <div className="mt-1 text-xs font-semibold text-amber-200">कारण: {rep.reason}</div>
                         {rep.details && <p className="mt-1 text-xs text-slate-300">{rep.details}</p>}
-                        <div className="mt-1 text-[10px] text-slate-500">{new Date(rep.createdAt).toLocaleString()}</div>
+                        <div className="mt-1 text-[11px] text-slate-500">{new Date(rep.createdAt).toLocaleString()}</div>
                       </div>
                       <div className="flex shrink-0 flex-col gap-1.5">
                         {!rep.targetBanned && (

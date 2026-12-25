@@ -997,7 +997,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                       <div className="flex items-center gap-2 text-[15px] font-medium text-white">
                         <span>गोपनीयता र ब्लक</span>
                         {!e2eeFingerprint && e2eeBackup?.hasBackup && (
-                          <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                          <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
                             Key Restore बाँकी
                           </span>
                         )}
@@ -1297,7 +1297,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                         </p>
                       </div>
                       <span
-                        className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${
+                        className={`shrink-0 rounded-lg px-2 py-1 text-[11px] font-bold ${
                           e2eeBackup?.hasBackup
                             ? 'bg-emerald-500/15 text-emerald-300'
                             : 'bg-amber-500/15 text-amber-300'
@@ -1309,7 +1309,7 @@ export const AuthProfileModal: React.FC<Props> = ({
 
                     {(e2eeFingerprint || e2eeBackup?.fingerprint) && (
                       <div className="rounded-xl border border-white/10 bg-[#0E141B] px-3 py-2 text-xs">
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-[11px] text-slate-400">
                           {e2eeFingerprint ? 'यो उपकरणको सुरक्षा कोड' : 'ब्याकअपको सुरक्षा कोड'}
                         </div>
                         <div className="mt-0.5 font-mono text-xs font-semibold tracking-wider text-emerald-300">
@@ -1408,7 +1408,7 @@ export const AuthProfileModal: React.FC<Props> = ({
                               setE2eePassphrase(formatted);
                               setE2eeCopied(false);
                             }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:bg-white/15"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-white/15"
                           >
                             <RefreshCw className="h-3 w-3" /> कोड बनाउनुहोस्
                           </button>

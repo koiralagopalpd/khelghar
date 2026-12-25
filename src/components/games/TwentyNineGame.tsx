@@ -337,18 +337,18 @@ export const TwentyNineGame: React.FC<Props> = ({
       {/* Score & Trump Strip */}
       <div className="grid shrink-0 grid-cols-3 gap-2 bg-black/25 px-3 py-2 text-center text-xs">
         <div className="rounded-xl bg-emerald-500/15 px-2 py-1.5">
-          <div className="text-[10px] text-emerald-200">हाम्रो जोडी</div>
+          <div className="text-[11px] text-emerald-200">हाम्रो जोडी</div>
           <div className="font-black">{state.cardPoints[myTeam]} अङ्क · सेट {state.teamScores[myTeam]}</div>
         </div>
         <div className="rounded-xl bg-amber-500/15 px-2 py-1.5">
-          <div className="text-[10px] text-amber-200">बोल / ट्रम्प</div>
+          <div className="text-[11px] text-amber-200">बोल / ट्रम्प</div>
           <div className="font-black">
             {state.bidderSeat !== null ? `${state.highBid}` : '—'} ·{' '}
             {state.trumpRevealed && state.trumpSuit ? SUIT_SYMBOL[state.trumpSuit] : state.trumpSuit ? '🔒' : '?'}
           </div>
         </div>
         <div className="rounded-xl bg-rose-500/15 px-2 py-1.5">
-          <div className="text-[10px] text-rose-200">विपक्षी जोडी</div>
+          <div className="text-[11px] text-rose-200">विपक्षी जोडी</div>
           <div className="font-black">{state.cardPoints[1 - myTeam]} अङ्क · सेट {state.teamScores[1 - myTeam]}</div>
         </div>
       </div>
@@ -400,7 +400,7 @@ export const TwentyNineGame: React.FC<Props> = ({
                       <span className="text-sm">{rankLabel(e.card.rank)}</span>
                       <span className="text-lg">{SUIT_SYMBOL[e.card.suit]}</span>
                     </div>
-                    <span className="text-[9px] text-amber-200 truncate max-w-[54px]">{seatName(e.seat)}</span>
+                    <span className="text-[11px] text-amber-200 truncate max-w-[54px]">{seatName(e.seat)}</span>
                   </div>
                 ))
               )}
@@ -474,7 +474,7 @@ export const TwentyNineGame: React.FC<Props> = ({
                 >
                   <span className="text-xs leading-none">{rankLabel(card.rank)}</span>
                   <span className="text-2xl leading-none">{SUIT_SYMBOL[card.suit]}</span>
-                  <span className="text-[9px] font-bold text-slate-400">{RANK_POINTS[card.rank] > 0 ? `+${RANK_POINTS[card.rank]}` : ''}</span>
+                  <span className="text-[11px] font-bold text-slate-400">{RANK_POINTS[card.rank] > 0 ? `+${RANK_POINTS[card.rank]}` : ''}</span>
                 </button>
               );
             })}

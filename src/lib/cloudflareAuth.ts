@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Preferences } from '@capacitor/preferences';
+import { wipeAllLocalUserData } from './localCleanup';
 
 export interface CloudflareUser {
   uid: string;
@@ -14,6 +15,8 @@ export interface CloudflareUser {
   isAdmin?: boolean;
   isBanned?: boolean;
   remoteHelpAllowed?: boolean;
+  aiVoiceAllowed?: boolean;
+  aiVoiceDailyLimit?: number;
   selectedWallpaperId?: string;
   birthday?: string;
 }
@@ -248,13 +251,18 @@ export async function completeLegalAcceptance(
 }
 
 export async function signOutCloudflare() {
+  const prevUid = current?.uid || null;
   try {
+    const lastFcm = typeof localStorage !== 'undefined' ? localStorage.getItem('gchautari.lastFcmToken') || '' : '';
+    if (lastFcm) {
+      await cloudflareRequest('/push/fcm/subscribe', 'DELETE', { token: lastFcm }).catch(() => {});
+    }
     await cloudflareRequest('/auth/logout', 'POST', {});
   } finally {
     nativeToken = null;
-    if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' });
+    if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' }).catch(() => {});
     current = null;
-    writeCachedUser(null);
+    await wipeAllLocalUserData(prevUid);
     ready = true;
     try {
       window.dispatchEvent(new Event('gchautari:auth-signout'));
@@ -274,12 +282,16 @@ export async function confirmPasswordReset(email: string, code: string, newPassw
 }
 
 export async function deleteCloudflareAccount(input: { password?: string; confirmText?: string }): Promise<void> {
+  const prevUid = current?.uid || null;
   await cloudflareRequest('/auth/account', 'DELETE', input);
   nativeToken = null;
-  if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' });
+  if (isNative()) await Preferences.remove({ key: 'gchautari.native.session' }).catch(() => {});
   current = null;
-  writeCachedUser(null);
+  await wipeAllLocalUserData(prevUid, { deleteE2eeKeys: true });
   ready = true;
+  try {
+    window.dispatchEvent(new Event('gchautari:auth-signout'));
+  } catch {}
   listeners.forEach((fn) => fn(null));
 }
 

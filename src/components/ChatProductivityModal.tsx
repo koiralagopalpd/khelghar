@@ -370,7 +370,7 @@ export const ChatProductivityModal: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-white">{job.recipientName}</span>
                         <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                          className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
                             job.status === 'sent'
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : job.status === 'failed'
@@ -464,7 +464,7 @@ export const ChatProductivityModal: React.FC<Props> = ({
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="mb-1 block text-[10px] text-slate-400">कार्यक्रम मिति</label>
+                    <label className="mb-1 block text-[11px] text-slate-400">कार्यक्रम मिति</label>
                     <input
                       type="date"
                       value={evDate}
@@ -473,7 +473,7 @@ export const ChatProductivityModal: React.FC<Props> = ({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[10px] text-slate-400">Notification समय</label>
+                    <label className="mb-1 block text-[11px] text-slate-400">Notification समय</label>
                     <input
                       type="datetime-local"
                       value={evRemindTime}
@@ -504,7 +504,7 @@ export const ChatProductivityModal: React.FC<Props> = ({
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-white">{ev.title}</span>
                         {ev.repeatYearly && (
-                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">वार्षिक</span>
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-200">वार्षिक</span>
                         )}
                       </div>
                       <p className="mt-1 text-[11px] text-slate-400">

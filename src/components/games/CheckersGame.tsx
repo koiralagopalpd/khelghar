@@ -377,14 +377,14 @@ export const CheckersGame: React.FC<Props> = ({
           <span className="h-4 w-4 rounded-full bg-gradient-to-br from-rose-400 to-rose-700 ring-2 ring-white/40" />
           <div className="min-w-0 flex-1">
             <div className="truncate text-xs font-bold">{p0Name}</div>
-            <div className="text-[10px] text-amber-200/75">पिटेको: {state.captures[0]}</div>
+            <div className="text-[11px] text-amber-200/75">पिटेको: {state.captures[0]}</div>
           </div>
         </div>
         <div className={`flex flex-1 items-center gap-2 rounded-xl border px-3 py-2 ${state.turn === 1 && state.winnerSeat === null ? 'border-sky-400 bg-sky-500/20 shadow-lg' : 'border-white/10 bg-white/5'}`}>
           <span className="h-4 w-4 rounded-full bg-gradient-to-br from-sky-400 to-indigo-800 ring-2 ring-amber-300/60" />
           <div className="min-w-0 flex-1 text-right">
             <div className="truncate text-xs font-bold">{p1Name}</div>
-            <div className="text-[10px] text-amber-200/75">पिटेको: {state.captures[1]}</div>
+            <div className="text-[11px] text-amber-200/75">पिटेको: {state.captures[1]}</div>
           </div>
         </div>
       </div>

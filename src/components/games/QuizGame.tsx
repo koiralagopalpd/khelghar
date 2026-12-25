@@ -508,11 +508,11 @@ export const QuizGame: React.FC<Props> = ({
           <div>
             <div className="flex items-center gap-1.5 text-sm font-black">
               <span>🧠 हाजिरी जवाफ</span>
-              <span className="rounded-md bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200">
+              <span className="rounded-md bg-indigo-500/25 px-1.5 py-0.5 text-[11px] font-bold text-indigo-200">
                 {state.currentQ + 1}/{state.questionIds.length}
               </span>
             </div>
-            <div className="text-[10px] text-indigo-200/75">
+            <div className="text-[11px] text-indigo-200/75">
               {isSpectator
                 ? '👁️ दर्शक मोड'
                 : mode === 'online'
@@ -687,7 +687,7 @@ export const QuizGame: React.FC<Props> = ({
                       : `${Math.ceil(remainingMs / 1000)} सेकेन्ड बाँकी`}
                   </span>
                   {currentStreak >= 2 && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-black text-amber-300">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[11px] font-black text-amber-300">
                       <Flame className="h-3 w-3 text-orange-400" />
                       ×{currentStreak}
                     </span>

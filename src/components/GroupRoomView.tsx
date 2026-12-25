@@ -359,7 +359,7 @@ const GroupVoiceNotePlayer: React.FC<{
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <div className="flex items-center justify-between text-[10px] font-medium text-white/75 tabular-nums">
+        <div className="flex items-center justify-between text-[11px] font-medium text-white/75 tabular-nums">
           <span>आवाज नोट</span>
           <span>{formatVoiceDuration(playing ? currentSec : totalSec)}</span>
         </div>
@@ -1835,7 +1835,7 @@ export const GroupRoomView: React.FC<Props> = ({
                 const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : 'offline');
                 return (
                   <span
-                    className={`inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold ${nq.textClass}`}
+                    className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold ${nq.textClass}`}
                     title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
                   >
                     <span aria-hidden="true">·</span>
@@ -2108,7 +2108,7 @@ export const GroupRoomView: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
-                        <div className="truncate text-[10px] text-slate-400">
+                        <div className="truncate text-[11px] text-slate-400">
                           {isSpeaking ? (
                             <span className="font-semibold text-emerald-200">बोल्दै हुनुहुन्छ</span>
                           ) : liveMicOn ? (
@@ -2151,7 +2151,7 @@ export const GroupRoomView: React.FC<Props> = ({
                       <div className="truncate text-xs font-semibold text-amber-100">
                         {inv.toDisplayName || inv.toUsername || 'साथी'}
                       </div>
-                      <div className="flex items-center gap-1 text-[10px] text-amber-300">
+                      <div className="flex items-center gap-1 text-[11px] text-amber-300">
                         <Clock className="h-3 w-3" /> निमन्त्रित
                       </div>
                     </div>
@@ -2164,7 +2164,7 @@ export const GroupRoomView: React.FC<Props> = ({
                             setDetail(res);
                           } catch {}
                         }}
-                        className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-bold text-slate-200 hover:bg-rose-500/25"
+                        className="rounded-lg bg-white/10 px-2 py-1 text-[11px] font-bold text-slate-200 hover:bg-rose-500/25"
                       >
                         रद्द
                       </button>
@@ -2180,7 +2180,7 @@ export const GroupRoomView: React.FC<Props> = ({
                       setVadGateEnabled((v) => !v);
                     }}
                     title={vadGateEnabled ? 'VAD Auto-Mute सक्रिय छ (नबोल्दा हल्ला रोकिन्छ)' : 'VAD Auto-Mute बन्द छ'}
-                    className={`flex h-[54px] shrink-0 flex-col items-center justify-center rounded-2xl border px-3 text-[10px] font-bold transition ${
+                    className={`flex h-[54px] shrink-0 flex-col items-center justify-center rounded-2xl border px-3 text-[11px] font-bold transition ${
                       vadGateEnabled
                         ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
                         : 'border-white/15 bg-white/5 text-slate-300'
@@ -2257,7 +2257,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         return (
                           <span
                             key={m.uid}
-                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[10px] font-semibold ${
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[11px] font-semibold ${
                               joined
                                 ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100'
                                 : declined
@@ -2435,7 +2435,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         }
                       >
                         {!isMe && (
-                          <div className="mb-0.5 text-[10px] font-bold text-cyan-300">{m.senderName}</div>
+                          <div className="mb-0.5 text-[11px] font-bold text-cyan-300">{m.senderName}</div>
                         )}
                         {parsed.replyTo && (
                           <div className="mb-1.5 rounded-xl border border-white/10 bg-black/25 px-2.5 py-1 text-[11px]">
@@ -2506,7 +2506,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         {parsed.text && (
                           <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{parsed.text}</p>
                         )}
-                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-white/65">
+                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-white/65">
                           <button
                             type="button"
                             onClick={() => {
@@ -2569,7 +2569,7 @@ export const GroupRoomView: React.FC<Props> = ({
                               }`}
                             >
                               <span>{emoji}</span>
-                              <span className="text-[10px] tabular-nums">{info.count}</span>
+                              <span className="text-[11px] tabular-nums">{info.count}</span>
                             </button>
                           ))}
                         </div>
@@ -2596,7 +2596,7 @@ export const GroupRoomView: React.FC<Props> = ({
               {replyingTo && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-white/[0.06] px-3 py-1.5 text-xs">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-bold text-emerald-300">
+                    <div className="text-[11px] font-bold text-emerald-300">
                       जवाफ: {replyingTo.senderName}
                     </div>
                     <div className="truncate text-[11px] text-slate-300">{replyingTo.snippet}</div>
@@ -2756,12 +2756,12 @@ export const GroupRoomView: React.FC<Props> = ({
                             </span>
                             {m.role === 'host' && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
                             {m.role === 'cohost' && (
-                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-cyan-500/20 px-1.5 py-0.5 text-[11px] font-bold text-cyan-200">
                                 <Shield className="h-2.5 w-2.5" /> Co-Host
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[10px] text-slate-400">@{m.username}</div>
+                          <div className="truncate text-[11px] text-slate-400">@{m.username}</div>
                         </div>
                       </div>
                       {(isHost || canKickRow) && m.uid !== currentUser.uid && (
@@ -2833,7 +2833,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         <div className="truncate text-xs font-semibold text-amber-100">
                           {inv.toDisplayName || inv.toUsername || 'साथी'}
                         </div>
-                        <div className="text-[10px] text-amber-300">स्वीकृतिको प्रतीक्षामा</div>
+                        <div className="text-[11px] text-amber-300">स्वीकृतिको प्रतीक्षामा</div>
                       </div>
                       {isPrivileged && (
                         <button
@@ -2942,7 +2942,7 @@ export const GroupRoomView: React.FC<Props> = ({
                     }`}
                   >
                     <div>{g.titleNe}</div>
-                    <div className="mt-0.5 text-[10px] font-normal text-slate-400">{g.playersLabel}</div>
+                    <div className="mt-0.5 text-[11px] font-normal text-slate-400">{g.playersLabel}</div>
                   </button>
                 ))}
               </div>
@@ -2983,7 +2983,7 @@ export const GroupRoomView: React.FC<Props> = ({
                         {checked && <Check className="h-3 w-3 text-emerald-300" />}
                         <span className={`h-2 w-2 rounded-full ${inRoomNow ? 'bg-emerald-400' : 'bg-slate-600'}`} />
                         <span>{m.uid === currentUser.uid ? 'तपाईं' : m.displayName}</span>
-                        {!inRoomNow && <span className="text-[10px]">(बाहिर)</span>}
+                        {!inRoomNow && <span className="text-[11px]">(बाहिर)</span>}
                       </button>
                     );
                   })}

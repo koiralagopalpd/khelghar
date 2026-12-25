@@ -978,7 +978,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
                         }`}
                       >
                         <span className="text-2xl">{animal.icon}</span>
-                        <span className="text-[10px] font-bold text-white">{animal.nameNe}</span>
+                        <span className="text-[11px] font-bold text-white">{animal.nameNe}</span>
                       </button>
                     ))}
                   </div>
@@ -1042,7 +1042,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
                       style={{ width: `${Math.max(4, pos)}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-emerald-100/90 whitespace-nowrap">
+                  <span className="text-[11px] text-emerald-100/90 whitespace-nowrap">
                     {active ? 'पालो' : roleText}
                   </span>
                 </div>
@@ -1390,7 +1390,7 @@ export const SnakeLadderGame: React.FC<Props> = ({
               {state.lastEvent}
             </p>
             {!online && soloSubMode === 'ai' && state.turn === 1 && state.winnerSeat === null && (
-              <p className="mt-0.5 text-[10px] font-semibold text-emerald-300">
+              <p className="mt-0.5 text-[11px] font-semibold text-emerald-300">
                 G साथी चल्दैछ…
               </p>
             )}

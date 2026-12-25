@@ -130,12 +130,12 @@ export function GameTopMenu({
                   {meta?.titleNe || gameType}
                 </span>
                 {meta?.titleEn && (
-                  <span className="text-[10px] font-semibold text-emerald-300/80">
+                  <span className="text-[11px] font-semibold text-emerald-300/80">
                     ({meta.titleEn})
                   </span>
                 )}
               </div>
-              <div className="text-[10px] text-slate-300">
+              <div className="text-[11px] text-slate-300">
                 {meta?.playersLabel} · पूर्ण नियम र खेल सेटिङ
               </div>
             </div>
@@ -253,7 +253,7 @@ export function GameTopMenu({
                       )}
                       <div>
                         <div className="font-bold text-white">खेलको आवाज</div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-[11px] text-slate-400">
                           {muted ? 'अहिले म्युट (बन्द) छ' : 'ध्वनि प्रभाव चालु छ'}
                         </div>
                       </div>
@@ -278,7 +278,7 @@ export function GameTopMenu({
                       />
                       <div>
                         <div className="font-bold text-white">कम्पन (Vibration)</div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-[11px] text-slate-400">
                           {haptics ? 'गोटी छुँदा हल्का भाइब्रेसन' : 'भाइब्रेसन बन्द छ'}
                         </div>
                       </div>

@@ -552,7 +552,7 @@ export const CallBreakGame: React.FC<Props> = ({
             <span className="max-w-[76px] truncate">{seatNames[seatIdx]}</span>
             {active && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />}
           </div>
-          <div className="flex items-center gap-1.5 text-[10px] font-mono text-emerald-200/85">
+          <div className="flex items-center gap-1.5 text-[11px] font-mono text-emerald-200/85">
             <span>बोल: {bid ?? '-'}</span>
             <span>·</span>
             <span>जित: {won}</span>
@@ -592,7 +592,7 @@ export const CallBreakGame: React.FC<Props> = ({
           {SUIT_SYMBOL[card.suit]}
         </div>
         <div
-          className={`rotate-180 text-left text-[10px] font-black leading-none ${
+          className={`rotate-180 text-left text-[11px] font-black leading-none ${
             isRed ? 'text-rose-600' : 'text-slate-900'
           }`}
         >
@@ -620,11 +620,11 @@ export const CallBreakGame: React.FC<Props> = ({
           <div>
             <div className="flex items-center gap-1.5 text-sm font-black tracking-tight text-white">
               <span>♠ कॉल ब्रेक</span>
-              <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+              <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[11px] font-bold text-emerald-300">
                 राउन्ड {state.round}/{state.totalRounds}
               </span>
             </div>
-            <div className="text-[10px] text-emerald-200/75">
+            <div className="text-[11px] text-emerald-200/75">
               {isSpectator
                 ? '👁️ दर्शक मोड'
                 : mode === 'online'
@@ -669,7 +669,7 @@ export const CallBreakGame: React.FC<Props> = ({
         {/* Top Banner Event */}
         <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/20 bg-black/35 px-3 py-1.5 text-xs">
           <span className="truncate text-emerald-100">{notice || state.lastEvent}</span>
-          <span className="shrink-0 rounded-full bg-slate-900/90 px-2 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-400/30">
+          <span className="shrink-0 rounded-full bg-slate-900/90 px-2 py-0.5 text-[11px] font-bold text-amber-300 border border-amber-400/30">
             ♠ हुकुम Trump
           </span>
         </div>
@@ -824,7 +824,7 @@ export const CallBreakGame: React.FC<Props> = ({
                       <div className="h-16 w-11 rounded-xl border border-dashed border-white/15 bg-black/15" />
                     )}
                   </div>
-                  <div className="col-start-2 row-start-2 flex flex-col items-center justify-center text-[10px] text-emerald-200/75">
+                  <div className="col-start-2 row-start-2 flex flex-col items-center justify-center text-[11px] text-emerald-200/75">
                     {state.trick.length > 0 && (
                       <span className="rounded-full bg-black/45 px-2 py-0.5">
                         {SUIT_SYMBOL[state.trick[0].card.suit]} {SUIT_NAME_NE[state.trick[0].card.suit]}
@@ -917,7 +917,7 @@ export const CallBreakGame: React.FC<Props> = ({
                       {SUIT_SYMBOL[card.suit]}
                     </div>
                     <div
-                      className={`rotate-180 text-left text-[10px] font-black leading-none ${
+                      className={`rotate-180 text-left text-[11px] font-black leading-none ${
                         isRed ? 'text-rose-600' : 'text-slate-900'
                       }`}
                     >
@@ -1008,7 +1008,7 @@ export const CallBreakGame: React.FC<Props> = ({
               {state.lastTrick.map((item) => (
                 <div key={item.seat} className="flex flex-col items-center gap-1.5">
                   {renderPlayedCard(item.card, item.seat === state.lastTrickWinner, 'sm')}
-                  <span className="max-w-[60px] truncate text-[10px] text-slate-300">
+                  <span className="max-w-[60px] truncate text-[11px] text-slate-300">
                     {seatNames[item.seat].split(' ')[0]}
                   </span>
                 </div>

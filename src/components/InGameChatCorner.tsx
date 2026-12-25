@@ -210,7 +210,7 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({
                 </button>
               ))}
             </div>
-            <div className="text-[10px] text-slate-400 text-center mt-2 shrink-0">
+            <div className="text-[11px] text-slate-400 text-center mt-2 shrink-0">
               {allowTyping ? 'लेखेर वा तयार सन्देशबाट पठाउनुहोस्' : 'किबोर्ड नखोली एकै ट्यापमा पठाउनुहोस्'}
             </div>
           </div>,

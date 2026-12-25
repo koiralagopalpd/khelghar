@@ -214,6 +214,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
         }
         const regHandle = await PushNotifications.addListener('registration', (token) => {
           if (!mounted || !token?.value) return;
+          try { localStorage.setItem('gchautari.lastFcmToken', token.value); } catch {}
           void saveFcmToken(token.value, 'android')
             .then(() => { if (mounted) { setPushState('enabled'); setNotifOk(true); } })
             .catch(() => { if (mounted) setPushState('native'); });
@@ -397,7 +398,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
       >
         <Bell className="h-4.5 w-4.5" />
         {(unread > 0 || hasMissingPermissions) && (
-          <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[10px] font-black leading-5 text-white shadow">
+          <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-center text-[11px] font-black leading-5 text-white shadow">
             {unread > 0 ? (unread > 99 ? '99+' : unread) : '!'}
           </span>
         )}

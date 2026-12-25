@@ -407,7 +407,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                 <div className="truncate text-[11px] font-semibold leading-tight text-slate-100">
                   {bsLineCompact}
                 </div>
-                <div className="flex items-center gap-1 truncate text-[10px] leading-tight text-slate-300/80 tabular-nums">
+                <div className="flex items-center gap-1 truncate text-[11px] leading-tight text-slate-300/80 tabular-nums">
                   <span className="shrink-0">{snapshot.adFormattedEn}</span>
                   {snapshot.festivalNe && (
                     <>
@@ -478,7 +478,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                       {loadingWeather ? 'लोड हुँदैछ…' : weatherError ? 'पुनः प्रयास' : 'ट्याप गर्नुहोस्'}
                     </span>
                   </div>
-                  <span className="truncate text-[10px] text-slate-300/75">
+                  <span className="truncate text-[11px] text-slate-300/75">
                     GPS वा सहर छान्नुहोस्
                   </span>
                 </div>
@@ -545,7 +545,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                             </span>
                           </div>
                           {weather.daily[0] && (weather.daily[0].sunrise || weather.daily[0].sunset) && (
-                            <div className="mt-1 flex items-center gap-3 text-[10px] text-slate-300/85 tabular-nums">
+                            <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-300/85 tabular-nums">
                               <span className="flex items-center gap-1">
                                 <Sunrise className="h-3 w-3 text-amber-300" />
                                 {formatClockIso(weather.daily[0].sunrise) || '—'}
@@ -564,7 +564,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
 
                       <div className="grid grid-cols-4 gap-1.5 border-t border-white/10 pt-2 text-[11px]">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
+                          <div className="flex items-center gap-0.5 text-[11px] text-slate-400">
                             <Thermometer className="h-3 w-3 shrink-0 text-amber-300" />
                             <span className="truncate">महसुस</span>
                           </div>
@@ -573,7 +573,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                           </div>
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
+                          <div className="flex items-center gap-0.5 text-[11px] text-slate-400">
                             <CloudRain className="h-3 w-3 shrink-0 text-sky-300" />
                             <span className="truncate">पानी चान्स</span>
                           </div>
@@ -582,7 +582,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                           </div>
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
+                          <div className="flex items-center gap-0.5 text-[11px] text-slate-400">
                             <Droplets className="h-3 w-3 shrink-0 text-cyan-300" />
                             <span className="truncate">आद्रता</span>
                           </div>
@@ -591,7 +591,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                           </div>
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
+                          <div className="flex items-center gap-0.5 text-[11px] text-slate-400">
                             <Wind className="h-3 w-3 shrink-0 text-emerald-300" />
                             <span className="truncate">हावा</span>
                           </div>
@@ -713,7 +713,7 @@ export const ChautariTodayWidget: React.FC<Props> = ({ displayName, onRequestGps
                           <span className="text-xs font-bold tabular-nums text-white">
                             {toDevanagariDigits(hr.tempC)}°
                           </span>
-                          <span className="text-[10px] tabular-nums text-cyan-300">
+                          <span className="text-[11px] tabular-nums text-cyan-300">
                             {toDevanagariDigits(hr.precipProb)}%
                           </span>
                         </div>

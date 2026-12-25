@@ -559,7 +559,7 @@ export const BaghChalGame: React.FC<Props> = ({
           <span className="text-xs sm:text-sm font-display font-bold text-amber-200 truncate">
             बाघचाल
           </span>
-          <span className="text-[10px] px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/30 text-amber-200/90 whitespace-nowrap">
+          <span className="text-[11px] px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/30 text-amber-200/90 whitespace-nowrap">
             {state.goatsToPlace > 0 ? `चरण १ (${20 - state.goatsToPlace}/20)` : 'चरण २: चाल'}
           </span>
           {mode === 'online' && room?.roomCode && (

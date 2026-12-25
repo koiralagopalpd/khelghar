@@ -290,7 +290,7 @@ export const NepalKhojGame: React.FC<Props> = ({
                 {visible ? (
                   <>
                     <span className="text-3xl sm:text-4xl">{meta.emoji}</span>
-                    <span className="mt-0.5 text-[10px] font-black">{meta.title}</span>
+                    <span className="mt-0.5 text-[11px] font-black">{meta.title}</span>
                   </>
                 ) : (
                   <span className="text-2xl opacity-75">🇳🇵</span>

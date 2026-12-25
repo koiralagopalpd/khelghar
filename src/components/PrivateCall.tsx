@@ -824,7 +824,7 @@ export const PrivateCall: React.FC<{
   };
 
   const isAndroidNative = typeof window !== "undefined" && Boolean(window.GChautariAndroid?.isAccessibilityEnabled || window.GChautariAndroid?.requestScreenShare);
-  const remoteHelpEnabledByAdmin = appFeatures?.remoteHelpEnabled !== false && currentUser.remoteHelpAllowed !== false;
+  const remoteHelpEnabledByAdmin = false;
   const screenShareEnabledByAdmin = appFeatures?.screenShareEnabled !== false;
 
   const refreshNativeRemotePerms = () => {
@@ -4338,7 +4338,7 @@ export const PrivateCall: React.FC<{
                         {(phase === "connected" || !netOnline) && (() => {
                           const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : "offline");
                           return (
-                            <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${nq.textClass}`}>
+                            <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${nq.textClass}`}>
                               <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
                               <span>{nq.label}</span>
                             </span>
@@ -4390,7 +4390,7 @@ export const PrivateCall: React.FC<{
                 <div className="border-b border-emerald-400/30 bg-[#102230] px-3.5 py-2.5 text-white">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                         अर्को कल प्रतीक्षामा ({waitingCall.mode === "video" ? "भिडियो" : "आवाज"})
                       </div>
                       <div className="truncate text-sm font-bold">{waitingCall.fromName}</div>
@@ -4463,7 +4463,7 @@ export const PrivateCall: React.FC<{
                         const nq = getNetworkQualityDisplayNe(netOnline ? rtcQuality : "offline");
                         return (
                           <span
-                            className={`ml-1 inline-flex items-center gap-1 border-l border-white/15 pl-1.5 text-[10px] font-semibold ${nq.textClass}`}
+                            className={`ml-1 inline-flex items-center gap-1 border-l border-white/15 pl-1.5 text-[11px] font-semibold ${nq.textClass}`}
                             title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : "नेटवर्क अवस्था"}
                           >
                             <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
@@ -4625,7 +4625,7 @@ export const PrivateCall: React.FC<{
                         {cameraOff && (
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#14202E] text-white/80">
                             <CameraOff className="h-5 w-5 text-slate-300" />
-                            <span className="text-[10px] font-medium">Off</span>
+                            <span className="text-[11px] font-medium">Off</span>
                           </div>
                         )}
                       </div>
@@ -4940,7 +4940,7 @@ export const PrivateCall: React.FC<{
                                 <VolumeX className="h-4 w-4" />
                               )}
                             </button>
-                            <span className="max-w-[60px] truncate text-[10px] text-white/70">
+                            <span className="max-w-[60px] truncate text-[11px] text-white/70">
                               {audioRouteState.activeRoute === "bluetooth"
                                 ? audioRouteState.bluetoothName || "Bluetooth"
                                 : audioRouteState.activeRoute === "wired"
@@ -4965,7 +4965,7 @@ export const PrivateCall: React.FC<{
                             >
                               {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                             </button>
-                            <span className="text-[10px] text-white/70">{muted ? "Muted" : "Mute"}</span>
+                            <span className="text-[11px] text-white/70">{muted ? "Muted" : "Mute"}</span>
                           </div>
 
                           {mode === "video" &&
@@ -4980,7 +4980,7 @@ export const PrivateCall: React.FC<{
                               >
                                 <SwitchCamera className="h-4 w-4" />
                               </button>
-                              <span className="text-[10px] text-white/70">Flip</span>
+                              <span className="text-[11px] text-white/70">Flip</span>
                             </div>
                           ) : null}
 
@@ -4997,7 +4997,7 @@ export const PrivateCall: React.FC<{
                               >
                                 {cameraOff ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
                               </button>
-                              <span className="text-[10px] text-white/70">{cameraOff ? "Cam Off" : "Video"}</span>
+                              <span className="text-[11px] text-white/70">{cameraOff ? "Cam Off" : "Video"}</span>
                             </div>
                           )}
 
@@ -5010,7 +5010,7 @@ export const PrivateCall: React.FC<{
                             >
                               <PhoneOff className="h-5 w-5" />
                             </button>
-                            <span className="text-[10px] text-rose-200">End</span>
+                            <span className="text-[11px] text-rose-200">End</span>
                           </div>
                         </div>
                       </div>
@@ -5119,38 +5119,14 @@ export const PrivateCall: React.FC<{
                                   ? "२. वैकल्पिक: Helper Accessibility अन गर्नुहोस्"
                                   : "२. वैकल्पिक: पूरा टच कन्ट्रोल (Helper प्लगइन)"}
                             </span>
-                            {!accessibilityOk && (
-                              helperInstalled ? (
-                                <button
-                                  type="button"
-                                  onClick={() => window.GChautariAndroid?.openHelperApp?.()}
-                                  className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
-                                >
-                                  खोल्नुहोस्
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const helperUrl = "https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/g-chautari-helper-latest.apk";
-                                    if (window.GChautariAndroid?.startApkUpdate) {
-                                      window.GChautariAndroid.startApkUpdate(helperUrl);
-                                      setNotice("G CHAUTARI Control Helper डाउनलोड हुँदैछ…");
-                                    } else if (Capacitor.isNativePlatform()) {
-                                      void Browser.open({ url: helperUrl }).catch(() => {});
-                                    } else {
-                                      const link = document.createElement("a");
-                                      link.href = helperUrl;
-                                      link.target = "_blank";
-                                      link.rel = "noopener noreferrer";
-                                      link.click();
-                                    }
-                                  }}
-                                  className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
-                                >
-                                  डाउनलोड
-                                </button>
-                              )
+                            {!accessibilityOk && helperInstalled && (
+                              <button
+                                type="button"
+                                onClick={() => window.GChautariAndroid?.openHelperApp?.()}
+                                className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+                              >
+                                खोल्नुहोस्
+                              </button>
                             )}
                           </div>
 
@@ -5160,7 +5136,7 @@ export const PrivateCall: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => window.GChautariAndroid?.openHelperAppSettings?.()}
-                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[10px] font-bold text-slate-950"
+                                className="shrink-0 rounded-lg bg-sky-500 px-2 py-1 text-[11px] font-bold text-slate-950"
                               >
                                 App Info
                               </button>

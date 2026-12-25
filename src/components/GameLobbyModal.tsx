@@ -119,7 +119,7 @@ export const GameLobbyModal: React.FC<Props> = ({
           <section className="mb-3 space-y-2 rounded-xl border border-emerald-400/20 bg-[#0E141B] p-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-bold text-emerald-100">तपाईंका चालु / रोकिएका खेल</h3>
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-200">{pausedRooms.length}</span>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-200">{pausedRooms.length}</span>
             </div>
             {pausedRooms.map((room) => {
               const control = (room.gameState?._roomControl || {}) as RoomControlMeta;
@@ -132,8 +132,8 @@ export const GameLobbyModal: React.FC<Props> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-white">{game?.titleNe || 'Group Game'}</div>
-                      <div className="mt-0.5 text-[10px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
-                      <div className={`mt-1 text-[10px] font-medium ${pending ? 'text-cyan-300' : active ? 'text-emerald-300' : 'text-slate-300'}`}>
+                      <div className="mt-0.5 text-[11px] text-slate-400">{room.players.length}/{room.maxPlayers} खेलाडी · Room {room.roomCode}</div>
+                      <div className={`mt-1 text-[11px] font-medium ${pending ? 'text-cyan-300' : active ? 'text-emerald-300' : 'text-slate-300'}`}>
                         {waiting ? 'खेलाडीहरू जोडिन पर्खँदै' : pending ? 'फेरि खेल्ने अनुरोधको जवाफ पर्खँदै' : active ? 'खेल चालु छ' : 'खेल रोकिएको छ'}
                       </div>
                     </div>
@@ -151,20 +151,20 @@ export const GameLobbyModal: React.FC<Props> = ({
                               setConfirmDismissId(null);
                               onDismissRoom?.(room);
                             }}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[10px] font-bold text-white disabled:opacity-40 cursor-pointer"
+                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer"
                           >
                             पक्का खारेज
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDismissId(null)}
-                            className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] text-slate-200 cursor-pointer"
+                            className="rounded-lg bg-white/10 px-2 py-1.5 text-[11px] text-slate-200 cursor-pointer"
                           >
                             रद्द
                           </button>
                         </div>
                       ) : (
-                        <button type="button" disabled={loading} onClick={() => setConfirmDismissId(room.id)} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[10px] font-semibold text-rose-200 disabled:opacity-40 cursor-pointer">
+                        <button type="button" disabled={loading} onClick={() => setConfirmDismissId(room.id)} className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-200 disabled:opacity-40 cursor-pointer">
                           खारेज गर्नुहोस्
                         </button>
                       )}
@@ -188,7 +188,7 @@ export const GameLobbyModal: React.FC<Props> = ({
                   setError('');
                 }} className={`min-w-0 overflow-hidden rounded-lg border transition-colors cursor-pointer ${selectedGame === game.id ? 'border-emerald-400 bg-emerald-500/15' : 'border-white/10 bg-[#0E141B]/70'}`}>
                   <img src={game.image} alt="" className="w-full h-14 object-cover" />
-                  <span className="block truncate px-1 py-1 text-[10px] font-semibold text-slate-100">{game.titleNe}</span>
+                  <span className="block truncate px-1 py-1 text-[11px] font-semibold text-slate-100">{game.titleNe}</span>
                 </button>
               ))}
             </div>

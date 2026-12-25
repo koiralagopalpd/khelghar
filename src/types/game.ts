@@ -26,6 +26,8 @@ export interface UserProfile {
   birthday?: string;
   isAdmin?: boolean;
   remoteHelpAllowed?: boolean;
+  aiVoiceAllowed?: boolean;
+  aiVoiceDailyLimit?: number;
   selectedWallpaperId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -42,6 +44,8 @@ export interface AppFeatures {
   locationShareEnabled: boolean;
   scheduledMessagesEnabled: boolean;
   gAiEnabled: boolean;
+  gAiVoiceEnabled?: boolean;
+  defaultAiVoiceDailyLimit?: number;
   gamesEnabled: boolean;
   registrationEnabled: boolean;
   defaultMaxGroupsPerUser?: number;

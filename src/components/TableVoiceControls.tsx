@@ -779,7 +779,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
             const nq = getNetworkQualityDisplayNe(rtcQuality);
             return (
               <div
-                className={`flex items-center gap-1 rounded-full border border-white/15 bg-[#141E2B]/95 px-2 py-1.5 text-[10px] font-bold shadow-lg backdrop-blur-sm ${nq.textClass}`}
+                className={`flex items-center gap-1 rounded-full border border-white/15 bg-[#141E2B]/95 px-2 py-1.5 text-[11px] font-bold shadow-lg backdrop-blur-sm ${nq.textClass}`}
                 title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
@@ -797,7 +797,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
                 setVadEnabled((v) => !v);
               }}
               title="बोल्दा मात्र माइक सूचक (Opus DTX सधैँ सक्रिय)"
-              className={`rounded-full border px-2 py-1.5 text-[10px] font-bold shadow-lg backdrop-blur-sm transition ${
+              className={`rounded-full border px-2 py-1.5 text-[11px] font-bold shadow-lg backdrop-blur-sm transition ${
                 vadEnabled
                   ? 'border-emerald-400/45 bg-[#141E2B]/95 text-emerald-200'
                   : 'border-white/15 bg-[#141E2B]/95 text-slate-300'

@@ -102,7 +102,7 @@ export const GOnboarding: React.FC<{
         <div className="flex items-center gap-2 min-w-0">
           {childName && <span className="font-bold text-violet-100 truncate">{childName}</span>}
           <span
-            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+            className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
               remaining <= 0
                 ? 'bg-rose-500/25 text-rose-200 border border-rose-400/30'
                 : remaining <= 5

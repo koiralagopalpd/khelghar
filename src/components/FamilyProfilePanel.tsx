@@ -332,19 +332,22 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
 
                 {ch.status === 'accepted' && (
                   <>
-                    <div className="text-[10px] text-emerald-200">
-                      आज गेम खेलेको: {ch.gameMinutesUsed || 0} मिनेट · बाँकी: {ch.gameMinutesRemaining ?? 30} मिनेट
+                    <div className="text-[11px] text-emerald-200">
+                      आज गेम खेलेको: {ch.gameMinutesUsed || 0} मिनेट · बाँकी: {ch.gameMinutesRemaining ?? 60} मिनेट
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-[10px] text-[#CBBBA6]">दैनिक समय</label>
+                      <label className="text-[11px] text-[#CBBBA6]">दैनिक समय</label>
                       <select
-                        value={minutesByChild[ch.id] ?? String(ch.dailyMinutes || 30)}
+                        value={minutesByChild[ch.id] ?? String(ch.dailyMinutes || 60)}
                         onChange={(e) => setMinutesByChild((prev) => ({ ...prev, [ch.id]: e.target.value }))}
                         className="rounded border border-white/15 bg-black/40 p-1 text-xs text-white"
                       >
                         <option value="15">१५ मिनेट</option>
-                        <option value="20">२० मिनेट</option>
                         <option value="30">३० मिनेट</option>
+                        <option value="45">४५ मिनेट</option>
+                        <option value="60">६० मिनेट (१ घण्टा)</option>
+                        <option value="90">९० मिनेट (१.५ घण्टा)</option>
+                        <option value="120">१२० मिनेट (२ घण्टा)</option>
                       </select>
                       <button
                         type="button"
@@ -354,10 +357,10 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
                             familyId: family.id,
                             memberId: ch.id,
                             pin: childPin,
-                            minutes: Number(minutesByChild[ch.id] ?? ch.dailyMinutes ?? 30),
+                            minutes: Number(minutesByChild[ch.id] ?? ch.dailyMinutes ?? 60),
                           })
                         }
-                        className="rounded bg-white/10 px-2 py-1 text-[10px] text-white"
+                        className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-white"
                       >
                         समय सेभ
                       </button>
@@ -372,7 +375,7 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
                             minutes: Number(extra),
                           })
                         }
-                        className="rounded bg-amber-700 px-2 py-1 text-[10px] text-white"
+                        className="rounded bg-amber-700 px-2.5 py-1 text-[11px] text-white"
                       >
                         +१५ मिनेट
                       </button>
@@ -408,7 +411,7 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
 
           <div className="space-y-3 rounded-lg bg-black/20 p-3">
             <div className="text-xs font-semibold text-emerald-100">G को साझा पारिवारिक ज्ञान</div>
-            <p className="text-[10px] leading-relaxed text-[#A89682]">
+            <p className="text-[11px] leading-relaxed text-[#A89682]">
               परिवारका मूल्य, नियम र बच्चालाई सिकाउनुपर्ने कुरा बुँदागत रूपमा थप्नुहोस्, सच्याउनुहोस् वा हटाउनुहोस्।
             </p>
 
@@ -708,7 +711,7 @@ export default function FamilyProfilePanel({ uid }: { uid: string }) {
               placeholder="समय नियन्त्रण / हटाउन PIN"
               className="w-full rounded-lg border border-white/15 bg-black/40 p-2 text-xs text-white"
             />
-            <p className="text-[10px] text-[#A89682]">
+            <p className="text-[11px] text-[#A89682]">
               बच्चाको प्रारम्भिक दैनिक समय ३० मिनेट हुन्छ। PIN बाट मात्र समय परिवर्तन, बच्चा हटाउने वा बढीमा १५ मिनेट थप्न सकिन्छ।
             </p>
           </div>

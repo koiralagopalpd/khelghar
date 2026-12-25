@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { GameRoom, GameType, PlayMode, UserProfile } from '../types/game';
+import { GameChatBubblesBar } from '../components/GameChatBubblesBar';
 
 const SnakeLadderGame = lazy(() =>
   import('../components/games/SnakeLadderGame').then((m) => ({ default: m.SnakeLadderGame }))
@@ -201,6 +202,12 @@ export function GameStage({
     }
   };
 
+  const usesOverlayBubbles =
+    playMode === 'online' &&
+    ['tayal_chal', 'call_break', 'quiz', 'twenty_nine', 'checkers', 'akshar_khel', 'hisab_daud', 'nepal_khoj'].includes(
+      activeGame
+    );
+
   return (
     <Suspense
       fallback={
@@ -209,6 +216,7 @@ export function GameStage({
         </div>
       }
     >
+      {usesOverlayBubbles && <GameChatBubblesBar room={activeRoom} chatBubbles={chatBubbles} />}
       {renderGame()}
     </Suspense>
   );

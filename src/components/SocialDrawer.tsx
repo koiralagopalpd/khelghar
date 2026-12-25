@@ -2171,7 +2171,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                       ? `End-to-End Encrypted · सुरक्षा कोड: ${formatSafetyCode(e2eeInfo.peerFingerprint)}`
                                       : 'End-to-End Encrypted'
                                   }
-                                  className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-emerald-300/85"
+                                  className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-300/85"
                                 >
                                   <Lock className="h-2.5 w-2.5" />
                                 </span>
@@ -2180,7 +2180,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={onOpenProfile}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold text-amber-300"
                                   title="Settings > गोपनीयता मा गएर E2EE साँचो Restore गर्नुहोस्"
                                 >
                                   Key Restore
@@ -2843,7 +2843,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                 <div className="mt-0.5 flex items-center justify-between gap-2">
                                   <p className="truncate text-[12.5px] text-slate-400">{preview}</p>
                                   {Number(latestThread?.unreadCount || 0) > 0 && (
-                                    <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-white">
+                                    <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-black text-white">
                                       {Number(latestThread?.unreadCount) > 99 ? '99+' : latestThread?.unreadCount}
                                     </span>
                                   )}
@@ -2969,7 +2969,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                         </div>
                                         <div className="p-2.5">
                                           <div className="font-bold text-[13px] truncate">{g.titleNe}</div>
-                                          <div className="text-[10px] text-emerald-300/80 truncate">{g.playersLabel}</div>
+                                          <div className="text-[11px] text-emerald-300/80 truncate">{g.playersLabel}</div>
                                         </div>
                                       </button>
                                     ))}
@@ -3040,7 +3040,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     key={cat.id}
                                     type="button"
                                     onClick={() => setGameFilterCategory(cat.id as 'all' | 'nepali' | 'board_cards' | 'kids')}
-                                    className={`shrink-0 rounded-xl px-2.5 py-1 text-[10px] font-bold transition cursor-pointer ${
+                                    className={`shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
                                       gameFilterCategory === cat.id
                                         ? 'bg-violet-500 text-white'
                                         : 'bg-white/10 text-violet-200/80 hover:bg-white/15'
@@ -3071,7 +3071,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     />
                                     <div className="min-w-0">
                                       <div className="truncate font-bold">{game.titleNe}</div>
-                                      <div className="truncate text-[10px] text-violet-200/75">{game.playersLabel}</div>
+                                      <div className="truncate text-[11px] text-violet-200/75">{game.playersLabel}</div>
                                     </div>
                                   </button>
                                 ))}
@@ -3237,7 +3237,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                   <div className="my-1 flex justify-center">
                                     <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#131F2C]/90 px-3.5 py-1 text-[11px] text-slate-200 shadow-sm">
                                       <span className="font-medium">{m.text}</span>
-                                      {timeStr && <span className="text-[10px] text-slate-400">{timeStr}</span>}
+                                      {timeStr && <span className="text-[11px] text-slate-400">{timeStr}</span>}
                                     </div>
                                   </div>
                                 ) : (
@@ -3348,7 +3348,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                                 );
                                               }
                                             }}
-                                            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/5 px-2 py-0.5 text-[10px] text-violet-200/80 hover:bg-white/10 hover:text-white"
+                                            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/5 px-2 py-0.5 text-[11px] text-violet-200/80 hover:bg-white/10 hover:text-white"
                                             aria-label={gSpeakingId === m.id ? 'आवाज रोक्नुहोस्' : 'सुन्नुहोस्'}
                                           >
                                             {gSpeakingId === m.id ? (
@@ -3392,7 +3392,7 @@ export const SocialDrawer: React.FC<Props> = ({
                                     )}
 
                                     {/* WhatsApp-style inline timestamp & delivery/seen ticks */}
-                                    <div className="flex items-center justify-end gap-1.5 pt-0.5 text-[10px] leading-none opacity-80">
+                                    <div className="flex items-center justify-end gap-1.5 pt-0.5 text-[11px] leading-none opacity-80">
                                       {timeStr && <span className="tabular-nums">{timeStr}</span>}
                                       {isMe && !isGameSignal && activeFriend.uid !== KHELGHAR_CONTACT.uid && m.deliveryStatus && (
                                         m.deliveryStatus === 'failed' ? (
@@ -3794,7 +3794,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <MessageSquare className="h-4 w-4" />
                     <span>Chats</span>
                     {incomingRequests.length > 0 && (
-                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold text-white">
                         {incomingRequests.length}
                       </span>
                     )}
@@ -3811,7 +3811,7 @@ export const SocialDrawer: React.FC<Props> = ({
                     <Users className="h-4 w-4 text-cyan-300" />
                     <span>Group Rooms</span>
                     {groupInviteCount > 0 && (
-                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[11px] font-bold text-slate-950">
                         {groupInviteCount}
                       </span>
                     )}
