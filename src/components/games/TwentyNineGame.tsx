@@ -318,7 +318,7 @@ export const TwentyNineGame: React.FC<Props> = ({
           <p className="text-[11px] text-sky-200/80 max-w-[210px] truncate">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} placement="down" />}
           <GameTopMenu
             gameType="twenty_nine"
             compact

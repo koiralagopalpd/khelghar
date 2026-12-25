@@ -2918,7 +2918,7 @@ function GameShell() {
         activeRoom &&
         !isSpectator &&
         (activeRoom.maxPlayers > 2 || Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId)) && (
-        <div className="fixed bottom-4 left-3 z-[65] flex flex-col items-start gap-2">
+        <div className="fixed bottom-[max(1rem,calc(var(--gchautari-safe-bottom,env(safe-area-inset-bottom,0px))+0.75rem))] left-3 z-[65] flex flex-col items-start gap-2">
           {showGroupRoomChat && (
             <section className="w-[min(88vw,340px)] overflow-hidden rounded-2xl border border-emerald-400/30 bg-[#141E2B]/95 shadow-2xl backdrop-blur-md">
               <header className="flex items-center justify-between border-b border-white/10 px-3 py-2">

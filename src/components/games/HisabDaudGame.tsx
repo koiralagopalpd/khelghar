@@ -173,12 +173,12 @@ export const HisabDaudGame: React.FC<Props> = ({
           <ArrowLeft className="h-4 w-4" />
           <span>बाहिर</span>
         </button>
-        <div className="text-center">
-          <h1 className="text-sm font-black text-amber-200">हिसाब दौड · {state.currentQ + 1}/{state.problems.length}</h1>
-          <p className="text-[11px] text-sky-200">{state.lastEvent}</p>
+        <div className="min-w-0 flex-1 text-center">
+          <h1 className="truncate text-sm font-black text-amber-200">हिसाब दौड · {state.currentQ + 1}/{state.problems.length}</h1>
+          <p className="truncate text-[11px] text-sky-200">{state.lastEvent}</p>
         </div>
-        <div className="flex items-center gap-1.5">
-          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} placement="down" />}
           <GameTopMenu
             gameType="hisab_daud"
             compact

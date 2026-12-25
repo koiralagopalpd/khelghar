@@ -654,7 +654,7 @@ export const CallBreakGame: React.FC<Props> = ({
             <span>तालिका</span>
           </button>
           {mode === 'online' && onSendInGameChat && (
-            <InGameChatTrigger onSend={onSendInGameChat} />
+            <InGameChatTrigger onSend={onSendInGameChat} placement="down" />
           )}
           <GameTopMenu
             gameType="call_break"

@@ -986,11 +986,18 @@ export const PrivateCall: React.FC<{
   }, [phase]);
 
   useEffect(() => {
+    const setCallBarOffset = (px: string) => {
+      try {
+        document.documentElement.style.setProperty("--gchautari-call-bar-offset", px);
+      } catch {}
+    };
     if (phase === "idle") {
       window.__gchautariCallActive = false;
+      setCallBarOffset("0px");
       return;
     }
     window.__gchautariCallActive = true;
+    setCallBarOffset(isMinimized && !inPiP ? "66px" : "0px");
     window.dispatchEvent(
       new CustomEvent("khelghar:call-state", {
         detail: {
@@ -1002,6 +1009,9 @@ export const PrivateCall: React.FC<{
         },
       })
     );
+    return () => {
+      setCallBarOffset("0px");
+    };
   }, [phase, isMinimized, inPiP, mode, activePeer?.uid, propFriend?.uid]);
 
   useEffect(() => {
@@ -1123,7 +1133,14 @@ export const PrivateCall: React.FC<{
 
   useEffect(() => {
     const active = phase !== "idle";
-    if (nativeCallActiveRef.current) return;
+    if (nativeCallActiveRef.current) {
+      // NativeCallActivity is its own task — never leave MainActivity stuck in edge-to-edge or immersive mode.
+      try {
+        window.GChautariAndroid?.setActiveVideoCall?.(false);
+        window.GChautariAndroid?.setImmersiveMode?.(false);
+      } catch {}
+      return;
+    }
     try {
       if (active) {
         wasActiveAndroidRef.current = true;
@@ -1431,7 +1448,9 @@ export const PrivateCall: React.FC<{
       window.GChautariAndroid?.stopScreenShare?.();
       window.GChautariAndroid?.setActiveScreenShare?.(false);
       window.GChautariAndroid?.setRemoteHelpActive?.(false, "");
+      window.GChautariAndroid?.setActiveVideoCall?.(false);
       window.GChautariAndroid?.setImmersiveMode?.(false);
+      try { document.documentElement.style.setProperty("--gchautari-call-bar-offset", "0px"); } catch {}
     } catch {}
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -4260,7 +4279,7 @@ export const PrivateCall: React.FC<{
               inPiP
                 ? "fixed inset-0 z-[14000] bg-black"
                 : isMinimized
-                  ? "pointer-events-none fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[14000] flex justify-center"
+                  ? "pointer-events-none fixed left-2.5 right-2.5 top-[calc(var(--gchautari-safe-top,env(safe-area-inset-top,0px))+0.375rem)] z-[14000] flex justify-center"
                   : "fixed inset-0 z-[14000] flex items-center justify-center bg-black/95 " + (isImmersive || showVideoStage ? "p-0" : "sm:p-4")
             }
           >
@@ -4299,7 +4318,7 @@ export const PrivateCall: React.FC<{
                       }
                     }
                   }}
-                  className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-white"
+                  className="flex h-[54px] cursor-pointer items-center justify-between gap-2.5 px-3 py-1.5 text-white"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div

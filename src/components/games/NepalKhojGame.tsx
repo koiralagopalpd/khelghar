@@ -236,7 +236,7 @@ export const NepalKhojGame: React.FC<Props> = ({
           <p className="text-[11px] text-teal-100">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} placement="down" />}
           <GameTopMenu
             gameType="nepal_khoj"
             compact

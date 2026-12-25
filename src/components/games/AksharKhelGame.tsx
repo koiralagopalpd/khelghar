@@ -208,7 +208,7 @@ export const AksharKhelGame: React.FC<Props> = ({
               <span>{tab === 'play' ? 'वर्णमाला' : 'खेल'}</span>
             </button>
           )}
-          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} placement="down" />}
           <GameTopMenu
             gameType="akshar_khel"
             compact

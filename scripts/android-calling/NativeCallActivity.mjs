@@ -347,6 +347,8 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean ending = false;
     private boolean launchingScreenShare = false;
     private boolean pausedCameraForBackground = false;
+    private int cameraResumeRetries = 0;
+    private Runnable cameraResumeRunnable = null;
     private boolean fromColdAccept = false;
     private boolean waitingForColdOffer = false;
     private boolean hasExplicitTurnOrIce = false;
@@ -1725,13 +1727,19 @@ public class NativeCallActivity extends AppCompatActivity {
     }
 
     private void startCameraCaptureInternal(boolean useFront) {
+        startCameraCaptureInternal(useFront, false);
+    }
+
+    private boolean startCameraCaptureInternal(boolean useFront, boolean isResumeAttempt) {
         try {
             stopCameraCaptureInternal();
             CameraVideoCapturer capturer = createCameraCapturer(useFront);
             if (capturer == null) {
-                cameraOff = true;
-                showNotice("क्यामेरा उपलब्ध छैन — अडियो मोडमा कल हुँदैछ।");
-                return;
+                if (!isResumeAttempt) {
+                    cameraOff = true;
+                    showNotice("क्यामेरा उपलब्ध छैन — अडियो मोडमा कल हुँदैछ।");
+                }
+                return false;
             }
             cameraCapturer = capturer;
             cameraTextureHelper = SurfaceTextureHelper.create("GChautariCamThread", eglBase.getEglBaseContext());
@@ -1749,11 +1757,84 @@ public class NativeCallActivity extends AppCompatActivity {
             if (activityInForeground) {
                 try { CallForegroundService.upgradeForCamera(getApplicationContext()); } catch (Throwable ignored) {}
             }
-            localRenderer.setMirror(useFront);
-            localVideoTrack.setEnabled(!cameraOff && !localHeld);
-        } catch (Throwable ignored) {
-            cameraOff = true;
-            showNotice("क्यामेरा सुरु गर्न सकिएन।");
+            if (localRenderer != null) {
+                localRenderer.setMirror(useFront);
+                localRenderer.requestLayout();
+            }
+            if (localVideoTrack != null) {
+                localVideoTrack.setEnabled(!cameraOff && !localHeld);
+            }
+            cameraResumeRetries = 0;
+            return true;
+        } catch (Throwable t) {
+            logCallWarn("startCameraCaptureInternal(resume=" + isResumeAttempt + ")", t);
+            stopCameraCaptureInternal();
+            // Do NOT permanently kill camera on transient Android 12-15/OEM resume contention
+            if (!isResumeAttempt) {
+                cameraOff = true;
+                showNotice("क्यामेरा सुरु गर्न सकिएन।");
+            }
+            return false;
+        }
+    }
+
+    private void scheduleCameraResume(long delayMs) {
+        if (cameraResumeRunnable != null) {
+            mainHandler.removeCallbacks(cameraResumeRunnable);
+            cameraResumeRunnable = null;
+        }
+        if (ending || !"video".equals(mode) || cameraOff || screenSharing) return;
+        cameraResumeRunnable = () -> {
+            cameraResumeRunnable = null;
+            if (ending || !activityInForeground || !"video".equals(mode) || cameraOff || screenSharing) return;
+            if (!webrtcStarted || eglBase == null || localVideoSource == null) return;
+            if (cameraCapturer != null) {
+                pausedCameraForBackground = false;
+                refreshVideoSurfacesAndTracks();
+                return;
+            }
+            boolean ok = startCameraCaptureInternal(frontCamera, true);
+            if (ok) {
+                pausedCameraForBackground = false;
+                refreshVideoSurfacesAndTracks();
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("cameraOff", false);
+                    payload.put("mode", mode);
+                    emitSignal("cam_state", payload, "");
+                } catch (Throwable ignored) {}
+            } else if (cameraResumeRetries < 4) {
+                long nextDelay = cameraResumeRetries == 0 ? 550L : (cameraResumeRetries == 1 ? 1100L : 1800L);
+                cameraResumeRetries += 1;
+                scheduleCameraResume(nextDelay);
+            } else {
+                cameraResumeRetries = 0;
+                showNotice("क्यामेरा फेरि सुरु गर्न क्यामेरा बटन थिच्नुहोस्।");
+            }
+        };
+        mainHandler.postDelayed(cameraResumeRunnable, Math.max(80L, delayMs));
+    }
+
+    private void refreshVideoSurfacesAndTracks() {
+        try {
+            if (remoteVideoTrack != null && remoteRenderer != null) {
+                remoteVideoTrack.setEnabled(true);
+                try { remoteVideoTrack.removeSink(remoteRenderer); } catch (Throwable ignored) {}
+                remoteVideoTrack.addSink(remoteRenderer);
+                remoteRenderer.requestLayout();
+            }
+            if (localVideoTrack != null && localRenderer != null) {
+                boolean localShouldShow = ("video".equals(mode) && !cameraOff && !localHeld) || screenSharing;
+                localVideoTrack.setEnabled(localShouldShow);
+                try { localVideoTrack.removeSink(localRenderer); } catch (Throwable ignored) {}
+                localVideoTrack.addSink(localRenderer);
+                localRenderer.setMirror(!screenSharing && frontCamera);
+                localRenderer.requestLayout();
+            }
+            updateControlsUi();
+            updatePipParams();
+        } catch (Throwable t) {
+            logCallWarn("refreshVideoSurfacesAndTracks", t);
         }
     }
 
@@ -3688,6 +3769,9 @@ public class NativeCallActivity extends AppCompatActivity {
         bottomBar.setVisibility(inPiP ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
         localPipCard.setVisibility(!inPiP && "video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
         noticeBanner.setVisibility(View.GONE);
+        if (!inPiP && !ending && webrtcStarted) {
+            refreshVideoSurfacesAndTracks();
+        }
     }
 
     private void finishCallInternal(boolean notifyPeer, String reason) {
@@ -3712,6 +3796,10 @@ public class NativeCallActivity extends AppCompatActivity {
         if (turnWaitFallbackRunnable != null) {
             mainHandler.removeCallbacks(turnWaitFallbackRunnable);
             turnWaitFallbackRunnable = null;
+        }
+        if (cameraResumeRunnable != null) {
+            mainHandler.removeCallbacks(cameraResumeRunnable);
+            cameraResumeRunnable = null;
         }
         stopOutgoingRingback();
         unregisterNetworkChangeCallback();
@@ -3784,9 +3872,13 @@ public class NativeCallActivity extends AppCompatActivity {
         activityInForeground = true;
         if (!ending) {
             try { CallForegroundService.ensureForegroundPromoted(getApplicationContext()); } catch (Throwable ignored) {}
-            if (pausedCameraForBackground && "video".equals(mode) && !cameraOff && !screenSharing && webrtcStarted && eglBase != null && localVideoSource != null) {
-                pausedCameraForBackground = false;
-                startCameraCaptureInternal(frontCamera);
+            if (webrtcStarted) {
+                refreshVideoSurfacesAndTracks();
+            }
+            if ((pausedCameraForBackground || cameraCapturer == null) && "video".equals(mode) && !cameraOff && !screenSharing && webrtcStarted && eglBase != null && localVideoSource != null) {
+                cameraResumeRetries = 0;
+                // Wait briefly for Android 12-15/OEM window focus & camera daemon transition before restarting capture
+                scheduleCameraResume(250L);
             }
             if (!audioInterrupted) {
                 CallAudioController.reapply(getApplicationContext());
@@ -3810,9 +3902,13 @@ public class NativeCallActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         activityInForeground = false;
+        if (cameraResumeRunnable != null) {
+            mainHandler.removeCallbacks(cameraResumeRunnable);
+            cameraResumeRunnable = null;
+        }
         if (!ending && !inPiP && !launchingScreenShare && !isChangingConfigurations()) {
             // Release camera while backgrounded so Android 14+/OEMs never kill the active call process!
-            if (cameraCapturer != null && !screenSharing) {
+            if (("video".equals(mode) && !cameraOff && !screenSharing) || (cameraCapturer != null && !screenSharing)) {
                 pausedCameraForBackground = true;
                 stopCameraCaptureInternal();
             }

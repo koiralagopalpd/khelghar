@@ -4909,6 +4909,7 @@ public class MainActivity extends BridgeActivity {
     private static final int NOTIFICATION_PERMISSION_CODE = 4201;
     private static final int LOCATION_PERMISSION_CODE = 4202;
     private static final int BLUETOOTH_PERMISSION_CODE = 4203;
+    private static final int MIC_PERMISSION_CODE = 4204;
     private static final String HELPER_PACKAGE = "com.gchautari.helper";
     private static final Uri HELPER_BRIDGE_URI = Uri.parse("content://com.gchautari.helper.bridge");
     private static final String PERM_PREFS_NAME = "gchautari_perm_prefs";
@@ -5104,6 +5105,22 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void updateSystemSafeAreaCss(final int topDp, final int bottomDp) {
+        try {
+            if (this.bridge == null || this.bridge.getWebView() == null) return;
+            final WebView webView = this.bridge.getWebView();
+            final String js = "try{var s=document.documentElement&&document.documentElement.style;if(s){s.setProperty('--gchautari-safe-top','"
+                + Math.max(0, topDp) + "px');s.setProperty('--gchautari-safe-bottom','" + Math.max(0, bottomDp) + "px');}}catch(e){}";
+            webView.post(() -> {
+                try {
+                    webView.evaluateJavascript(js, null);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void applyRootWindowInsets() {
         try {
             Window window = getWindow();
@@ -5145,27 +5162,34 @@ public class MainActivity extends BridgeActivity {
                     if (immersiveFullscreen || pipNow) {
                         v.setPadding(0, 0, 0, 0);
                         updateVideoSafeAreaCss(0, 0);
+                        updateSystemSafeAreaCss(0, 0);
                         return WindowInsetsCompat.CONSUMED;
                     }
                     Insets bars = windowInsets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                     );
                     Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                    float density = getResources().getDisplayMetrics().density;
+                    if (density <= 0f) density = 1f;
+                    int bottomPx = Math.max(bars.bottom, ime.bottom);
+                    int topDp = Math.round(bars.top / density);
+                    int bottomDp = Math.round(bottomPx / density);
                     if (edgeToEdgeVideoUi) {
-                        float density = getResources().getDisplayMetrics().density;
-                        if (density <= 0f) density = 1f;
-                        int topDp = Math.round(bars.top / density);
-                        int bottomDp = Math.round(Math.max(bars.bottom, ime.bottom) / density);
                         v.setPadding(0, 0, 0, 0);
                         updateVideoSafeAreaCss(topDp, bottomDp);
+                        updateSystemSafeAreaCss(topDp, bottomDp);
                         return windowInsets;
                     }
                     updateVideoSafeAreaCss(0, 0);
-                    int bottom = Math.max(bars.bottom, ime.bottom);
-                    v.setPadding(bars.left, bars.top, bars.right, bottom);
+                    // Native padding keeps the WebView cleanly between system bars; keep CSS safe-area 0 to avoid double padding.
+                    v.setPadding(bars.left, bars.top, bars.right, bottomPx);
+                    updateSystemSafeAreaCss(0, 0);
                     return WindowInsetsCompat.CONSUMED;
                 });
                 ViewCompat.requestApplyInsets(contentView);
+                contentView.post(() -> {
+                    try { ViewCompat.requestApplyInsets(contentView); } catch (Throwable ignored) {}
+                });
             }
         } catch (Throwable ignored) {
         }
@@ -5588,6 +5612,9 @@ public class MainActivity extends BridgeActivity {
             if (granted) {
                 CallAudioController.setRoute(getApplicationContext(), "auto");
             }
+        } else if (requestCode == MIC_PERMISSION_CODE) {
+            boolean granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            dispatchBooleanState("khelghar:permission-updated", "micGranted", granted, null);
         }
     }
 
@@ -5605,6 +5632,10 @@ public class MainActivity extends BridgeActivity {
         foregroundVisible = true;
         if (!launchingScreenShare && System.currentTimeMillis() >= suppressPiPUntilMs) {
             suppressNextPiP = false;
+        }
+        if (!activeVideoCall || NativeCallActivity.isCallActive()) {
+            edgeToEdgeVideoUi = false;
+            immersiveFullscreen = false;
         }
         updatePictureInPictureParams();
         applyRootWindowInsets();
@@ -5998,6 +6029,19 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean hasBluetoothPermission() {
             return CallAudioController.hasBluetoothPermission(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public boolean ensureMicPermission() {
+            boolean granted = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                runOnUiThread(() -> {
+                    try {
+                        ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION_CODE);
+                    } catch (Throwable ignored) {}
+                });
+            }
+            return granted;
         }
 
         @JavascriptInterface
@@ -6502,9 +6546,13 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean startNativeCall(final String configJson) {
             try {
+                edgeToEdgeVideoUi = false;
+                immersiveFullscreen = false;
+                activeVideoCall = false;
                 suppressNextPiP = true;
                 suppressPiPUntilMs = System.currentTimeMillis() + 3500L;
                 updatePictureInPictureParams();
+                runOnUiThread(() -> applyRootWindowInsets());
                 String preCallId = "";
                 String preChatId = "";
                 String prePeerUid = "";

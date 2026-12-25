@@ -31,10 +31,16 @@ export const QUICK_CHAT_CHIPS = [
 interface TriggerProps {
   onSend: (text: string) => void;
   align?: 'left' | 'right';
+  placement?: 'up' | 'down';
   allowTyping?: boolean;
 }
 
-export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'right', allowTyping = false }) => {
+export const InGameChatTrigger: React.FC<TriggerProps> = ({
+  onSend,
+  align = 'right',
+  placement = 'up',
+  allowTyping = false,
+}) => {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
 
@@ -61,9 +67,11 @@ export const InGameChatTrigger: React.FC<TriggerProps> = ({ onSend, align = 'rig
 
       {open && (
         <div
-          className={`absolute bottom-full ${
+          className={`absolute ${
+            placement === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
+          } ${
             align === 'left' ? 'left-0' : 'right-0'
-          } mb-2 w-64 max-w-[82vw] bg-[#141E2B]/95 border border-emerald-400/40 rounded-xl p-2 shadow-2xl z-40 backdrop-blur-sm`}
+          } w-64 max-w-[82vw] bg-[#141E2B]/95 border border-emerald-400/40 rounded-xl p-2 shadow-2xl z-[80] backdrop-blur-sm`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-2 mb-2">

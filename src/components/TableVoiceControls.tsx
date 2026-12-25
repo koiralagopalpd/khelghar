@@ -391,7 +391,7 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
       wasAudioActiveRef.current = true;
       try {
         bridge.setActiveAudioCall?.(true);
-        bridge.setCallAudioState?.(true, false, 'speaker');
+        bridge.setCallAudioState?.(true, false, 'auto');
       } catch {}
     } else if (wasAudioActiveRef.current) {
       wasAudioActiveRef.current = false;
@@ -515,12 +515,27 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
     if (!micOn) {
       const w = window as unknown as {
         __gchautariCallActive?: boolean;
-        GChautariAndroid?: { isNativeCallActive?: () => boolean };
+        GChautariAndroid?: {
+          isNativeCallActive?: () => boolean;
+          ensureMicPermission?: () => boolean;
+        };
       };
-      if (privateCallActive || w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.()) {
+      const liveCallNow = Boolean(w.__gchautariCallActive || w.GChautariAndroid?.isNativeCallActive?.());
+      if (privateCallActive && !liveCallNow) {
+        setPrivateCallActive(false);
+      }
+      if (liveCallNow) {
         setErr('फोन कल चल्दैछ — पहिले कल सकाएर मात्र खेलको माइक अन गर्नुहोस्।');
         triggerHaptic('light');
         return;
+      }
+      if (w.GChautariAndroid?.ensureMicPermission) {
+        const hasPerm = Boolean(w.GChautariAndroid.ensureMicPermission());
+        if (!hasPerm) {
+          setErr('माइक्रोफोन अनुमति दिनुहोस् र फेरि ट्याप गर्नुहोस्।');
+          triggerHaptic('light');
+          return;
+        }
       }
     }
     setMicBusy(true);
@@ -542,7 +557,12 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
           });
         } catch (e) {
           const name = e instanceof DOMException ? e.name : '';
-          if (name === 'NotAllowedError' || name === 'SecurityError') throw e;
+          if (name === 'NotAllowedError' || name === 'SecurityError') {
+            throw new Error('माइक्रोफोन अनुमति बन्द छ — कृपया App Settings बाट खोल्नुहोस्।');
+          }
+          if (name === 'NotReadableError') {
+            throw new Error('माइक अर्को एपले प्रयोग गरिरहेको छ।');
+          }
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         }
         const track = stream.getAudioTracks()[0];
@@ -622,9 +642,9 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         />
       ))}
 
-      <div className="fixed bottom-4 right-3 z-[65] flex flex-col items-end gap-1.5">
+      <div className="fixed bottom-[max(1rem,calc(var(--gchautari-safe-bottom,env(safe-area-inset-bottom,0px))+0.75rem))] right-3 z-[65] flex flex-col items-end gap-1.5">
         {err && (
-          <div className="rounded-xl border border-rose-400/35 bg-[#141E2B]/95 px-2.5 py-1.5 text-[11px] text-rose-200 shadow-lg">
+          <div className="max-w-[78vw] rounded-xl border border-rose-400/35 bg-[#141E2B]/95 px-2.5 py-1.5 text-[11px] text-rose-200 shadow-lg">
             {err}
           </div>
         )}

@@ -570,8 +570,8 @@ input, textarea, select {
 }
 .gchautari-app-shell {
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-top: calc(var(--gchautari-safe-top, env(safe-area-inset-top, 0px)) + var(--gchautari-call-bar-offset, 0px));
+  padding-bottom: var(--gchautari-safe-bottom, env(safe-area-inset-bottom, 0px));
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
   min-height: 0;
@@ -581,8 +581,8 @@ input, textarea, select {
 }
 .gchautari-social-overlay {
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-top: calc(var(--gchautari-safe-top, env(safe-area-inset-top, 0px)) + var(--gchautari-call-bar-offset, 0px));
+  padding-bottom: var(--gchautari-safe-bottom, env(safe-area-inset-bottom, 0px));
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
   user-select: none;

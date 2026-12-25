@@ -332,7 +332,7 @@ export const CheckersGame: React.FC<Props> = ({
           <p className="text-[11px] text-amber-300/75 truncate max-w-[180px]">{state.lastEvent}</p>
         </div>
         <div className="flex items-center gap-1.5">
-          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} />}
+          {onSendInGameChat && <InGameChatTrigger onSend={onSendInGameChat} placement="down" />}
           <GameTopMenu
             gameType="checkers"
             compact

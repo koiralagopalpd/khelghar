@@ -524,7 +524,7 @@ export const QuizGame: React.FC<Props> = ({
 
         <div className="flex items-center gap-1.5">
           {mode === 'online' && onSendInGameChat && (
-            <InGameChatTrigger onSend={onSendInGameChat} />
+            <InGameChatTrigger onSend={onSendInGameChat} placement="down" />
           )}
           <GameTopMenu
             gameType="quiz"
