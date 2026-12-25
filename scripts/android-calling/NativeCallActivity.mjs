@@ -354,6 +354,7 @@ public class NativeCallActivity extends AppCompatActivity {
     private boolean waitingForColdOffer = false;
     private boolean hasExplicitTurnOrIce = false;
     private boolean audioInterrupted = false;
+    private boolean fgsWarningShown = false;
     private boolean permissionsReadyForWebRtc = false;
     private boolean turnReadyForWebRtc = true;
     private Runnable turnWaitFallbackRunnable = null;
@@ -3885,6 +3886,14 @@ public class NativeCallActivity extends AppCompatActivity {
         activityInForeground = true;
         if (!ending) {
             try { CallForegroundService.ensureForegroundPromoted(getApplicationContext()); } catch (Throwable ignored) {}
+            if (!fgsWarningShown) {
+                mainHandler.postDelayed(() -> {
+                    if (!ending && !isFinishing() && isActivityInForeground() && !fgsWarningShown && !CallForegroundService.isForegroundPromoted()) {
+                        fgsWarningShown = true;
+                        showNotice("पृष्ठभूमि कल सुरक्षा सक्रिय हुन सकेन — अर्को एपमा जाँदा कल काटिन सक्छ।");
+                    }
+                }, 1500L);
+            }
             if (webrtcStarted) {
                 refreshVideoSurfacesAndTracks();
             }

@@ -55,8 +55,13 @@ export async function isRealtimeSfuAvailable(forceRefresh = false): Promise<bool
   }
   if (pendingHealthCheck && !forceRefresh) return pendingHealthCheck;
   pendingHealthCheck = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
-      const res = await fetch(apiUrl('/api/health'), { credentials: 'include' });
+      const res = await fetch(apiUrl('/api/health'), {
+        credentials: 'include',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
       if (!res.ok) {
         cachedSfuAvailable = false;
       } else {
@@ -66,6 +71,7 @@ export async function isRealtimeSfuAvailable(forceRefresh = false): Promise<bool
     } catch {
       cachedSfuAvailable = false;
     } finally {
+      if (timer) clearTimeout(timer);
       cachedSfuCheckedAt = Date.now();
       pendingHealthCheck = null;
     }
@@ -88,10 +94,13 @@ export async function sfuApiFetch(
     return { ok: false, status: 400, data: { error: 'Invalid SFU path' } };
   }
   const token = getCloudflareAccessToken();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
   try {
     const res = await fetch(apiUrl(`/api/realtime/sfu${cleanSub}`), {
       method,
       credentials: 'include',
+      ...(controller ? { signal: controller.signal } : {}),
       headers: {
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -106,6 +115,8 @@ export async function sfuApiFetch(
     return { ok: res.ok, status: res.status, data };
   } catch {
     return { ok: false, status: 0, data: { error: 'Network error' } };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

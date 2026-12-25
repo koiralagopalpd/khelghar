@@ -75,16 +75,19 @@ export async function fetchCachedIceServers(forceRefresh = false): Promise<Cache
   }
 
   inFlightIceFetch = (async () => {
-    const delays = [0, 600, 1600];
+    const delays = [0, 500, 1200];
     for (let attempt = 0; attempt < delays.length; attempt++) {
       if (delays[attempt] > 0) {
         await new Promise((r) => setTimeout(r, delays[attempt]));
       }
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
       try {
         const token = getCloudflareAccessToken();
         const res = await fetch(apiUrl('/api/turn-credentials'), {
           credentials: 'include',
           cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (res.status === 429 || res.status === 503) {
@@ -103,7 +106,9 @@ export async function fetchCachedIceServers(forceRefresh = false): Promise<Cache
           return result;
         }
       } catch {
-        // Retry cleanly on transient network error
+        // Retry cleanly on transient network error or timeout
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
 

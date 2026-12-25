@@ -4624,6 +4624,7 @@ import java.security.MessageDigest;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -6191,6 +6192,8 @@ public class MainActivity extends BridgeActivity {
                     CallForegroundService.startForCall(getApplicationContext(), preCallId, preChatId, prePeerUid, prePeerName, preIsVideo, preRole);
                 } catch (Throwable ignored) {}
                 final AtomicBoolean launchOk = new AtomicBoolean(false);
+                // 0 = pending, 1 = committed on UI thread, 2 = cancelled before UI execution (prevents double Native+Web call race)
+                final AtomicInteger launchState = new AtomicInteger(0);
                 final Runnable launchTask = () -> {
                     try {
                         Intent intent = new Intent(MainActivity.this, NativeCallActivity.class);
@@ -6203,23 +6206,47 @@ public class MainActivity extends BridgeActivity {
                     }
                 };
                 if (Looper.myLooper() == Looper.getMainLooper()) {
+                    launchState.set(1);
                     launchTask.run();
                 } else {
                     final CountDownLatch latch = new CountDownLatch(1);
                     runOnUiThread(() -> {
                         try {
+                            if (!launchState.compareAndSet(0, 1)) {
+                                return;
+                            }
                             launchTask.run();
                         } finally {
                             latch.countDown();
                         }
                     });
                     try {
-                        latch.await(2000L, TimeUnit.MILLISECONDS);
+                        boolean finished = latch.await(2500L, TimeUnit.MILLISECONDS);
+                        if (!finished) {
+                            if (launchState.compareAndSet(0, 2)) {
+                                try {
+                                    if (!NativeCallActivity.isCallActive()) {
+                                        CallForegroundService.stop(getApplicationContext());
+                                    }
+                                } catch (Throwable ignored) {}
+                                return false;
+                            }
+                            // UI thread already committed to starting NativeCallActivity; wait briefly for its real result instead of starting a second Web call
+                            latch.await(5000L, TimeUnit.MILLISECONDS);
+                        }
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
+                        if (launchState.compareAndSet(0, 2)) {
+                            try {
+                                if (!NativeCallActivity.isCallActive()) {
+                                    CallForegroundService.stop(getApplicationContext());
+                                }
+                            } catch (Throwable ignored2) {}
+                            return false;
+                        }
                     }
                 }
-                return launchOk.get();
+                return launchOk.get() || NativeCallActivity.isCallActive();
             } catch (Throwable ignored) {
                 return false;
             }

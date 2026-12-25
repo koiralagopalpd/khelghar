@@ -59,6 +59,7 @@ import {
 import { buildPeerConnectionConfig, isPolitePeer } from "../lib/rtcMesh";
 import {
   CloudflareSfuSession,
+  getRealtimeSfuAvailableSync,
   isRealtimeSfuAvailable,
   sanitizeSfuTracksPayload,
   sfuApiFetch,
@@ -1265,18 +1266,30 @@ export const PrivateCall: React.FC<{
   }): Promise<any> => {
     const token = getCloudflareAccessToken();
     const targetChatId = getChatIdForUid(packet.toUid);
-    const response = await fetch(apiUrl("/api/call-hub/" + encodeURIComponent(targetChatId) + "/signal"), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(packet),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "कल सिग्नल पठाउन सकिएन।");
-    return data;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+    try {
+      const response = await fetch(apiUrl("/api/call-hub/" + encodeURIComponent(targetChatId) + "/signal"), {
+        method: "POST",
+        credentials: "include",
+        ...(controller ? { signal: controller.signal } : {}),
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(packet),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "कल सिग्नल पठाउन सकिएन।");
+      return data;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw new Error("कल सर्भर ढिलो भयो — कृपया फेरि प्रयास गर्नुहोस्।");
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   };
 
   const flushOutgoingIceBatch = (callId: string, toUid: string) => {
@@ -2783,6 +2796,36 @@ export const PrivateCall: React.FC<{
     return result;
   };
 
+  const loadFastCallBootConfig = async () => {
+    const bootPromise = Promise.all([loadIceServers(), isRealtimeSfuAvailable()]).then(
+      ([iceResult, sfuEnabled]) => ({ iceResult, sfuEnabled })
+    );
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<{ iceResult: ReturnType<typeof getCachedIceServersSync>; sfuEnabled: boolean }>((resolve) => {
+      timeoutId = setTimeout(() => {
+        resolve({ iceResult: getCachedIceServersSync(), sfuEnabled: getRealtimeSfuAvailableSync() });
+      }, 3000);
+    });
+    try {
+      return await Promise.race([bootPromise, timeoutPromise]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  };
+
+  const loadIceServersFast = async () => {
+    const fetchPromise = loadIceServers();
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<ReturnType<typeof getCachedIceServersSync>>((resolve) => {
+      timeoutId = setTimeout(() => resolve(getCachedIceServersSync()), 3000);
+    });
+    try {
+      return await Promise.race([fetchPromise, timeoutPromise]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  };
+
   const startCall = async (callMode: Mode, targetUid?: string) => {
     const resolvedTargetUid = targetUid || propFriend?.uid || "";
     if (!resolvedTargetUid || phase !== "idle" || dialingRef.current || callRef.current) return;
@@ -2827,7 +2870,7 @@ export const PrivateCall: React.FC<{
 
     try {
       if (isNativeWebRtcAvailable()) {
-        const [iceResult, sfuEnabled] = await Promise.all([loadIceServers(), isRealtimeSfuAvailable()]);
+        const { iceResult, sfuEnabled } = await loadFastCallBootConfig();
         if (callCancelledRef.current || callRef.current?.id !== callId) return;
         const launched = Boolean(
           window.GChautariAndroid?.startNativeCall?.(
@@ -2845,7 +2888,7 @@ export const PrivateCall: React.FC<{
             })
           )
         );
-        if (launched) {
+        if (launched || window.GChautariAndroid?.isNativeCallActive?.()) {
           nativeCallActiveRef.current = true;
           nativeCallLaunchedAtRef.current = Date.now();
           setIsMinimized(true);
@@ -2853,7 +2896,7 @@ export const PrivateCall: React.FC<{
         }
         setNotice("Native कल खुल्न सकेन — वैकल्पिक कल मोड सुरु हुँदैछ।");
       }
-      const [{ stream, videoFallbackAudioOnly }, iceResult] = await Promise.all([getCallMedia(callMode), loadIceServers()]);
+      const [{ stream, videoFallbackAudioOnly }, iceResult] = await Promise.all([getCallMedia(callMode), loadIceServersFast()]);
       if (callCancelledRef.current || callRef.current?.id !== callId) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -2961,7 +3004,7 @@ export const PrivateCall: React.FC<{
     requestBluetoothPermissionOnce();
     try {
       if (isNativeWebRtcAvailable()) {
-        const [iceResult, sfuEnabled] = await Promise.all([loadIceServers(), isRealtimeSfuAvailable()]);
+        const { iceResult, sfuEnabled } = await loadFastCallBootConfig();
         if (callCancelledRef.current || callRef.current?.id !== active.id) return;
         const launched = Boolean(
           window.GChautariAndroid?.startNativeCall?.(
@@ -2980,7 +3023,7 @@ export const PrivateCall: React.FC<{
             })
           )
         );
-        if (launched) {
+        if (launched || window.GChautariAndroid?.isNativeCallActive?.()) {
           nativeCallActiveRef.current = true;
           nativeCallLaunchedAtRef.current = Date.now();
           setIsMinimized(true);
@@ -2999,7 +3042,7 @@ export const PrivateCall: React.FC<{
         }
         setNotice("Native कल खुल्न सकेन — वैकल्पिक कल मोड सुरु हुँदैछ।");
       }
-      const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(active.mode), loadIceServers()]);
+      const [{ stream, videoFallbackAudioOnly }] = await Promise.all([getCallMedia(active.mode), loadIceServersFast()]);
       if (callCancelledRef.current || callRef.current?.id !== active.id) {
         stream.getTracks().forEach((track) => track.stop());
         return;
