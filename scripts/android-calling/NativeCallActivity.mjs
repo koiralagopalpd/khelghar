@@ -21,6 +21,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
+import android.media.MediaRecorder;
 import android.media.ToneGenerator;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
@@ -1528,6 +1529,7 @@ public class NativeCallActivity extends AppCompatActivity {
             localRenderer.setMirror(true);
 
             audioDeviceModule = JavaAudioDeviceModule.builder(getApplicationContext())
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(true)
                 .createAudioDeviceModule();
@@ -2196,6 +2198,17 @@ public class NativeCallActivity extends AppCompatActivity {
         if (timeoutRunnable != null) mainHandler.removeCallbacks(timeoutRunnable);
         if (recoveryRunnable != null) mainHandler.removeCallbacks(recoveryRunnable);
         TelecomCallManager.setCallActive(callId);
+        // Re-sync audio route & unmute voice stream once ICE media starts flowing (prevents first-call quiet/muted state).
+        try {
+            CallAudioController.reapply(getApplicationContext());
+            if (localAudioTrack != null && !audioInterrupted && !localHeld) {
+                localAudioTrack.setEnabled(!muted);
+            }
+            if (audioDeviceModule != null && audioDeviceModule instanceof JavaAudioDeviceModule) {
+                ((JavaAudioDeviceModule) audioDeviceModule).setMicrophoneMute(muted || localHeld || audioInterrupted);
+                ((JavaAudioDeviceModule) audioDeviceModule).setSpeakerMute(false);
+            }
+        } catch (Throwable ignored) {}
         try {
             CallForegroundService.updateCallState(getApplicationContext(), "", "video".equals(mode), true, localHeld);
         } catch (Throwable ignored) {}

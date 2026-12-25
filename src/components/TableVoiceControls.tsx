@@ -96,6 +96,100 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
   const micOnRef = useRef(false);
   micOnRef.current = micOn;
 
+  const MIC_POS_KEY = 'gchautari.tableMicPos.v1';
+  const [btnPos, setBtnPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem(MIC_POS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {}
+    return null;
+  });
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const pillContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const clampPos = useCallback((x: number, y: number) => {
+    if (typeof window === 'undefined') return { x, y };
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const safeTop = Math.max(8, parseFloat(rootStyle.getPropertyValue('--gchautari-safe-top')) || 0) + 4;
+    const safeBottom = Math.max(8, parseFloat(rootStyle.getPropertyValue('--gchautari-safe-bottom')) || 0) + 4;
+    const rect = pillContainerRef.current?.getBoundingClientRect();
+    const elW = rect?.width || 96;
+    const elH = rect?.height || 36;
+    return {
+      x: Math.max(6, Math.min(vw - elW - 6, x)),
+      y: Math.max(safeTop + 44, Math.min(vh - safeBottom - elH - 6, y)),
+    };
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      setBtnPos((prev) => (prev ? clampPos(prev.x, prev.y) : prev));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [clampPos]);
+
+  const handlePillPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = pillContainerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handlePillPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 8) return;
+    d.moved = true;
+    const next = clampPos(d.originX + dx, d.originY + dy);
+    setBtnPos(next);
+  };
+
+  const handlePillPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (d.moved) {
+      const next = clampPos(d.originX + (e.clientX - d.startX), d.originY + (e.clientY - d.startY));
+      setBtnPos(next);
+      try {
+        localStorage.setItem(MIC_POS_KEY, JSON.stringify(next));
+      } catch {}
+    }
+    const wasMoved = d.moved;
+    window.setTimeout(() => {
+      if (dragRef.current === null && wasMoved) {
+        suppressClickRef.current = false;
+      }
+    }, 80);
+    suppressClickRef.current = wasMoved;
+    dragRef.current = null;
+  };
+  const suppressClickRef = useRef(false);
+
   const activePlayerUids = useMemo(() => {
     const forfeited = new Set<string>(
       Array.isArray((room.gameState as { _forfeitedUids?: string[] } | undefined)?._forfeitedUids)
@@ -642,7 +736,23 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
         />
       ))}
 
-      <div className="fixed bottom-[max(1rem,calc(var(--gchautari-safe-bottom,env(safe-area-inset-bottom,0px))+0.75rem))] right-3 z-[65] flex flex-col items-end gap-1.5">
+      <div
+        ref={pillContainerRef}
+        onPointerDown={handlePillPointerDown}
+        onPointerMove={handlePillPointerMove}
+        onPointerUp={handlePillPointerUp}
+        onPointerCancel={handlePillPointerUp}
+        style={
+          btnPos
+            ? { left: btnPos.x, top: btnPos.y, touchAction: 'none' }
+            : {
+                right: 8,
+                top: 'max(6.75rem, calc(var(--gchautari-safe-top, env(safe-area-inset-top, 0px)) + 6.4rem))',
+                touchAction: 'none',
+              }
+        }
+        className="fixed z-[65] flex flex-col items-end gap-1.5 select-none"
+      >
         {err && (
           <div className="max-w-[78vw] rounded-xl border border-rose-400/35 bg-[#141E2B]/95 px-2.5 py-1.5 text-[11px] text-rose-200 shadow-lg">
             {err}
@@ -664,17 +774,16 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
           </button>
         )}
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {hasAudio && (() => {
             const nq = getNetworkQualityDisplayNe(rtcQuality);
             return (
               <div
-                className={`flex items-center gap-1 rounded-2xl border border-white/15 bg-[#141E2B]/95 px-2.5 py-2 text-[10px] font-bold shadow-lg backdrop-blur-sm ${nq.textClass}`}
+                className={`flex items-center gap-1 rounded-full border border-white/15 bg-[#141E2B]/95 px-2 py-1.5 text-[10px] font-bold shadow-lg backdrop-blur-sm ${nq.textClass}`}
                 title={rtcRttMs !== null ? `RTT: ${rtcRttMs}ms` : 'नेटवर्क अवस्था'}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${nq.dotClass}`} />
                 <span>{nq.label}</span>
-                {rtcRttMs !== null && <span className="opacity-75">({rtcRttMs}ms)</span>}
               </div>
             );
           })()}
@@ -683,11 +792,12 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
             <button
               type="button"
               onClick={() => {
+                if (suppressClickRef.current) return;
                 triggerHaptic('light');
                 setVadEnabled((v) => !v);
               }}
               title="बोल्दा मात्र माइक सूचक (Opus DTX सधैँ सक्रिय)"
-              className={`rounded-2xl border px-2.5 py-2 text-[10px] font-bold shadow-lg backdrop-blur-sm transition ${
+              className={`rounded-full border px-2 py-1.5 text-[10px] font-bold shadow-lg backdrop-blur-sm transition ${
                 vadEnabled
                   ? 'border-emerald-400/45 bg-[#141E2B]/95 text-emerald-200'
                   : 'border-white/15 bg-[#141E2B]/95 text-slate-300'
@@ -700,20 +810,23 @@ export const TableVoiceControls: React.FC<Props> = ({ room, myUid }) => {
           <button
             type="button"
             disabled={micBusy}
-            onClick={() => void toggleMic()}
-            title={privateCallActive ? 'फोन कल चल्दैछ — खेलको माइक बन्द छ' : undefined}
-            className={`flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-xs font-bold shadow-xl backdrop-blur-sm transition ${
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              void toggleMic();
+            }}
+            title={privateCallActive ? 'फोन कल चल्दैछ — खेलको माइक बन्द छ' : 'टेबल आवाज (सार्न थिचेर तान्नुहोस्)'}
+            className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold shadow-xl backdrop-blur-sm transition ${
               privateCallActive
-                ? 'border-amber-400/40 bg-[#141E2B]/90 text-amber-200/80 opacity-80'
+                ? 'border-amber-400/40 bg-[#141E2B]/90 text-amber-200/80 opacity-85'
                 : micOn
                   ? localSpeaking
                     ? 'border-emerald-300 bg-emerald-400 text-slate-950 shadow-emerald-400/35'
                     : 'border-emerald-400 bg-emerald-500 text-slate-950'
-                  : 'border-emerald-400/40 bg-[#141E2B]/95 text-emerald-100 hover:bg-[#1B2A3C]'
+                  : 'border-emerald-400/45 bg-[#141E2B]/92 text-emerald-100 hover:bg-[#1B2A3C]'
             }`}
           >
             {micOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-            <span>{privateCallActive ? 'कलमा व्यस्त' : micOn ? (localSpeaking ? 'बोल्दैछु' : 'टेबल माइक ON') : 'टेबल आवाज'}</span>
+            <span>{privateCallActive ? 'कलमा' : micOn ? (localSpeaking ? 'बोल्दै' : 'ON') : 'आवाज'}</span>
             {activeSpeakerCount > 0 && (
               <span className="h-2 w-2 rounded-full bg-emerald-300 animate-ping" />
             )}

@@ -530,6 +530,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -556,6 +557,8 @@ public final class IncomingCallHelper {
     private static final String KEY_ENDED_IDS = "ended_call_ids";
     private static final Object LOCK = new Object();
     private static Ringtone activeRingtone = null;
+    private static AudioFocusRequest ringtoneFocusRequest = null;
+    private static Runnable ringRetryRunnable = null;
     private static Vibrator activeVibrator = null;
     private static String activeRingingCallId = null;
     private static volatile String activeIncomingCallId = null;
@@ -659,54 +662,149 @@ public final class IncomingCallHelper {
         }
     }
 
+    private static void requestRingtoneFocusLocked(AudioManager am) {
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (ringtoneFocusRequest != null) return;
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+                ringtoneFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .build();
+                am.requestAudioFocus(ringtoneFocusRequest);
+            } else {
+                @SuppressWarnings("deprecation")
+                Runnable legacyReq = () -> am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_RING,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                );
+                legacyReq.run();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void abandonRingtoneFocusLocked(Context appCtx) {
+        if (appCtx == null) return;
+        try {
+            AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= 26 && ringtoneFocusRequest != null) {
+                am.abandonAudioFocusRequest(ringtoneFocusRequest);
+                ringtoneFocusRequest = null;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Ringtone tryStartRingtoneUri(Context appCtx, Uri uri) {
+        if (uri == null) return null;
+        try {
+            Ringtone ringtone = RingtoneManager.getRingtone(appCtx, uri);
+            if (ringtone == null) return null;
+            if (Build.VERSION.SDK_INT >= 21) {
+                ringtone.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                );
+            }
+            if (Build.VERSION.SDK_INT >= 28) {
+                ringtone.setLooping(true);
+            }
+            ringtone.play();
+            return ringtone;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Context lastRingAppCtx = null;
+
     public static void startRinging(Context context, final String callId) {
         if (context == null) return;
         final Context appCtx = context.getApplicationContext();
         synchronized (LOCK) {
-            if (callId != null && !callId.trim().isEmpty() && callId.trim().equals(activeRingingCallId) && activeRingtone != null) {
+            final String cleanId = callId != null ? callId.trim() : "";
+            boolean alreadyPlaying = false;
+            if (activeRingtone != null) {
+                try { alreadyPlaying = activeRingtone.isPlaying(); } catch (Throwable ignored) {}
+            }
+            // Only skip restarting if the exact same call is ALREADY audibly playing.
+            if (!cleanId.isEmpty() && cleanId.equals(activeRingingCallId) && alreadyPlaying) {
                 return;
             }
             stopRingingLocked();
-            activeRingingCallId = callId != null ? callId.trim() : "";
+            activeRingingCallId = cleanId;
+            lastRingAppCtx = appCtx;
             boolean inCellularCall = false;
+            int ringerMode = AudioManager.RINGER_MODE_NORMAL;
+            AudioManager am = null;
             try {
-                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
                     int mode = am.getMode();
                     inCellularCall = (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE);
+                    ringerMode = am.getRingerMode();
                 }
             } catch (Throwable ignored) {
             }
-            if (!inCellularCall) {
-                try {
-                    Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-                    if (ringUri == null) ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                    if (ringUri != null) {
-                        Ringtone ringtone = RingtoneManager.getRingtone(appCtx, ringUri);
-                        if (ringtone != null) {
-                            if (Build.VERSION.SDK_INT >= 21) {
-                                ringtone.setAudioAttributes(
-                                    new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                        .build()
-                                );
+            if (!inCellularCall && ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                requestRingtoneFocusLocked(am);
+                Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                Uri notifUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                Ringtone started = tryStartRingtoneUri(appCtx, ringUri != null ? ringUri : notifUri);
+                if (started == null && ringUri != null && notifUri != null) {
+                    started = tryStartRingtoneUri(appCtx, notifUri);
+                }
+                activeRingtone = started;
+
+                // One-shot watchdog: OEM audio HALs occasionally drop the first play() call on wake.
+                if (ringRetryRunnable != null) {
+                    MAIN_HANDLER.removeCallbacks(ringRetryRunnable);
+                }
+                final String expectedId = cleanId;
+                ringRetryRunnable = () -> {
+                    synchronized (LOCK) {
+                        if (!expectedId.equals(activeRingingCallId) || CallForegroundService.isRunning() || NativeCallActivity.isCallActive()) {
+                            return;
+                        }
+                        boolean playingNow = false;
+                        if (activeRingtone != null) {
+                            try { playingNow = activeRingtone.isPlaying(); } catch (Throwable ignored) {}
+                        }
+                        if (!playingNow) {
+                            try {
+                                AudioManager ram = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                                if (ram != null && ram.getRingerMode() == AudioManager.RINGER_MODE_NORMAL) {
+                                    requestRingtoneFocusLocked(ram);
+                                    if (activeRingtone != null) {
+                                        try { activeRingtone.play(); } catch (Throwable ignored) {}
+                                        try { playingNow = activeRingtone.isPlaying(); } catch (Throwable ignored) {}
+                                    }
+                                    if (!playingNow) {
+                                        Uri fb = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                                        activeRingtone = tryStartRingtoneUri(appCtx, fb);
+                                    }
+                                }
+                            } catch (Throwable ignored) {
                             }
-                            if (Build.VERSION.SDK_INT >= 28) {
-                                ringtone.setLooping(true);
-                            }
-                            ringtone.play();
-                            activeRingtone = ringtone;
                         }
                     }
-                } catch (Throwable ignored) {
-                }
+                };
+                MAIN_HANDLER.postDelayed(ringRetryRunnable, 850L);
             }
 
             try {
                 @SuppressWarnings("deprecation")
                 Vibrator vibrator = (Vibrator) appCtx.getSystemService(Context.VIBRATOR_SERVICE);
-                if (vibrator != null && vibrator.hasVibrator()) {
+                if (vibrator != null && vibrator.hasVibrator() && ringerMode != AudioManager.RINGER_MODE_SILENT) {
                     long[] pattern = inCellularCall ? new long[]{0L, 250L, 600L} : new long[]{0L, 450L, 250L, 450L, 800L};
                     int repeat = inCellularCall ? -1 : 0;
                     if (Build.VERSION.SDK_INT >= 26) {
@@ -734,6 +832,10 @@ public final class IncomingCallHelper {
             MAIN_HANDLER.removeCallbacks(autoTimeoutRunnable);
             autoTimeoutRunnable = null;
         }
+        if (ringRetryRunnable != null) {
+            MAIN_HANDLER.removeCallbacks(ringRetryRunnable);
+            ringRetryRunnable = null;
+        }
         if (activeRingtone != null) {
             try {
                 if (activeRingtone.isPlaying()) activeRingtone.stop();
@@ -748,6 +850,7 @@ public final class IncomingCallHelper {
             }
             activeVibrator = null;
         }
+        abandonRingtoneFocusLocked(lastRingAppCtx);
         activeRingingCallId = null;
     }
 
@@ -814,7 +917,7 @@ public final class IncomingCallHelper {
                     }
                 };
                 TELECOM_FALLBACKS.put(cleanCallId, fallback);
-                MAIN_HANDLER.postDelayed(fallback, 950L);
+                MAIN_HANDLER.postDelayed(fallback, 380L);
             }
             return;
         }
@@ -2351,15 +2454,37 @@ public final class CallAudioController {
                 preferredRoute = nextPref;
                 if (!wasActive) {
                     interrupted = false;
+                    ensureSafeCallUnmutedLocked();
                     registerCallbacksLocked(ctx);
                     requestFocusLocked();
                 }
                 applyLocked(ctx, false);
             }
             notifyStateChanged();
-            // Single gentle drift-check after Chromium WebRTC initializes AudioTrack/AudioRecord (no-ops if route already matches)
+            // Gentle drift-checks after WebRTC initializes AudioTrack/AudioRecord (no-ops if route already matches)
             MAIN_HANDLER.postDelayed(() -> reapply(ctx), 650L);
+            MAIN_HANDLER.postDelayed(() -> reapply(ctx), 1800L);
         });
+    }
+
+    private static void ensureSafeCallUnmutedLocked() {
+        if (audioManager == null) return;
+        try {
+            if (audioManager.isMicrophoneMute()) {
+                audioManager.setMicrophoneMute(false);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            int vol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+            int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+            // Guard only against a literally muted (0) voice-call stream on call start; never blast loud volume.
+            if (vol <= 0 && max > 0) {
+                int safeMin = Math.max(1, (int) Math.round(max * 0.45));
+                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeMin, 0);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void reapply(Context context) {
@@ -2492,6 +2617,10 @@ public final class CallAudioController {
                         }
                     }
                     stopLegacyBluetoothScoLocked(audioManager);
+                    try {
+                        audioManager.setMicrophoneMute(false);
+                    } catch (Throwable ignored) {
+                    }
                     try {
                         audioManager.setSpeakerphoneOn(false);
                     } catch (Throwable ignored) {
@@ -2800,6 +2929,12 @@ public final class CallAudioController {
         try {
             if (audioManager.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
                 audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (audioManager.isMicrophoneMute()) {
+                audioManager.setMicrophoneMute(false);
             }
         } catch (Throwable ignored) {
         }

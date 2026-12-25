@@ -377,14 +377,28 @@ async function sendFcmToUser(env:Env,uid:string,payload:{title?:string;body?:str
  }
  return delivered;
 }
+async function hasActiveFcmTokens(db:D1Database,uid:string):Promise<boolean>{
+ try{
+  await ensureMessengerSafetySchema(db);
+  const row=await db.prepare("SELECT 1 AS hasToken FROM fcm_tokens WHERE uid=? LIMIT 1").bind(uid).first<any>();
+  return Boolean(row?.hasToken);
+ }catch{return false;}
+}
 async function sendPushToUser(env:Env,uid:string,payload:any):Promise<boolean>{
  let delivered=false;
- if(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
+ let fcmOk=false;
+ let hasFcm=false;
+ try{
+  hasFcm=await hasActiveFcmTokens(env.DB,uid);
+  if(hasFcm)fcmOk=await sendFcmToUser(env,uid,payload);
+ }catch{}
+ if(fcmOk)delivered=true;
+ // Skip duplicate Web Push for APK users who already receive native Android FCM notifications.
+ if(!hasFcm&&env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
   await ensurePushTable(env.DB);
   const rows=await env.DB.prepare("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE uid=?").bind(uid).all<any>();
   for(const sub of rows.results||[]){try{const ok=await sendWebPush(sub,payload,env);if(!ok)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(sub.endpoint,uid).run();else delivered=true;}catch{continue;}}
  }
- try{const fcmOk=await sendFcmToUser(env,uid,payload);if(fcmOk)delivered=true;}catch{}
  return delivered;
 }
 type LivePresenceSummary={online:boolean;tabCount:number;visible:boolean;inCall:boolean;callPeerUid?:string;inGame:boolean;activeView:string;activeTargetId:string;visibleChats:string[];visibleGroups:string[];lastSeenAt:number};
@@ -427,12 +441,16 @@ async function notifyCollapsedChatPush(env:Env,input:{recipientUid:string;chatId
  const data={type:"chat_message",chatId:input.chatId,actorUid:input.senderUid,unreadCount:String(unread)};
  const body=unread>1?`तपाईंलाई ${unread} नयाँ सन्देश आएका छन्।`:"तपाईंलाई नयाँ सन्देश आएको छ।";
  const payload={title:"G CHAUTARI",body,tag,url,data};
- if(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
+ let hasFcm=false;
+ try{
+  hasFcm=await hasActiveFcmTokens(env.DB,input.recipientUid);
+  if(hasFcm)await sendFcmToUser(env,input.recipientUid,payload);
+ }catch{}
+ if(!hasFcm&&env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY){
   await ensurePushTable(env.DB);
   const rows=await env.DB.prepare("SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE uid=?").bind(input.recipientUid).all<any>();
   for(const sub of rows.results||[]){try{const ok=await sendWebPush(sub,payload,env);if(!ok)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(sub.endpoint,input.recipientUid).run();}catch{continue;}}
  }
- try{await sendFcmToUser(env,input.recipientUid,payload);}catch{}
 }
 async function dismissChatPushNotifications(env:Env,uid:string,chatId:string):Promise<void>{
  await Promise.allSettled([
@@ -1353,8 +1371,8 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
     if(!["GET","HEAD","OPTIONS"].includes(req.method)){
       // Private chat uploads are streamed to R2 at /api/private-chat; classify them
       // as uploads rather than allowing the more generous generic-write budget.
-      const routeClass=(path.startsWith("/api/private-chat")||path.startsWith("/api/chat/media")||path.includes("/upload")||path==="/api/admin/wallpapers/image")?"upload":path.startsWith("/api/call-hub/")?"call":"write";
-      const limit=routeClass==="upload"?30:routeClass==="call"?300:120;
+      const routeClass=(path.startsWith("/api/private-chat")||path.startsWith("/api/chat/media")||path.includes("/upload")||path==="/api/admin/wallpapers/image")?"upload":(path.startsWith("/api/call-hub/")||path.startsWith("/api/call-inbox/"))?"call":(path.startsWith("/api/room-hub/")||path.startsWith("/api/games/"))?"game":"write";
+      const limit=routeClass==="upload"?30:routeClass==="call"?300:routeClass==="game"?300:120;
       if(await consumeApiRateLimit(env.DB,user.uid,routeClass,limit,60000))return json({error:"धेरै अनुरोध भए। कृपया एक मिनेटपछि फेरि प्रयास गर्नुहोस्।",code:"RATE_LIMITED"},429);
       await cleanupTemporaryData(env,false);
     }
@@ -1908,7 +1926,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       return json({reply:cleanAnswer,suggestedGame:suggestedGame||undefined,memoryAdded});
     }
     if(path==="/api/push/public-key"&&req.method==="GET"){if(!env.VAPID_PUBLIC_KEY||!env.VAPID_PRIVATE_KEY)return json({error:"Push Notification सेवा अझै सेटअप भएको छैन।"},503);return json({publicKey:env.VAPID_PUBLIC_KEY});}
-    if(path==="/api/push/subscribe"&&req.method==="POST"){await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
+    if(path==="/api/push/subscribe"&&req.method==="POST"){if(req.headers.get("x-client-platform")==="capacitor-android")return json({ok:true,skipped:true});await ensurePushTable(env.DB);const body=await req.json() as any,sub=body.subscription||{};const endpoint=String(sub.endpoint||"").slice(0,2000),p256dh=String(sub.keys?.p256dh||""),auth=String(sub.keys?.auth||"");let pushHost="";try{const parsed=new URL(endpoint);pushHost=parsed.hostname.toLowerCase();}catch{}const allowedPushHost=["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com","notify.windows.com"];if(!endpoint.startsWith("https://")||!allowedPushHost.some(host=>pushHost===host||pushHost.endsWith("."+host))||!p256dh||!auth||endpoint.length>2000)return json({error:"Invalid push subscription"},400);await env.DB.prepare("INSERT INTO push_subscriptions(endpoint,uid,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at").bind(endpoint,user.uid,p256dh,auth,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/subscribe"&&req.method==="DELETE"){await ensurePushTable(env.DB);const body=await req.json().catch(()=>({})) as any;const endpoint=String(body.endpoint||"");if(endpoint)await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND uid=?").bind(endpoint,user.uid).run();return json({ok:true});}
     if(path==="/api/push/fcm/subscribe"&&req.method==="POST"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim().slice(0,1024),platform=String(body.platform||"android").slice(0,24);if(!token)return json({error:"Invalid FCM token"},400);await env.DB.prepare("INSERT INTO fcm_tokens(token,uid,platform,updated_at) VALUES(?,?,?,?) ON CONFLICT(token) DO UPDATE SET uid=excluded.uid,platform=excluded.platform,updated_at=excluded.updated_at").bind(token,user.uid,platform,Date.now()).run();return json({ok:true});}
     if(path==="/api/push/fcm/subscribe"&&req.method==="DELETE"){const body=await req.json().catch(()=>({})) as any;const token=String(body.token||"").trim();if(token)await env.DB.prepare("DELETE FROM fcm_tokens WHERE token=? AND uid=?").bind(token,user.uid).run();return json({ok:true});}

@@ -26,7 +26,7 @@ function decodeKey(value: string) {
 }
 
 async function syncPushSubscription() {
-  if (isNativePlatform()) return;
+  if (isNativePlatform() || (typeof window !== 'undefined' && (window as any).GChautariAndroid)) return;
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('यो Browser मा Push उपलब्ध छैन।');
   if (Notification.permission !== 'granted') throw new Error('Notification permission दिइएको छैन।');
   const keyResponse = await fetch(apiUrl('/api/push/public-key'), { credentials: 'include', cache: 'no-store', headers: getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {} });
@@ -40,6 +40,33 @@ async function syncPushSubscription() {
   if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
     await savePushSubscription({ endpoint: json.endpoint, expirationTime: json.expirationTime, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } });
   }
+}
+
+async function cleanupLegacyWebPushOnNative() {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    const regs = await navigator.serviceWorker.getRegistrations();
+    for (const reg of regs) {
+      try {
+        const sub = await reg.pushManager?.getSubscription?.();
+        if (sub) {
+          const endpoint = sub.endpoint;
+          await sub.unsubscribe().catch(() => {});
+          if (endpoint) {
+            await fetch(apiUrl('/api/push/subscribe'), {
+              method: 'DELETE',
+              credentials: 'include',
+              headers: {
+                'content-type': 'application/json',
+                ...(getCloudflareAccessToken() ? { Authorization: `Bearer ${getCloudflareAccessToken()}` } : {}),
+              },
+              body: JSON.stringify({ endpoint }),
+            }).catch(() => {});
+          }
+        }
+      } catch {}
+    }
+  } catch {}
 }
 
 const iconFor = (type: string) =>
@@ -171,6 +198,7 @@ export const NotificationsCenter: React.FC<Props> = ({ currentUser, onOpenNotifi
     }
 
     let mounted = true;
+    void cleanupLegacyWebPushOnNative();
     const handles: Array<{ remove: () => Promise<void> }> = [];
     const initNativePush = async () => {
       try {

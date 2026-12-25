@@ -359,7 +359,11 @@ export interface RoomControlMeta {
   exitRequestedByName?: string;
   exitExpiresAtMs?: number;
   pausedByUid?: string;
+  pausedByName?: string;
   pausedAtMs?: number;
+  awayByUid?: string;
+  awayByName?: string;
+  awayAtMs?: number;
   reopenRequestedByUid?: string;
   reopenRequestedByName?: string;
   reopenExpiresAtMs?: number;

@@ -1123,7 +1123,8 @@ function GameShell() {
                 setActiveGame(null);
                 setShowLobbyModal(false);
                 clearActiveSession();
-                showToast('⏸️ खेल Pause गरियो — पछि Replay बाट फेरि खोल्न सक्नुहुन्छ।', 'info');
+                const byName = ctrl?.pausedByName || String(pkt.fromName || 'साथी');
+                showToast(`⏸️ ${byName} खेलबाट बाहिर जानुभयो — पछि फेरि त्यहीँबाट खेल्न मिल्छ।`, 'info');
               } else if (signalType === 'cancel_exit' && ctrl?.phase === 'active' && activeRoomRef.current?.id === rm.id) {
                 lastRoomControlPhaseRef.current = 'active';
                 setActiveRoom(rm);
@@ -1282,7 +1283,8 @@ function GameShell() {
         setActiveGame(null);
         setShowLobbyModal(false);
         clearActiveSession();
-        showToast('⏸️ खेल Pause गरियो — पछि Replay बाट फेरि खोल्न सक्नुहुन्छ।', 'info');
+        const byName = ctrl?.pausedByName || 'साथी';
+        showToast(`⏸️ ${byName} खेलबाट बाहिर जानुभयो — पछि फेरि त्यहीँबाट खेल्न मिल्छ।`, 'info');
         return;
       }
 
@@ -1648,6 +1650,66 @@ function GameShell() {
     }
   };
 
+  // Gentle throttled away notice when a player switches to another app during an active 1v1 game.
+  // Keeps phase='active' so the friend is never kicked out and turn timers continue normally.
+  useEffect(() => {
+    if (playMode !== 'online' || !activeRoom || activeRoom.status !== 'playing' || !profile) return;
+    const isGroup = Boolean((activeRoom.gameState as { _groupId?: string } | undefined)?._groupId);
+    if (isGroup) return;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastAwayWriteAt = 0;
+    const roomId = activeRoom.id;
+
+    const onVisibility = () => {
+      const rm = activeRoomRef.current;
+      if (!rm || rm.id !== roomId || rm.status !== 'playing') return;
+      const ctrl = getRoomControl(rm);
+      if (ctrl?.phase && ctrl.phase !== 'active') return;
+      const now = Date.now();
+      if (document.visibilityState === 'hidden') {
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          const cur = activeRoomRef.current;
+          if (!cur || cur.id !== roomId || cur.status !== 'playing') return;
+          if (document.visibilityState !== 'hidden') return;
+          const curCtrl = getRoomControl(cur);
+          if (curCtrl?.phase && curCtrl.phase !== 'active') return;
+          if (Date.now() - lastAwayWriteAt < 8000) return;
+          lastAwayWriteAt = Date.now();
+          void updateRoomControl({
+            room: cur,
+            control: {
+              phase: 'active',
+              awayByUid: profile.uid,
+              awayByName: profile.displayName,
+              awayAtMs: getServerNowMs(),
+            },
+            statusOverride: 'playing',
+          }).catch(() => {});
+        }, 1800);
+      } else {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        if (ctrl?.awayByUid === profile.uid && now - lastAwayWriteAt >= 1500) {
+          lastAwayWriteAt = now;
+          void updateRoomControl({
+            room: rm,
+            control: { phase: 'active' },
+            statusOverride: 'playing',
+          }).catch(() => {});
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [playMode, activeRoom?.id, activeRoom?.status, profile?.uid, profile?.displayName]);
+
   const handleRequestOnlineExit = useCallback(
     async (exitAction: 'pause' | 'dismiss') => {
       setShowExitChoiceModal(false);
@@ -1660,10 +1722,11 @@ function GameShell() {
         return;
       }
 
+      const targetRoomId = activeRoom.id;
       try {
-        const fresh = await getRoomById(activeRoom.id);
+        const fresh = (await getRoomById(targetRoomId)) ?? activeRoom;
         if (!fresh) {
-          setMyActiveRooms((prev) => prev.filter((r) => r.id !== activeRoom.id));
+          setMyActiveRooms((prev) => prev.filter((r) => r.id !== targetRoomId));
           lastRoomControlPhaseRef.current = 'dismissed';
           setActiveGame(null);
           setActiveRoom(null);
@@ -1671,53 +1734,65 @@ function GameShell() {
           return;
         }
         const curCtrl = getRoomControl(fresh);
-        if (fresh.status === 'finished' || curCtrl?.phase === 'dismissed' || curCtrl?.phase === 'paused') {
-          setActiveGame(null);
-          setActiveRoom(null);
-          clearActiveSession();
-          return;
-        }
-        if (curCtrl?.phase === 'exit_pending') {
-          lastRoomControlPhaseRef.current = 'exit_pending';
-          setActiveRoom(fresh);
-          return;
-        }
-
-        const exitExpiresAtMs = getServerNowMs() + 45_000;
-        const control: RoomControlMeta = {
-          phase: 'exit_pending',
-          exitAction,
-          exitRequestedByUid: profile.uid,
-          exitRequestedByName: profile.displayName,
-          exitExpiresAtMs,
-        };
-        await updateRoomControl({
-          room: fresh,
-          control,
-          statusOverride: 'playing',
-        });
-
-        const updatedLocal: GameRoom = {
-          ...fresh,
-          moveCount: fresh.moveCount + 1,
-          gameState: { ...(fresh.gameState || {}), _roomControl: control },
-        };
-        exitLocalDeadlinesRef.current[`${updatedLocal.id}_${exitExpiresAtMs}`] = Date.now() + 45_000;
-        lastRoomControlPhaseRef.current = 'exit_pending';
-        setActiveRoom(updatedLocal);
-        void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'exit_req', data: { exitAction } }).catch(() => {});
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (/not found|सकिएको|छोडिसक्नु|खारेज|अवैध|छैन|403|404/i.test(msg)) {
-          setMyActiveRooms((prev) => prev.filter((r) => r.id !== activeRoom.id));
+        if (fresh.status === 'finished' || curCtrl?.phase === 'dismissed') {
+          setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
           lastRoomControlPhaseRef.current = 'dismissed';
           setActiveGame(null);
           setActiveRoom(null);
           clearActiveSession();
+          return;
+        }
+
+        if (exitAction === 'dismiss') {
+          lastRoomControlPhaseRef.current = 'dismissed';
+          await sendLiveRoomSignal({ roomId: fresh.id, signalType: 'dismiss' }).catch(() => {});
+          await deleteGameRoom(fresh.id).catch(() => {});
+          setMyActiveRooms((prev) => prev.filter((r) => r.id !== fresh.id));
+          setActiveGame(null);
+          setActiveRoom(null);
+          clearActiveSession();
+          setShowSocialDrawer(true);
+          showToast('🗑️ खेल खारेज गरी बाहिर निस्कनुभयो।', 'info');
+          return;
+        }
+
+        const pausedControl: RoomControlMeta = {
+          phase: 'paused',
+          pausedByUid: profile.uid,
+          pausedByName: profile.displayName,
+          pausedAtMs: getServerNowMs(),
+        };
+        await updateRoomControl({
+          room: fresh,
+          control: pausedControl,
+          statusOverride: 'playing',
+        });
+        const pausedRoom: GameRoom = {
+          ...fresh,
+          moveCount: fresh.moveCount + 1,
+          gameState: { ...(fresh.gameState || {}), _roomControl: pausedControl },
+        };
+        setMyActiveRooms((prev) => [pausedRoom, ...prev.filter((r) => r.id !== fresh.id)]);
+        void sendLiveRoomSignal({ roomId: fresh.id, signalType: 'pause' }).catch(() => {});
+        lastRoomControlPhaseRef.current = 'paused';
+        setActiveGame(null);
+        setActiveRoom(null);
+        clearActiveSession();
+        setShowSocialDrawer(true);
+        showToast('⏸️ खेल Pause गरियो — पछि त्यहीँबाट खेल्न मिल्छ।', 'info');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/not found|सकिएको|छोडिसक्नु|खारेज|अवैध|छैन|403|404/i.test(msg)) {
+          setMyActiveRooms((prev) => prev.filter((r) => r.id !== targetRoomId));
+          lastRoomControlPhaseRef.current = 'dismissed';
+          setActiveGame(null);
+          setActiveRoom(null);
+          clearActiveSession();
+          setShowSocialDrawer(true);
           showToast('खेल समाप्त वा खारेज भइसकेकोले बाहिर निकालियो।', 'info');
           return;
         }
-        showToast(msg || 'बाहिरिने अनुरोध पठाउन समस्या भयो।', 'warn');
+        showToast(msg || 'बाहिरिन समस्या भयो। कृपया फेरि प्रयास गर्नुहोस्।', 'warn');
       }
     },
     [activeRoom, profile, showToast]
@@ -2466,6 +2541,23 @@ function GameShell() {
             onExit={handleExitGame}
             onSendInGameChat={handleSendInGameChat}
           />
+          {playMode === 'online' &&
+            activeRoom?.status === 'playing' &&
+            activeControl?.awayByUid &&
+            activeControl.awayByUid !== profile?.uid && (
+              <div className="pointer-events-auto absolute top-11 left-1/2 -translate-x-1/2 z-[15100] flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#141E2B]/95 px-3 py-1.5 text-[11px] font-semibold text-amber-100 shadow-xl backdrop-blur-sm max-w-[92vw]">
+                <span className="truncate">
+                  {activeControl.awayByName || 'साथी'} खेलबाट बाहिर जानुभयो
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowExitChoiceModal(true)}
+                  className="shrink-0 rounded-full bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                >
+                  बाहिर
+                </button>
+              </div>
+            )}
           {playMode === 'online' && activeRoom?.status === 'waiting' && !(activeRoom.gameState as { _groupId?: string } | undefined)?._groupId && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-[#141E2B]/95 px-3 py-2 shadow-xl backdrop-blur-sm">
               <span className="text-[11px] font-semibold text-emerald-100 whitespace-nowrap">
@@ -2538,35 +2630,35 @@ function GameShell() {
               <PauseCircle className="w-8 h-8 text-emerald-300 mx-auto" />
               <div className="space-y-1">
                 <h3 className="font-display text-lg font-bold text-emerald-100">
-                  खेलबाट कसरी बाहिरिने?
+                  खेलबाट बाहिरिने?
                 </h3>
                 <p className="text-xs text-slate-300">
-                  तपाईंको अनुरोध अर्को खेलाडीको स्क्रिनमा जानेछ (४५ सेकेन्ड समय)।
+                  पज गर्नुभएमा पछि त्यहीँबाट खेल्न मिल्छ, खारेज गर्नुभएमा खेल समाप्त हुन्छ।
                 </p>
               </div>
               <div className="space-y-2.5">
                 <button
                   type="button"
-                  onClick={() => handleRequestOnlineExit('pause')}
+                  onClick={() => void handleRequestOnlineExit('pause')}
                   className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <PauseCircle className="w-4 h-4" />
-                  <span>खेल रोक्नुहोस् (Pause अनुरोध — पछि Replay गर्न मिल्ने)</span>
+                  <span>पज गर्नुहोस् (Pause — पछि खेल्ने)</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleRequestOnlineExit('dismiss')}
+                  onClick={() => void handleRequestOnlineExit('dismiss')}
                   className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
-                  <span>खेल खारेज गर्नुहोस् (Dismiss अनुरोध — सधैँका लागि बन्द)</span>
+                  <span>खेल समाप्त / खारेज गर्नुहोस् (Cancel)</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowExitChoiceModal(false)}
                   className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer"
                 >
-                  खेलमै फर्कनुहोस् (रद्द)
+                  खेलमै फर्कनुहोस्
                 </button>
               </div>
             </div>
