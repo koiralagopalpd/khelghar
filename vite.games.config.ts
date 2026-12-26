@@ -36,7 +36,11 @@ export default defineConfig(() => {
           const publicAssets = path.resolve(rootDir, 'public/assets');
           const distAssets = path.join(distGamesDir, 'assets');
           if (fs.existsSync(publicAssets)) {
-            fs.cpSync(publicAssets, distAssets, { recursive: true, force: true });
+            fs.cpSync(publicAssets, distAssets, {
+              recursive: true,
+              force: true,
+              filter: (src) => !src.includes(`${path.sep}aistudio`),
+            });
           }
           const gamesManifestSrc = path.resolve(rootDir, 'public/games/games.json');
           if (fs.existsSync(gamesManifestSrc)) {

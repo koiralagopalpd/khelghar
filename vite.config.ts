@@ -25,6 +25,10 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const aistudioOut = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(aistudioOut)) {
+            fs.rmSync(aistudioOut, {recursive: true, force: true});
+          }
         },
       },
     ],
@@ -50,9 +54,6 @@ export default defineConfig(() => {
             }
             if (id.includes('/qrcode/') || id.includes('/jsqr/')) {
               return 'vendor-qr';
-            }
-            if (id.includes('/motion/') || id.includes('/framer-motion/')) {
-              return 'vendor-motion';
             }
             if (id.includes('/canvas-confetti/')) {
               return 'vendor-fx';
