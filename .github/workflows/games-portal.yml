@@ -1,0 +1,121 @@
+name: Build Games Portal (gopalkoirala.com.np/games)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/games/**'
+      - 'src/components/games/**'
+      - 'src/games-portal/**'
+      - 'src/lib/gameInitialStates.ts'
+      - 'src/lib/gameSettings.ts'
+      - 'src/lib/quizQuestions.ts'
+      - 'src/lib/sound.ts'
+      - 'src/lib/haptics.ts'
+      - 'src/lib/sessionStorage.ts'
+      - 'src/types/game.ts'
+      - 'src/index.css'
+      - 'public/assets/**'
+      - 'games.html'
+      - 'vite.games.config.ts'
+      - 'wrangler-games.jsonc'
+      - 'package.json'
+      - '.github/workflows/games-portal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: games-portal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-games:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone browser-only games portal
+        run: npm run build:games
+
+      - name: Verify zero G Chautari API leaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist-games/index.html
+          test -d dist-games/assets
+          if grep -rnIE "khelghar-b8z\.pages\.dev|/api/chat|/api/e2ee|/api/auth|/ws/" dist-games/assets/ 2>/dev/null; then
+            echo "::error::Standalone games bundle must not reference G Chautari backend APIs."
+            exit 1
+          fi
+          echo "Verified: zero G Chautari API/WS references in dist-games/."
+
+      - name: Package games-folder.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist-games && zip -r ../games-folder.zip .)
+          test -s games-folder.zip
+          ls -lh games-folder.zip
+
+      - name: Upload games-folder artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: games-folder
+          path: games-folder.zip
+          retention-days: 30
+
+      - name: Publish games-latest GitHub Release (one-tap download from phone)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view games-latest >/dev/null 2>&1; then
+            gh release upload games-latest games-folder.zip --clobber
+            gh release edit games-latest \
+              --title "Gopal Koirala Games Portal (Latest)" \
+              --notes "Latest standalone browser-only games bundle for gopalkoirala.com.np/games/. Unzip games-folder.zip directly inside your website's games/ folder."
+          else
+            gh release create games-latest games-folder.zip \
+              --title "Gopal Koirala Games Portal (Latest)" \
+              --notes "Latest standalone browser-only games bundle for gopalkoirala.com.np/games/. Unzip games-folder.zip directly inside your website's games/ folder."
+          fi
+
+      - name: Stage Cloudflare static assets under /games/
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-games-cf
+          mkdir -p dist-games-cf/games
+          cp -a dist-games/. dist-games-cf/games/
+          rm -f dist-games-cf/games/_headers
+          sed 's|^/\*|/games/*|' dist-games/_headers > dist-games-cf/_headers
+          test -s dist-games-cf/games/index.html
+          test -s dist-games-cf/_headers
+
+      - name: Auto-deploy directly to gopalkoirala.com.np/games/ (Cloudflare)
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            npx wrangler@latest deploy --config wrangler-games.jsonc
+            echo "Deployed standalone games portal to https://gopalkoirala.com.np/games/"
+          else
+            npx wrangler@latest deploy --dry-run --config wrangler-games.jsonc
+            echo "::notice::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets to enable automatic deployment to https://gopalkoirala.com.np/games/."
+          fi
+
