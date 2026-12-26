@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#6fc5d5"/><stop offset="1" stop-color="#e7edcf"/></linearGradient><linearGradient id="hill" x2="0" y2="1"><stop stop-color="#397a5b"/><stop offset="1" stop-color="#123d32"/></linearGradient><linearGradient id="road" x2="0" y2="1"><stop stop-color="#b9a98c"/><stop offset="1" stop-color="#665b4b"/></linearGradient></defs>
+<rect width="900" height="600" fill="url(#sky)"/><circle cx="710" cy="115" r="52" fill="#fff2b0" opacity=".9"/>
+<path d="M0 300 145 100 250 255 380 55 560 285 680 115 900 320V600H0Z" fill="#edf2e8"/><path d="m0 330 145-230 60 100-60-20-45 75 110-15 40 65 130-250 80 135-70-40-55 100 150 45 105-180 85 120-75-40-45 80 100 5 140 110v280H0Z" fill="#77999a"/>
+<path d="M0 360Q190 270 330 360T650 340T900 370V600H0Z" fill="url(#hill)"/><path d="M0 450Q170 340 330 430T620 410T900 440V600H0Z" fill="#24533d"/>
+<path d="M410 600Q470 510 395 465T455 370Q520 315 480 270" fill="none" stroke="#433e36" stroke-width="76"/><path d="M410 600Q470 510 395 465T455 370Q520 315 480 270" fill="none" stroke="url(#road)" stroke-width="62"/><path d="M410 600Q470 510 395 465T455 370Q520 315 480 270" fill="none" stroke="#f2e7c7" stroke-width="3" stroke-dasharray="20 18"/>
+<g fill="#e7c58a"><rect x="95" y="350" width="72" height="48" rx="5"/><path d="m85 350 46-38 48 38Z"/><rect x="720" y="380" width="84" height="56" rx="5"/><path d="m708 380 55-44 55 44Z"/></g>
+<g fill="#183c2b"><path d="M95 330 125 255l30 75Z"/><rect x="120" y="328" width="10" height="34"/><path d="M780 355 815 270l35 85Z"/><rect x="810" y="350" width="10" height="36"/></g>
+<g font-family="Arial,sans-serif" fill="#fff" font-weight="800"><text x="42" y="78" font-size="54">यात्रा</text><text x="46" y="120" font-size="23" letter-spacing="3">NEPAL ROAD QUEST</text></g>
+<rect x="36" y="510" width="280" height="54" rx="27" fill="#0d3429" opacity=".92"/><text x="62" y="545" font-family="Arial,sans-serif" font-size="24" font-weight="700" fill="#fff">जिल्लादेखि काठमाडौंसम्म</text>
+</svg>

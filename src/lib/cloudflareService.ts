@@ -1,7 +1,7 @@
 import type { AdminGroupQuotaItem, AppConfigResponse, AppFeatures, ChatMessage, ChatReplyPreview, ChatThread, FriendBirthdayItem, FriendEventItem, FriendRequest, GameRoom, GameType, GroupLeaderboardEntry, GroupQuotaInfo, GroupRoomInvite, GroupRoomKeyEnvelope, GroupRoomMember, GroupRoomMsg, GroupRoomReaction, LocationSharePayload, RoomControlMeta, RoomPlayer, SavedMessageItem, ScheduledMessageItem, SocialGroupRoom, StatusItem, UserProfile, WallpaperPreset, WallpaperQuota } from '../types/game';
 import { apiUrl, buildAuthenticatedWsUrl, getCurrentCloudflareUser, getCloudflareAccessToken, notifyWsSessionRevoked } from './cloudflareAuth';
 import { deletePrivateChatItemById, deletePrivateChatItems, getPrivateChatItemById, getPrivateChatItems, markOutgoingItemsSeen, savePrivateChatItem, updatePrivateChatItemStatus } from './privateChatStorage';
-import { createAndUploadE2eeBackup, decryptPrivatePayload, decryptSavedNote, decryptScheduledForSender, type E2eeEnvelopeMeta, type EcPublicJwk, encryptPrivatePayload, encryptSavedNote, encryptScheduledPayload, ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus, isWebCryptoSupported } from './e2ee';
+import { createAndUploadE2eeBackup, decryptLocationPayload, decryptPrivatePayload, decryptSavedNote, decryptScheduledForSender, type E2eeEnvelopeMeta, type EcPublicJwk, encryptLocationPayload, encryptPrivatePayload, encryptSavedNote, encryptScheduledPayload, ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus, isWebCryptoSupported, LOCATION_E2EE_PREFIX } from './e2ee';
 export { ensureMyE2eeIdentity, formatSafetyCode, getPairE2eeStatus };
 export type Unsubscribe = () => void;
 const notifyLocalChatUpdate=(chatId:string)=>{try{window.dispatchEvent(new CustomEvent('khelghar:private-chat-local',{detail:{chatId}}));}catch{}};
@@ -121,19 +121,43 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
    deliveryError:next.deliveryStatus==='failed'?(next.deliveryError||prev.deliveryError):next.deliveryStatus?'':(next.deliveryError??prev.deliveryError),
   };
  };
+ const decryptLocationMsg=async(m:ChatMessage):Promise<void>=>{
+  if(m.inviteGameType!=='LOCATION'||typeof m.text!=='string'||!m.text.startsWith(LOCATION_E2EE_PREFIX))return;
+  const participants=Array.isArray(m.participants)&&m.participants.length===2?m.participants:chatId.split('_');
+  const recipientUid=participants.find(p=>p!==m.senderUid)||'';
+  if(!recipientUid)return;
+  const decoded=await decryptLocationPayload({myUid:uid,chatId,senderUid:m.senderUid,recipientUid,rawText:m.text});
+  if(!decoded||!live)return;
+  const idx=messages.findIndex(item=>item.id===m.id);
+  if(idx>=0&&messages[idx].text!==decoded){
+   messages[idx]={...messages[idx],text:decoded};
+   cb([...messages]);
+  }
+ };
  const append=(incoming:ChatMessage[])=>{
   if(!live||!incoming.length)return;
   const byId=new Map(messages.map((m,idx)=>[m.id,idx]));
+  const toDecrypt:ChatMessage[]=[];
   let changed=false;
   for(const m of incoming){
    if(toMillis(m.createdAt)<=hiddenBefore)continue;
+   if(m.inviteGameType==='LOCATION'&&typeof m.text==='string'&&m.text.startsWith(LOCATION_E2EE_PREFIX)){toDecrypt.push(m);}
    const idx=byId.get(m.id);
    if(idx===undefined){byId.set(m.id,messages.length);messages.push(m);changed=true;}
-   else{messages[idx]=mergeMessage(messages[idx],m);changed=true;}
+   else{
+    const prev=messages[idx];
+    const nextMerged=mergeMessage(prev,m);
+    if(nextMerged.inviteGameType==='LOCATION'&&typeof nextMerged.text==='string'&&nextMerged.text.startsWith(LOCATION_E2EE_PREFIX)&&typeof prev.text==='string'&&!prev.text.startsWith(LOCATION_E2EE_PREFIX)){
+     toDecrypt.push(m);
+    }
+    messages[idx]=nextMerged;
+    changed=true;
+   }
   }
   if(!changed)return;
   messages.sort((a,b)=>toMillis(a.createdAt)-toMillis(b.createdAt));
   messages=messages.slice(-250);since=Math.max(since,...incoming.map(m=>toMillis(m.createdAt)));cb([...messages]);
+  for(const locMsg of toDecrypt)void decryptLocationMsg(locMsg);
  };
  const syncLocal=async()=>{
   const local=await getPrivateChatItems(chatId,uid);
@@ -203,16 +227,36 @@ export function subscribeChatMessages(chatId:string,uid:string,cb:(m:ChatMessage
       void deletePrivateChatItemById(targetId).catch(()=>{});
       if(live)cb([...messages]);
      }else if(packet.type==='chat:location'&&packet.locationId&&packet.payload){
-      const serialized=JSON.stringify(packet.payload);
-      let updated=false;
-      messages=messages.map(m=>{
-       if(m.inviteGameType==='LOCATION'&&m.inviteRoomId===packet.locationId){
-        updated=true;
-        return {...m,text:serialized};
+      const rawPayload=typeof packet.payload==='string'?packet.payload:JSON.stringify(packet.payload);
+      if(rawPayload.startsWith(LOCATION_E2EE_PREFIX)){
+       const participants=Array.isArray(packet.participants)&&packet.participants.length===2?packet.participants:chatId.split('_');
+       const senderUid=String(packet.senderUid||messages.find(m=>m.inviteGameType==='LOCATION'&&m.inviteRoomId===packet.locationId)?.senderUid||'');
+       const recipientUid=participants.find((p:string)=>p!==senderUid)||'';
+       if(senderUid&&recipientUid){
+        void decryptLocationPayload({myUid:uid,chatId,senderUid,recipientUid,rawText:rawPayload}).then((decoded)=>{
+         if(!decoded||!live)return;
+         let updated=false;
+         messages=messages.map(m=>{
+          if(m.inviteGameType==='LOCATION'&&m.inviteRoomId===packet.locationId){
+           updated=true;
+           return {...m,text:decoded};
+          }
+          return m;
+         });
+         if(updated&&live)cb([...messages]);
+        });
        }
-       return m;
-      });
-      if(updated&&live)cb([...messages]);
+      }else{
+       let updated=false;
+       messages=messages.map(m=>{
+        if(m.inviteGameType==='LOCATION'&&m.inviteRoomId===packet.locationId){
+         updated=true;
+         return {...m,text:rawPayload};
+        }
+        return m;
+       });
+       if(updated&&live)cb([...messages]);
+      }
      }
     }catch{}
    };
@@ -528,14 +572,54 @@ export async function deleteFriendEvent(id:string):Promise<void>{
  await api('/friend-events/'+encodeURIComponent(id),'DELETE');
 }
 
-export async function shareLocationMessage(input:{chatId:string;lat:number;lng:number;accuracy:number;label?:string;liveMinutes?:number}):Promise<{id:string;locationId:string;payload:LocationSharePayload;createdAt:number}>{
- return api('/locations/share','POST',input);
+function buildLocationPayloadObject(input:{locationId:string;lat:number;lng:number;accuracy:number;label?:string;isLive:boolean;expiresAt:number;stopped:boolean;updatedAt:number}):LocationSharePayload{
+ const lat=Number(input.lat.toFixed(6));
+ const lng=Number(input.lng.toFixed(6));
+ return{
+  locationId:input.locationId,
+  lat,
+  lng,
+  accuracy:Math.round(Math.max(0,Math.min(5000,Number(input.accuracy||0)))),
+  label:String(input.label||'').trim().slice(0,100),
+  isLive:input.isLive,
+  expiresAt:input.expiresAt,
+  stopped:input.stopped,
+  updatedAt:input.updatedAt,
+  mapsUrl:input.stopped?'':`https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`,
+ };
 }
-export async function updateLiveLocation(locationId:string,input:{lat:number;lng:number;accuracy:number}):Promise<{ok:boolean;stopped?:boolean;payload?:LocationSharePayload}>{
- return api('/locations/'+encodeURIComponent(locationId)+'/update','POST',input);
+export async function shareLocationMessage(input:{chatId:string;peerUid:string;lat:number;lng:number;accuracy:number;label?:string;liveMinutes?:number}):Promise<{id:string;locationId:string;payload:LocationSharePayload;createdAt:number}>{
+ const myUid=getCurrentCloudflareUser()?.uid||'';
+ if(!myUid||!isWebCryptoSupported())throw new Error('लोकेसन सुरक्षित रूपमा पठाउन E2EE आवश्यक छ।');
+ const now=Date.now();
+ const locationId=crypto.randomUUID();
+ const liveMinutes=Math.max(0,Math.min(180,Math.round(Number(input.liveMinutes||0))));
+ const isLive=liveMinutes>0;
+ const expiresAt=isLive?now+liveMinutes*60000:0;
+ const payload=buildLocationPayloadObject({locationId,lat:input.lat,lng:input.lng,accuracy:input.accuracy,label:input.label,isLive,expiresAt,stopped:false,updatedAt:now});
+ const encrypted=await encryptLocationPayload({myUid,peerUid:input.peerUid,chatId:input.chatId,payloadJson:JSON.stringify(payload)});
+ if(!encrypted)throw new Error('साथीको E2EE सुरक्षा साँचो उपलब्ध नभएकोले लोकेसन पठाइएन।');
+ const res=await api<{id:string;locationId:string;expiresAt:number;createdAt:number}>('/locations/share','POST',{chatId:input.chatId,locationId,liveMinutes,e2eeMeta:encrypted.e2eeMeta,e2eeCiphertext:encrypted.e2eeCiphertext});
+ return{id:res.id,locationId:res.locationId||locationId,payload:{...payload,expiresAt:res.expiresAt??expiresAt},createdAt:res.createdAt||now};
 }
-export async function stopLiveLocation(locationId:string):Promise<{ok:boolean;payload:LocationSharePayload}>{
- return api('/locations/'+encodeURIComponent(locationId)+'/stop','POST',{});
+export async function updateLiveLocation(locationId:string,input:{chatId:string;peerUid:string;expiresAt:number;lat:number;lng:number;accuracy:number}):Promise<{ok:boolean;stopped?:boolean;payload?:LocationSharePayload}>{
+ const myUid=getCurrentCloudflareUser()?.uid||'';
+ if(!myUid||!isWebCryptoSupported())throw new Error('लोकेसन अद्यावधिक गर्न E2EE आवश्यक छ।');
+ const payload=buildLocationPayloadObject({locationId,lat:input.lat,lng:input.lng,accuracy:input.accuracy,isLive:true,expiresAt:input.expiresAt,stopped:false,updatedAt:Date.now()});
+ const encrypted=await encryptLocationPayload({myUid,peerUid:input.peerUid,chatId:input.chatId,payloadJson:JSON.stringify(payload)});
+ if(!encrypted)throw new Error('लोकेसन सुरक्षित रूपमा इन्क्रिप्ट गर्न सकिएन।');
+ const res=await api<{ok:boolean;stopped?:boolean}>('/locations/'+encodeURIComponent(locationId)+'/update','POST',{e2eeMeta:encrypted.e2eeMeta,e2eeCiphertext:encrypted.e2eeCiphertext});
+ return{ok:res.ok,stopped:res.stopped,payload};
+}
+export async function stopLiveLocation(locationId:string,meta?:{chatId:string;peerUid:string}):Promise<{ok:boolean}>{
+ const myUid=getCurrentCloudflareUser()?.uid||'';
+ let body:Record<string,unknown>={};
+ if(myUid&&meta?.chatId&&meta?.peerUid&&isWebCryptoSupported()){
+  const payload=buildLocationPayloadObject({locationId,lat:0,lng:0,accuracy:0,isLive:false,expiresAt:Date.now(),stopped:true,updatedAt:Date.now()});
+  const encrypted=await encryptLocationPayload({myUid,peerUid:meta.peerUid,chatId:meta.chatId,payloadJson:JSON.stringify(payload)}).catch(()=>null);
+  if(encrypted)body={e2eeMeta:encrypted.e2eeMeta,e2eeCiphertext:encrypted.e2eeCiphertext};
+ }
+ return api('/locations/'+encodeURIComponent(locationId)+'/stop','POST',body);
 }
 
 export interface AdminOverviewStats{

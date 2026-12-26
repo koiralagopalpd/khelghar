@@ -16,6 +16,18 @@ const DB_NAME = 'khelghar-private-chat';
 const STORE = 'messages';
 let dbPromise: Promise<IDBDatabase> | null = null;
 
+export async function closePrivateChatDb(): Promise<void> {
+  const pending = dbPromise;
+  dbPromise = null;
+  if (!pending) return;
+  try {
+    const db = await pending;
+    db.close();
+  } catch {
+    // Ignore close errors during cleanup
+  }
+}
+
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
@@ -28,8 +40,20 @@ function openDb(): Promise<IDBDatabase> {
         store.createIndex('localUserUid', 'localUserUid', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Browser storage खोल्न सकिएन।'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {}
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error || new Error('Browser storage खोल्न सकिएन।'));
+    };
   });
   return dbPromise;
 }

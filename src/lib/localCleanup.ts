@@ -1,7 +1,6 @@
-import { clearE2eeSessionCaches } from './e2ee';
-import { clearPrivateChatStorage } from './privateChatStorage';
+import { clearE2eeSessionCaches, closeE2eeKeyDb, E2EE_DB_NAME } from './e2ee';
+import { clearPrivateChatStorage, closePrivateChatDb } from './privateChatStorage';
 
-const E2EE_DB_NAME = 'gchautari-e2ee-keys';
 const CHAT_DB_NAME = 'khelghar-private-chat';
 
 const GLOBAL_USER_STORAGE_KEYS = [
@@ -22,17 +21,35 @@ const USER_STORAGE_PREFIXES = [
 
 function deleteIndexedDb(name: string): Promise<void> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const fallbackTimer = setTimeout(finish, 2500);
     try {
       if (typeof indexedDB === 'undefined') {
-        resolve();
+        clearTimeout(fallbackTimer);
+        finish();
         return;
       }
       const req = indexedDB.deleteDatabase(name);
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
-      req.onblocked = () => resolve();
+      req.onsuccess = () => {
+        clearTimeout(fallbackTimer);
+        finish();
+      };
+      req.onerror = () => {
+        clearTimeout(fallbackTimer);
+        finish();
+      };
+      req.onblocked = () => {
+        clearTimeout(fallbackTimer);
+        finish();
+      };
     } catch {
-      resolve();
+      clearTimeout(fallbackTimer);
+      finish();
     }
   });
 }
@@ -73,10 +90,12 @@ export async function wipeAllLocalUserData(uid?: string | null, options?: { dele
   if (uid) {
     await clearPrivateChatStorage(uid).catch(() => {});
   } else {
+    await closePrivateChatDb();
     await deleteIndexedDb(CHAT_DB_NAME);
   }
 
   if (options?.deleteE2eeKeys) {
+    await closeE2eeKeyDb();
     await deleteIndexedDb(E2EE_DB_NAME);
   }
 }

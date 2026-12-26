@@ -419,13 +419,14 @@ async function requestRealLocationFix(): Promise<{ lat: number; lng: number; acc
 }
 
 function parseLocationPayload(raw: string): LocationSharePayload | null {
+  if (!raw || raw.startsWith('e2ee_loc_v1:')) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<LocationSharePayload>;
     if (
       typeof parsed.lat === 'number' &&
       typeof parsed.lng === 'number' &&
-      typeof parsed.mapsUrl === 'string' &&
-      isSafeExternalHttpUrl(parsed.mapsUrl)
+      (parsed.stopped === true ||
+        (typeof parsed.mapsUrl === 'string' && isSafeExternalHttpUrl(parsed.mapsUrl)))
     ) {
       return parsed as LocationSharePayload;
     }
@@ -578,7 +579,7 @@ export const SocialDrawer: React.FC<Props> = ({
   const [productivityTab, setProductivityTab] = useState<'saved' | 'scheduled' | 'events'>('saved');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [sendingLocation, setSendingLocation] = useState(false);
-  const [activeLiveLoc, setActiveLiveLoc] = useState<{ locationId: string; chatId: string; expiresAt: number } | null>(null);
+  const [activeLiveLoc, setActiveLiveLoc] = useState<{ locationId: string; chatId: string; peerUid: string; expiresAt: number } | null>(null);
   const typingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSentStateRef = useRef(false);
   const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1778,7 +1779,12 @@ export const SocialDrawer: React.FC<Props> = ({
       try {
         const fix = await requestRealLocationFix();
         if (cancelled) return;
-        const res = await updateLiveLocation(activeLiveLoc.locationId, fix);
+        const res = await updateLiveLocation(activeLiveLoc.locationId, {
+          chatId: activeLiveLoc.chatId,
+          peerUid: activeLiveLoc.peerUid,
+          expiresAt: activeLiveLoc.expiresAt,
+          ...fix,
+        });
         if (res.stopped) setActiveLiveLoc(null);
       } catch {
         // Retry on next interval cleanly
@@ -1805,6 +1811,7 @@ export const SocialDrawer: React.FC<Props> = ({
       const chatId = [currentUser.uid, activeFriend.uid].sort().join('_');
       const res = await shareLocationMessage({
         chatId,
+        peerUid: activeFriend.uid,
         lat: fix.lat,
         lng: fix.lng,
         accuracy: fix.accuracy,
@@ -1814,6 +1821,7 @@ export const SocialDrawer: React.FC<Props> = ({
         setActiveLiveLoc({
           locationId: res.locationId,
           chatId,
+          peerUid: activeFriend.uid,
           expiresAt: res.payload.expiresAt,
         });
         setStatusMsg(`Live Location (${liveMinutes} मिनेट) साझा गरियो!`);
@@ -1829,7 +1837,8 @@ export const SocialDrawer: React.FC<Props> = ({
 
   const handleStopActiveLiveLocation = async (locationId: string) => {
     try {
-      await stopLiveLocation(locationId);
+      const chatId = currentUser && activeFriend ? [currentUser.uid, activeFriend.uid].sort().join('_') : '';
+      await stopLiveLocation(locationId, chatId && activeFriend ? { chatId, peerUid: activeFriend.uid } : undefined);
       setActiveLiveLoc((cur) => (cur?.locationId === locationId ? null : cur));
       setStatusMsg('Live Location साझा गर्न रोकियो।');
     } catch (err) {
@@ -3226,8 +3235,10 @@ export const SocialDrawer: React.FC<Props> = ({
                             const locationPayload =
                               m.inviteGameType === 'LOCATION' ? parseLocationPayload(m.text) : null;
                             const isLocationCard = m.inviteGameType === 'LOCATION' && Boolean(locationPayload);
+                            const isEncryptedLocationPending =
+                              m.inviteGameType === 'LOCATION' && !locationPayload;
                             const isCallLog = m.inviteGameType === 'CALL_LOG';
-                            const isGameSignal = Boolean(m.inviteGameType) && !isLocationCard && !isCallLog;
+                            const isGameSignal = Boolean(m.inviteGameType) && !isLocationCard && !isEncryptedLocationPending && !isCallLog;
                             const isGMessage = activeFriend.uid === KHELGHAR_CONTACT.uid && !isMe;
                             const suggestedGame =
                               isGMessage && m.suggestedGameType
@@ -3346,34 +3357,38 @@ export const SocialDrawer: React.FC<Props> = ({
                                           <div className="min-w-0">
                                             <div className="flex items-center gap-1.5 text-xs font-bold text-white">
                                               <span>
-                                                {locationPayload.isLive
-                                                  ? locationPayload.stopped
-                                                    ? 'Live Location (रोकियो)'
-                                                    : 'Live Location'
-                                                  : 'वास्तविक स्थान (Location)'}
+                                                {locationPayload.stopped
+                                                  ? 'Live Location (रोकियो)'
+                                                  : locationPayload.isLive
+                                                    ? 'Live Location'
+                                                    : 'वास्तविक स्थान (Location)'}
                                               </span>
                                               {locationPayload.isLive && !locationPayload.stopped && (
                                                 <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-300" />
                                               )}
                                             </div>
-                                            <div className="text-[11px] text-white/75 tabular-nums">
-                                              GPS ±{Math.round(locationPayload.accuracy || 10)}m · {locationPayload.lat.toFixed(5)},{' '}
-                                              {locationPayload.lng.toFixed(5)}
-                                            </div>
+                                            {!locationPayload.stopped && (
+                                              <div className="text-[11px] text-white/75 tabular-nums">
+                                                GPS ±{Math.round(locationPayload.accuracy || 10)}m · {locationPayload.lat.toFixed(5)},{' '}
+                                                {locationPayload.lng.toFixed(5)}
+                                              </div>
+                                            )}
                                           </div>
                                         </div>
                                         <div className="flex flex-wrap gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              openExternalUrl(locationPayload.mapsUrl);
-                                            }}
-                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
-                                          >
-                                            <ExternalLink className="h-3.5 w-3.5" />
-                                            <span>Google Maps मा खोल्नुहोस्</span>
-                                          </button>
+                                          {locationPayload.mapsUrl && isSafeExternalHttpUrl(locationPayload.mapsUrl) && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openExternalUrl(locationPayload.mapsUrl);
+                                              }}
+                                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                                            >
+                                              <ExternalLink className="h-3.5 w-3.5" />
+                                              <span>Google Maps मा खोल्नुहोस्</span>
+                                            </button>
+                                          )}
                                           {isMe && locationPayload.isLive && !locationPayload.stopped && (
                                             <button
                                               type="button"
@@ -3387,6 +3402,11 @@ export const SocialDrawer: React.FC<Props> = ({
                                             </button>
                                           )}
                                         </div>
+                                      </div>
+                                    ) : isEncryptedLocationPending ? (
+                                      <div className="flex items-center gap-2 text-xs text-white/80">
+                                        <MapPin className="h-4 w-4 text-emerald-300" />
+                                        <span>🔒 गोप्य लोकेसन</span>
                                       </div>
                                     ) : isGameSignal ? (
                                       <div className="flex items-center gap-2">

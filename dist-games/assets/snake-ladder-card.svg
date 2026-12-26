@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#7dd3fc"/><stop offset="1" stop-color="#d9f99d"/></linearGradient><linearGradient id="hill" x2="0" y2="1"><stop stop-color="#4ade80"/><stop offset="1" stop-color="#166534"/></linearGradient></defs>
+<rect width="900" height="600" rx="42" fill="url(#sky)"/>
+<path d="M0 320 180 95l120 155L440 65l180 250 120-150 160 160v270H0Z" fill="#e0f2fe"/>
+<path d="m0 390 180-175 140 140 150-210 180 230 130-140 120 150v215H0Z" fill="url(#hill)"/>
+<circle cx="745" cy="105" r="52" fill="#fde68a"/>
+<g transform="translate(270 140)"><rect x="0" y="0" width="360" height="360" rx="24" fill="#fff7d6" stroke="#92400e" stroke-width="14"/><g stroke="#b45309" stroke-width="3" opacity=".45"><path d="M36 0v360M72 0v360M108 0v360M144 0v360M180 0v360M216 0v360M252 0v360M288 0v360M324 0v360M0 36h360M0 72h360M0 108h360M0 144h360M0 180h360M0 216h360M0 252h360M0 288h360M0 324h360"/></g><path d="M50 300 110 210l50 60 60-160" fill="none" stroke="#16a34a" stroke-width="17" stroke-linecap="round"/><path d="M250 45c-65 25-15 80 20 62s60 10 25 48-5 75 40 60" fill="none" stroke="#0f766e" stroke-width="22" stroke-linecap="round"/><circle cx="310" cy="215" r="8" fill="#111827"/><path d="M300 229q18 14 30-2" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/></g>
+<g font-family="sans-serif" font-weight="900" text-anchor="middle"><text x="450" y="565" font-size="54" fill="#064e3b" stroke="#fef3c7" stroke-width="4" paint-order="stroke">सर्प र सिँढी</text></g>
+<g font-size="70"><text x="95" y="150">🐯</text><text x="730" y="410">🐍</text><text x="120" y="470">🎲</text><text x="760" y="170">🏆</text></g>
+</svg>

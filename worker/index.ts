@@ -2161,6 +2161,11 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       const publicJwk=validateEcPublicJwk(b?.publicJwk);
       if(!publicJwk)return json({error:"अवैध E2EE Public Key।"},400);
       const fingerprint=await computeE2eeFingerprint(publicJwk);
+      const replace=b?.replace===true;
+      const existingKey=await env.DB.prepare("SELECT fingerprint FROM user_e2ee_keys WHERE uid=?").bind(user.uid).first<any>();
+      if(existingKey&&existingKey.fingerprint&&existingKey.fingerprint!==fingerprint&&!replace){
+        return json({error:"पहिले नै दर्ता भएको E2EE Public Key स्वतः बदल्न मिल्दैन।",code:"KEY_MISMATCH"},409);
+      }
       const now=Date.now();
       await env.DB.prepare("INSERT INTO user_e2ee_keys(uid,public_jwk,fingerprint,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET public_jwk=excluded.public_jwk,fingerprint=excluded.fingerprint,updated_at=excluded.updated_at").bind(user.uid,JSON.stringify(publicJwk),fingerprint,now).run();
       return json({ok:true,uid:user.uid,publicJwk,fingerprint,updatedAt:now});
@@ -2863,15 +2868,53 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
           if(req.method==="POST"){
             const recipientUid=chat.uid_a===user.uid?chat.uid_b:chat.uid_a;
             if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तासँग सन्देश पठाउन मिल्दैन।"},403);
-            const msgId=crypto.randomUUID(),txt=String(body.text||"").trim().slice(0,500);if(!txt)return json({ok:true});
-            const inviteRoomId=String(body.inviteRoomId||"").slice(0,64),inviteGameType=String(body.inviteGameType||"").slice(0,32);
+            const msgId=crypto.randomUUID();
+            const rawTxt=String(body.text||"").trim().slice(0,500);
+            const inviteRoomId=String(body.inviteRoomId||"").trim().slice(0,64),inviteGameType=String(body.inviteGameType||"").trim().slice(0,32);
             if(!inviteGameType||!ALLOWED_CHAT_INVITE_TYPES.has(inviteGameType))return json({error:"निजी सन्देशका लागि सुरक्षित E2EE मार्ग प्रयोग गर्नुहोस्।"},400);
+            let canonicalText="";
+            if(inviteGameType==="CALL_LOG"){
+              if(!/^(?:📞|📹)\s*(?:मिस्ड कल|अफलाइन|व्यस्त|अस्वीकार|भिडियो कल|आवाज कल)(?:\s*·\s*\d{1,3}:\d{2})?$/.test(rawTxt)){
+                return json({error:"अवैध कल लग ढाँचा।"},400);
+              }
+              canonicalText=rawTxt;
+            }else{
+              if(!/^[A-Za-z0-9_-]{8,64}$/.test(inviteRoomId))return json({error:"मान्य Game Room ID आवश्यक छ।"},400);
+              const roomRow=await env.DB.prepare("SELECT host_uid AS hostUid,data FROM game_rooms WHERE id=?").bind(inviteRoomId).first<any>();
+              if(!roomRow)return json({error:"सम्बन्धित खेल कोठा भेटिएन।"},404);
+              let isParticipant=roomRow.hostUid===user.uid;
+              if(!isParticipant&&roomRow.data){
+                try{
+                  const parsed=JSON.parse(String(roomRow.data));
+                  const uids=Array.isArray(parsed?.playerUids)?parsed.playerUids.map(String):[];
+                  const pUids=Array.isArray(parsed?.players)?parsed.players.map((p:any)=>String(p?.uid||"")):[];
+                  isParticipant=uids.includes(user.uid)||pUids.includes(user.uid);
+                }catch{isParticipant=false;}
+              }
+              if(!isParticipant)return json({error:"यो खेल कोठाको सूचना पठाउने अनुमति छैन।"},403);
+              const signalLabels:Record<string,string>={
+                CHALLENGE:"🎮 खेल खेल्न अनुरोध पठाइयो",
+                REJECT:"खेल अनुरोध अस्वीकार गरियो",
+                TIMEOUT:"खेल अनुरोधको समय सकियो",
+                PLAYED:"खेल सुरु भयो",
+                PAUSE:"खेल रोकियो",
+                DISMISS:"खेल बन्द गरियो",
+                REOPEN:"खेल फेरि सुरु भयो",
+                REOPEN_REQ:"खेल फेरि खोल्ने अनुरोध",
+                REOPEN_REJECT:"फेरि खोल्ने अनुरोध अस्वीकार गरियो",
+                REOPEN_TIMEOUT:"फेरि खोल्ने समय सकियो",
+                EXIT_REQ:"खेलबाट बाहिरिने अनुरोध",
+                CANCEL_EXIT:"बाहिरिने अनुरोध रद्द गरियो",
+                INGAME:"खेलभित्रको सूचना",
+              };
+              canonicalText=signalLabels[inviteGameType]||"🎮 खेल सूचना";
+            }
             const senderName=String(user.displayName||user.username||"खेलाडी").slice(0,40);
             await env.DB.batch([
-              env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,senderName,txt,inviteRoomId,inviteGameType,now),
-              env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(txt,user.uid,now,now,id)
+              env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,id,user.uid,senderName,canonicalText,inviteGameType==="CALL_LOG"?"":inviteRoomId,inviteGameType,now),
+              env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(canonicalText,user.uid,now,now,id)
             ]);
-            return json({ok:true,id:msgId,createdAt:now});
+            return json({ok:true,id:msgId,createdAt:now,text:canonicalText});
           }
         }
         if(req.method==="GET"){
@@ -3098,31 +3141,33 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       if(!appFeatures.locationShareEnabled)return json({error:"लोकेसन सेयर सुविधा हाल Admin द्वारा बन्द गरिएको छ।"},403);
       const b=await req.json().catch(()=>({})) as any;
       const chatId=String(b.chatId||"").trim();
-      const lat=Number(b.lat),lng=Number(b.lng),accuracy=Math.max(0,Math.min(5000,Number(b.accuracy||0)));
-      const label=String(b.label||"").trim().slice(0,100);
+      const requestedLocId=String(b.locationId||"").trim();
+      const locId=/^[A-Za-z0-9_-]{8,64}$/.test(requestedLocId)?requestedLocId:crypto.randomUUID();
       const liveMinutes=Math.max(0,Math.min(180,Math.round(Number(b.liveMinutes||0))));
       const isLive=liveMinutes>0?1:0;
-      if(!chatId||!Number.isFinite(lat)||!Number.isFinite(lng)||lat<-90||lat>90||lng<-180||lng>180)return json({error:"मान्य GPS अक्षांश/देशान्तर उपलब्ध भएन।"},400);
+      const e2eeMetaRaw=typeof b.e2eeMeta==="string"?String(b.e2eeMeta).trim():"";
+      const e2eeCipherRaw=typeof b.e2eeCiphertext==="string"?String(b.e2eeCiphertext).trim():"";
+      const validE2ee=Boolean(chatId&&e2eeMetaRaw&&e2eeMetaRaw.length<=2048&&e2eeCipherRaw&&e2eeCipherRaw.length<=4096&&/^[A-Za-z0-9_-]+$/.test(e2eeCipherRaw)&&parseE2eeMetaHeader(encodeURIComponent(e2eeMetaRaw),normalizePrivateChatMime));
+      if(!validE2ee)return json({error:"गोपनीयताका लागि लोकेसन सेयर गर्न E2EE इन्क्रिप्सन अनिवार्य छ।"},400);
       const chat=await env.DB.prepare("SELECT uid_a,uid_b FROM chats WHERE id=? AND (uid_a=? OR uid_b=?)").bind(chatId,user.uid,user.uid).first<any>();
       if(!chat)return json({error:"Chat not found"},404);
       const recipientUid=chat.uid_a===user.uid?chat.uid_b:chat.uid_a;
       if(await isBlockedBetween(env.DB,user.uid,recipientUid))return json({error:"यो प्रयोगकर्तालाई लोकेसन पठाउन मिल्दैन।"},403);
-      const now=Date.now(),locId=crypto.randomUUID(),msgId=crypto.randomUUID();
+      const now=Date.now(),msgId=crypto.randomUUID();
       const expiresAt=isLive?now+liveMinutes*60000:0;
-      const mapsUrl=`https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`;
-      const payload={locationId:locId,lat:Number(lat.toFixed(6)),lng:Number(lng.toFixed(6)),accuracy:Math.round(accuracy),label,isLive:Boolean(isLive),expiresAt,stopped:false,updatedAt:now,mapsUrl};
+      const encodedEnvelope=`e2ee_loc_v1:${JSON.stringify({e2eeMeta:e2eeMetaRaw,e2eeCiphertext:e2eeCipherRaw})}`;
       const senderName=String(user.displayName||user.username||"साथी").slice(0,40);
-      const summary=isLive?`📍 Live Location (${liveMinutes} मिनेट) · ±${Math.round(accuracy)}m`:`📍 लोकेसन पठाइयो · ±${Math.round(accuracy)}m`;
+      const summary=isLive?`📍 गोप्य Live Location (${liveMinutes} मिनेट)`:`📍 गोप्य लोकेसन पठाइयो`;
       await env.DB.batch([
-        env.DB.prepare("INSERT INTO live_locations(id,chat_id,uid,lat,lng,accuracy,label,is_live,expires_at,stopped_at,updated_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)").bind(locId,chatId,user.uid,payload.lat,payload.lng,payload.accuracy,label,isLive,expiresAt,now,now),
-        env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,chatId,user.uid,senderName,JSON.stringify(payload),locId,"LOCATION",now),
+        env.DB.prepare("INSERT INTO live_locations(id,chat_id,uid,lat,lng,accuracy,label,is_live,expires_at,stopped_at,updated_at,created_at) VALUES(?,?,?,0,0,0,'',?,?,NULL,?,?)").bind(locId,chatId,user.uid,isLive,expiresAt,now,now),
+        env.DB.prepare("INSERT INTO chat_messages(id,chat_id,sender_uid,sender_name,text,invite_room_id,invite_game_type,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(msgId,chatId,user.uid,senderName,encodedEnvelope,locId,"LOCATION",now),
         env.DB.prepare("UPDATE chats SET last_message=?,last_sender_uid=?,last_message_at=?,updated_at=? WHERE id=?").bind(summary,user.uid,now,now,chatId)
       ]);
-      const message={id:msgId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:JSON.stringify(payload),inviteRoomId:locId,inviteGameType:"LOCATION",createdAt:now};
+      const message={id:msgId,senderUid:user.uid,senderName,participants:[chat.uid_a,chat.uid_b],text:encodedEnvelope,inviteRoomId:locId,inviteGameType:"LOCATION",createdAt:now};
       const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+chatId));
       await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:message",message})}).catch(()=>{});
       await notifyCollapsedChatPush(env,{recipientUid,chatId,senderUid:user.uid,senderName,preview:summary,kind:"location"});
-      return json({ok:true,id:msgId,locationId:locId,payload,createdAt:now});
+      return json({ok:true,id:msgId,locationId:locId,expiresAt,createdAt:now});
     }
     if(path.startsWith("/api/locations/")&&req.method==="POST"){
       const locParts=path.slice("/api/locations/".length).split("/");
@@ -3135,32 +3180,38 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
       if(action==="update"){
         if(existing.stoppedAt||Number(existing.expiresAt||0)<now)return json({ok:false,stopped:true});
         const b=await req.json().catch(()=>({})) as any;
-        const lat=Number(b.lat),lng=Number(b.lng),accuracy=Math.max(0,Math.min(5000,Number(b.accuracy||0)));
-        if(!Number.isFinite(lat)||!Number.isFinite(lng)||lat<-90||lat>90||lng<-180||lng>180)return json({error:"Invalid coordinates"},400);
-        const payload={locationId:locId,lat:Number(lat.toFixed(6)),lng:Number(lng.toFixed(6)),accuracy:Math.round(accuracy),label:existing.label||"",isLive:true,expiresAt:Number(existing.expiresAt||0),stopped:false,updatedAt:now,mapsUrl:`https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`};
+        const e2eeMetaRaw=typeof b.e2eeMeta==="string"?String(b.e2eeMeta).trim():"";
+        const e2eeCipherRaw=typeof b.e2eeCiphertext==="string"?String(b.e2eeCiphertext).trim():"";
+        const validE2ee=Boolean(e2eeMetaRaw&&e2eeMetaRaw.length<=2048&&e2eeCipherRaw&&e2eeCipherRaw.length<=4096&&/^[A-Za-z0-9_-]+$/.test(e2eeCipherRaw)&&parseE2eeMetaHeader(encodeURIComponent(e2eeMetaRaw),normalizePrivateChatMime));
+        if(!validE2ee)return json({error:"अद्यावधिक लोकेसनका लागि E2EE इन्क्रिप्सन अनिवार्य छ।"},400);
+        const encodedEnvelope=`e2ee_loc_v1:${JSON.stringify({e2eeMeta:e2eeMetaRaw,e2eeCiphertext:e2eeCipherRaw})}`;
         await env.DB.batch([
-          env.DB.prepare("UPDATE live_locations SET lat=?,lng=?,accuracy=?,updated_at=? WHERE id=? AND uid=?").bind(payload.lat,payload.lng,payload.accuracy,now,locId,user.uid),
-          env.DB.prepare("UPDATE chat_messages SET text=? WHERE chat_id=? AND invite_game_type='LOCATION' AND invite_room_id=? AND sender_uid=?").bind(JSON.stringify(payload),existing.chatId,locId,user.uid)
+          env.DB.prepare("UPDATE live_locations SET lat=0,lng=0,accuracy=0,label='',updated_at=? WHERE id=? AND uid=?").bind(now,locId,user.uid),
+          env.DB.prepare("UPDATE chat_messages SET text=? WHERE chat_id=? AND invite_game_type='LOCATION' AND invite_room_id=? AND sender_uid=?").bind(encodedEnvelope,existing.chatId,locId,user.uid)
         ]);
         if(chat){
           const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+existing.chatId));
-          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:location",chatId:existing.chatId,locationId:locId,payload,participants:[chat.uid_a,chat.uid_b]})}).catch(()=>{});
+          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:location",chatId:existing.chatId,locationId:locId,payload:encodedEnvelope,senderUid:user.uid,participants:[chat.uid_a,chat.uid_b]})}).catch(()=>{});
         }
-        return json({ok:true,payload});
+        return json({ok:true,encodedEnvelope});
       }
       if(action==="stop"){
-        const row=await env.DB.prepare("SELECT lat,lng,accuracy,label FROM live_locations WHERE id=?").bind(locId).first<any>();
-        const lat=Number(row?.lat||0),lng=Number(row?.lng||0);
-        const payload={locationId:locId,lat,lng,accuracy:Number(row?.accuracy||0),label:String(row?.label||""),isLive:false,expiresAt:now,stopped:true,updatedAt:now,mapsUrl:`https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`};
+        const b=await req.json().catch(()=>({})) as any;
+        const e2eeMetaRaw=typeof b.e2eeMeta==="string"?String(b.e2eeMeta).trim():"";
+        const e2eeCipherRaw=typeof b.e2eeCiphertext==="string"?String(b.e2eeCiphertext).trim():"";
+        const validE2ee=Boolean(e2eeMetaRaw&&e2eeMetaRaw.length<=2048&&e2eeCipherRaw&&e2eeCipherRaw.length<=4096&&/^[A-Za-z0-9_-]+$/.test(e2eeCipherRaw)&&parseE2eeMetaHeader(encodeURIComponent(e2eeMetaRaw),normalizePrivateChatMime));
+        const storedPayload=validE2ee
+          ? `e2ee_loc_v1:${JSON.stringify({e2eeMeta:e2eeMetaRaw,e2eeCiphertext:e2eeCipherRaw})}`
+          : JSON.stringify({locationId:locId,lat:0,lng:0,accuracy:0,label:"",isLive:false,expiresAt:now,stopped:true,updatedAt:now,mapsUrl:""});
         await env.DB.batch([
-          env.DB.prepare("UPDATE live_locations SET is_live=0,stopped_at=?,updated_at=? WHERE id=? AND uid=?").bind(now,now,locId,user.uid),
-          env.DB.prepare("UPDATE chat_messages SET text=? WHERE chat_id=? AND invite_game_type='LOCATION' AND invite_room_id=? AND sender_uid=?").bind(JSON.stringify(payload),existing.chatId,locId,user.uid)
+          env.DB.prepare("UPDATE live_locations SET lat=0,lng=0,accuracy=0,label='',is_live=0,stopped_at=?,updated_at=? WHERE id=? AND uid=?").bind(now,now,locId,user.uid),
+          env.DB.prepare("UPDATE chat_messages SET text=? WHERE chat_id=? AND invite_game_type='LOCATION' AND invite_room_id=? AND sender_uid=?").bind(storedPayload,existing.chatId,locId,user.uid)
         ]);
         if(chat){
           const chatStub=env.GAME_ROOMS.get(env.GAME_ROOMS.idFromName("chat:"+existing.chatId));
-          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:location",chatId:existing.chatId,locationId:locId,payload,participants:[chat.uid_a,chat.uid_b]})}).catch(()=>{});
+          await chatStub.fetch("https://room.internal/broadcast",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"chat:location",chatId:existing.chatId,locationId:locId,payload:storedPayload,senderUid:user.uid,participants:[chat.uid_a,chat.uid_b]})}).catch(()=>{});
         }
-        return json({ok:true,payload});
+        return json({ok:true});
       }
     }
     if(path.startsWith("/api/admin/")){
@@ -3773,6 +3824,32 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         }
         const memberRows=await env.DB.prepare("SELECT uid FROM group_room_members WHERE group_id=?").bind(groupId).all<any>();
         const validMemberSet=new Set((memberRows.results||[]).map((r:any)=>String(r.uid)));
+        const existingMeta=await env.DB.prepare("SELECT COUNT(*) AS cnt, MIN(sender_uid) AS firstSender, MAX(sender_uid) AS lastSender FROM group_room_keys WHERE group_id=? AND key_version=?").bind(groupId,keyVersion).first<any>();
+        const existingCount=Number(existingMeta?.cnt||0);
+        const existingSender=String(existingMeta?.firstSender||"");
+        const formatMyKeys=(rows:any[])=>rows.map((k:any)=>{
+          let spk:any=null;
+          try{spk=validateEcPublicJwk(JSON.parse(String(k.senderPublicJwk||"{}")));}catch{spk=null;}
+          return{keyVersion:Number(k.keyVersion||1),senderUid:String(k.senderUid||""),senderPublicJwk:spk,wrappedKey:String(k.wrappedKey||""),iv:String(k.iv||"")};
+        }).filter((k:any)=>k.senderPublicJwk&&k.wrappedKey&&k.iv);
+        if(existingCount>0&&existingSender&&existingSender!==user.uid){
+          const myKeysRes=await env.DB.prepare("SELECT key_version AS keyVersion,sender_uid AS senderUid,sender_public_jwk AS senderPublicJwk,wrapped_key AS wrappedKey,iv FROM group_room_keys WHERE group_id=? AND target_uid=? ORDER BY key_version ASC").bind(groupId,user.uid).all<any>();
+          return json({
+            ok:true,
+            alreadyInitialized:true,
+            keyVersion:Number(roomRow.keyVersion||1),
+            groupKeys:formatMyKeys(myKeysRes.results||[])
+          });
+        }
+        if(existingCount>=validMemberSet.size&&existingSender===user.uid){
+          const myKeysRes=await env.DB.prepare("SELECT key_version AS keyVersion,sender_uid AS senderUid,sender_public_jwk AS senderPublicJwk,wrapped_key AS wrappedKey,iv FROM group_room_keys WHERE group_id=? AND target_uid=? ORDER BY key_version ASC").bind(groupId,user.uid).all<any>();
+          return json({
+            ok:true,
+            alreadyInitialized:true,
+            keyVersion:Number(roomRow.keyVersion||1),
+            groupKeys:formatMyKeys(myKeysRes.results||[])
+          });
+        }
         const senderPubJson=JSON.stringify(senderPublicJwk);
         const seenTargets=new Set<string>();
         const stmts:any[]=[];
@@ -3784,7 +3861,12 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
             return json({error:"सबै Group सदस्यका लागि मान्य E2EE Key envelope आवश्यक छ।"},400);
           }
           seenTargets.add(targetUid);
-          stmts.push(env.DB.prepare("INSERT OR IGNORE INTO group_room_keys(group_id,key_version,target_uid,sender_uid,sender_public_jwk,wrapped_key,iv,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(groupId,keyVersion,targetUid,user.uid,senderPubJson,wrappedKey,iv,now));
+          // Conditional insert guarantees envelopes from different senders can never mix inside the same key_version.
+          stmts.push(
+            env.DB.prepare(
+              "INSERT OR IGNORE INTO group_room_keys(group_id,key_version,target_uid,sender_uid,sender_public_jwk,wrapped_key,iv,created_at) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM group_room_keys WHERE group_id=? AND key_version=? AND sender_uid<>?)"
+            ).bind(groupId,keyVersion,targetUid,user.uid,senderPubJson,wrappedKey,iv,now,groupId,keyVersion,user.uid)
+          );
         }
         if(seenTargets.size!==validMemberSet.size||!seenTargets.has(user.uid)){
           return json({error:"Group का सबै सक्रिय सदस्यहरूका लागि सुरक्षित साँचो पठाउन आवश्यक छ।",missingMembers:validMemberSet.size-seenTargets.size},400);
@@ -3797,11 +3879,7 @@ async function handleWorkerFetch(req:Request,env:Env,ctx?:{waitUntil?:(p:Promise
         return json({
           ok:true,
           keyVersion:Number(roomRow.keyVersion||1),
-          groupKeys:(myKeysRes.results||[]).map((k:any)=>{
-            let spk:any=null;
-            try{spk=validateEcPublicJwk(JSON.parse(String(k.senderPublicJwk||"{}")));}catch{spk=null;}
-            return{keyVersion:Number(k.keyVersion||1),senderUid:String(k.senderUid||""),senderPublicJwk:spk,wrappedKey:String(k.wrappedKey||""),iv:String(k.iv||"")};
-          }).filter((k:any)=>k.senderPublicJwk&&k.wrappedKey&&k.iv)
+          groupKeys:formatMyKeys(myKeysRes.results||[])
         });
       }
       if(gAction==="media"&&req.method==="POST"&&gParts.length===2){

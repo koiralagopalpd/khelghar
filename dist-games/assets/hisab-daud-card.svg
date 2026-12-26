@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+<defs>
+  <linearGradient id="mathbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0ea5e9"/><stop offset="55%" stop-color="#2563eb"/><stop offset="100%" stop-color="#4f46e5"/></linearGradient>
+</defs>
+<rect width="900" height="600" rx="40" fill="url(#mathbg)"/>
+<path d="M55 375 L250 185 L430 330 L645 140 L845 365 V420 H55Z" fill="#e0f2fe" opacity="0.25"/>
+<rect x="115" y="110" width="670" height="190" rx="34" fill="#fff" opacity="0.96"/>
+<text x="450" y="232" font-family="sans-serif" font-size="88" font-weight="900" text-anchor="middle" fill="#1e3a8a">🍎 ३ + ४ = ७ ⭐</text>
+<text x="200" y="385" font-size="78">🐼</text>
+<text x="640" y="385" font-size="78">🏔️</text>
+<path d="M295 365 H615" stroke="#fde047" stroke-width="8" stroke-dasharray="14 10" stroke-linecap="round"/>
+<text x="450" y="495" font-family="sans-serif" font-size="60" font-weight="900" text-anchor="middle" fill="#fff">हिसाब दौड</text>
+<text x="450" y="545" font-family="sans-serif" font-size="27" font-weight="bold" text-anchor="middle" fill="#bae6fd">गन्ती, जोड-घटाउ र गुणन सगरमाथा दौड</text>
+</svg>

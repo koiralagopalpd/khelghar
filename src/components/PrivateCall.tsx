@@ -2826,36 +2826,6 @@ export const PrivateCall: React.FC<{
     }
   };
 
-  const loadFastCallBootConfig = async () => {
-    const bootPromise = Promise.all([loadIceServers(), isRealtimeSfuAvailable()]).then(
-      ([iceResult, sfuEnabled]) => ({ iceResult, sfuEnabled })
-    );
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const timeoutPromise = new Promise<{ iceResult: ReturnType<typeof getCachedIceServersSync>; sfuEnabled: boolean }>((resolve) => {
-      timeoutId = setTimeout(() => {
-        resolve({ iceResult: getCachedIceServersSync(), sfuEnabled: getRealtimeSfuAvailableSync() });
-      }, 3000);
-    });
-    try {
-      return await Promise.race([bootPromise, timeoutPromise]);
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-    }
-  };
-
-  const loadIceServersFast = async () => {
-    const fetchPromise = loadIceServers();
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const timeoutPromise = new Promise<ReturnType<typeof getCachedIceServersSync>>((resolve) => {
-      timeoutId = setTimeout(() => resolve(getCachedIceServersSync()), 3000);
-    });
-    try {
-      return await Promise.race([fetchPromise, timeoutPromise]);
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-    }
-  };
-
   const startCall = async (callMode: Mode, targetUid?: string) => {
     const resolvedTargetUid = targetUid || propFriend?.uid || "";
     if (!resolvedTargetUid || phase !== "idle" || dialingRef.current || callRef.current) return;

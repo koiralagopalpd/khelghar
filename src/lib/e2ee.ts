@@ -53,7 +53,8 @@ interface PeerKeyRecord {
   fetchedAt: number;
 }
 
-const DB_NAME = 'gchautari-e2ee';
+export const E2EE_DB_NAME = 'gchautari-e2ee';
+const DB_NAME = E2EE_DB_NAME;
 const STORE_NAME = 'keypairs';
 const PEER_TTL_MS = 5 * 60_000;
 const DEFAULT_BACKUP_KDF_ITERS = 210_000;
@@ -66,6 +67,18 @@ const pendingRecoveryMap = new Map<string, E2eeBackupStatus>();
 const checkedServerBackupMap = new Map<string, E2eeBackupStatus>();
 const groupEpochKeyCache = new Map<string, CryptoKey>();
 
+export async function closeE2eeKeyDb(): Promise<void> {
+  const pending = keyDbPromise;
+  keyDbPromise = null;
+  if (!pending) return;
+  try {
+    const db = await pending;
+    db.close();
+  } catch {
+    // Ignore close errors during cleanup
+  }
+}
+
 export function clearE2eeSessionCaches(): void {
   identityCache.clear();
   publishedInSession.clear();
@@ -73,6 +86,7 @@ export function clearE2eeSessionCaches(): void {
   pendingRecoveryMap.clear();
   checkedServerBackupMap.clear();
   groupEpochKeyCache.clear();
+  void closeE2eeKeyDb();
 }
 
 if (typeof window !== 'undefined') {
@@ -133,7 +147,16 @@ function openKeyDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'uid' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {}
+        keyDbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => {
       keyDbPromise = null;
       reject(req.error || new Error('E2EE key store failed to open'));
@@ -162,7 +185,7 @@ async function writeStoredIdentity(identity: StoredIdentity): Promise<void> {
   });
 }
 
-async function publishPublicKey(publicJwk: EcPublicJwk): Promise<void> {
+async function publishPublicKey(publicJwk: EcPublicJwk, options?: { replace?: boolean }): Promise<void> {
   const token = getCloudflareAccessToken();
   const res = await fetch(apiUrl('/api/e2ee/keys'), {
     method: 'PUT',
@@ -171,7 +194,7 @@ async function publishPublicKey(publicJwk: EcPublicJwk): Promise<void> {
       'content-type': 'application/json',
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
     },
-    body: JSON.stringify({ publicJwk }),
+    body: JSON.stringify({ publicJwk, ...(options?.replace ? { replace: true } : {}) }),
   });
   if (!res.ok) throw new Error('Failed to publish E2EE public key');
 }
@@ -214,7 +237,15 @@ export async function getLocalE2eeIdentitySnapshot(uid: string): Promise<StoredI
 
 export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity | null> {
   if (!uid || !isWebCryptoSupported()) return null;
-  let identity = identityCache.get(uid) || (await readStoredIdentity(uid).catch(() => null));
+  let identity = identityCache.get(uid) || null;
+  if (!identity) {
+    try {
+      identity = await readStoredIdentity(uid);
+    } catch {
+      // Never generate/overwrite identity when IndexedDB read fails transiently.
+      return null;
+    }
+  }
   if (!identity || !identity.privateKey || !validatePublicJwk(identity.publicJwk)) {
     let serverBackup = checkedServerBackupMap.get(uid) || null;
     if (!serverBackup) {
@@ -222,15 +253,16 @@ export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity 
         serverBackup = await getE2eeBackupStatus(true);
         checkedServerBackupMap.set(uid, serverBackup);
       } catch {
-        serverBackup = null;
+        // Never generate/overwrite identity when server backup status cannot be verified.
+        return null;
       }
     }
-    if (serverBackup?.hasBackup) {
+    if (serverBackup.hasBackup || serverBackup.publicJwk) {
       pendingRecoveryMap.set(uid, serverBackup);
       try {
         window.dispatchEvent(
           new CustomEvent('gchautari:e2ee-recovery-needed', {
-            detail: { uid, fingerprint: serverBackup.fingerprint || '' },
+            detail: { uid, fingerprint: serverBackup.fingerprint || '', hasBackup: serverBackup.hasBackup },
           })
         );
       } catch {}
@@ -254,7 +286,12 @@ export async function ensureMyE2eeIdentity(uid: string): Promise<StoredIdentity 
       fingerprint,
       updatedAt: Date.now(),
     };
-    await writeStoredIdentity(identity).catch(() => {});
+    try {
+      await writeStoredIdentity(identity);
+    } catch {
+      // Never publish an ephemeral key that failed to persist on this device.
+      return null;
+    }
     publishedInSession.delete(uid);
     pendingRecoveryMap.delete(uid);
   }
@@ -294,7 +331,7 @@ export async function resetAndGenerateE2eeIdentity(uid: string): Promise<StoredI
   pendingRecoveryMap.delete(uid);
   checkedServerBackupMap.set(uid, { hasBackup: false });
   groupEpochKeyCache.clear();
-  await publishPublicKey(identity.publicJwk);
+  await publishPublicKey(identity.publicJwk, { replace: true });
   publishedInSession.add(uid);
   try {
     window.dispatchEvent(new CustomEvent('gchautari:e2ee-identity-ready', { detail: { uid, fingerprint } }));
@@ -876,6 +913,83 @@ export async function decryptScheduledForSender(input: {
   }
 }
 
+// ---- Location Sharing E2EE ("e2ee_loc_v1:") ----
+
+export const LOCATION_E2EE_PREFIX = 'e2ee_loc_v1:';
+
+export async function encryptLocationPayload(input: {
+  myUid: string;
+  peerUid: string;
+  chatId: string;
+  payloadJson: string;
+}): Promise<{ e2eeMeta: string; e2eeCiphertext: string; encodedEnvelope: string } | null> {
+  if (!isWebCryptoSupported()) return null;
+  const [myIdentity, peerKey] = await Promise.all([
+    ensureMyE2eeIdentity(input.myUid),
+    getPeerE2eeKey(input.peerUid, true),
+  ]);
+  if (!myIdentity || !peerKey) return null;
+  const encrypted = await encryptPrivatePayload({
+    myUid: input.myUid,
+    chatId: input.chatId,
+    peerUid: input.peerUid,
+    plainBytes: new TextEncoder().encode(input.payloadJson),
+    payloadKind: 'text',
+    origContentType: 'application/json; charset=utf-8',
+  });
+  if (!encrypted) return null;
+  const cipherBytes = new Uint8Array(await encrypted.cipherBlob.arrayBuffer());
+  const e2eeCiphertext = b64urlEncode(cipherBytes);
+  const e2eeMeta = decodeURIComponent(encrypted.encodedMetaHeader);
+  if (e2eeMeta.length > 2048 || e2eeCiphertext.length > 4096) return null;
+  return {
+    e2eeMeta,
+    e2eeCiphertext,
+    encodedEnvelope: `${LOCATION_E2EE_PREFIX}${JSON.stringify({ e2eeMeta, e2eeCiphertext })}`,
+  };
+}
+
+export async function decryptLocationPayload(input: {
+  myUid: string;
+  chatId: string;
+  senderUid: string;
+  recipientUid: string;
+  rawText: string;
+}): Promise<string | null> {
+  if (!input.rawText.startsWith(LOCATION_E2EE_PREFIX) || !isWebCryptoSupported()) return null;
+  try {
+    const wrapped = JSON.parse(input.rawText.slice(LOCATION_E2EE_PREFIX.length)) as {
+      e2eeMeta?: string;
+      e2eeCiphertext?: string;
+    };
+    if (!wrapped?.e2eeMeta || !wrapped?.e2eeCiphertext) return null;
+    const meta = JSON.parse(wrapped.e2eeMeta) as E2eeEnvelopeMeta;
+    if (meta?.v !== 1 || !meta.iv) return null;
+    const iv = b64urlDecode(meta.iv);
+    if (iv.byteLength !== 12) return null;
+    const cipherBytes = b64urlDecode(wrapped.e2eeCiphertext);
+    const aad = new TextEncoder().encode(`${input.chatId}|${input.senderUid}|${input.recipientUid}`);
+    const myIdentity = await ensureMyE2eeIdentity(input.myUid);
+    if (!myIdentity) return null;
+    let otherPubJwk: EcPublicJwk | null = null;
+    if (input.senderUid === input.myUid) {
+      otherPubJwk = (await getPeerE2eeKey(input.recipientUid).catch(() => null))?.publicJwk || null;
+    } else {
+      otherPubJwk = validatePublicJwk(meta.senderPublicJwk);
+    }
+    if (!otherPubJwk) return null;
+    const aesKey = await deriveSharedAesKey(myIdentity.privateKey, otherPubJwk, input.chatId);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+      aesKey,
+      cipherBytes as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
+}
+
 // ---- Group Chat E2EE ("e2ee_grp_v1:") & Key Rotation ----
 
 const GROUP_E2EE_PREFIX = 'e2ee_grp_v1:';
@@ -1009,17 +1123,9 @@ export async function ensureGroupEpochAesKey(input: {
     keyVersion: input.keyVersion,
     groupKeys: result?.groupKeys,
   });
-  if (serverKey) return serverKey;
-
-  const localKey = await crypto.subtle.importKey(
-    'raw',
-    rawGroupKey as BufferSource,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
-  groupEpochKeyCache.set(`${input.groupId}:${input.keyVersion}`, localKey);
-  return localKey;
+  // Never fall back to caching rawGroupKey locally if the server key cannot be verified/unwrapped,
+  // otherwise this client could encrypt messages with a key other members do not possess.
+  return serverKey;
 }
 
 export async function encryptGroupMessage(input: {
