@@ -2350,6 +2350,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
 import java.util.List;
 import org.json.JSONObject;
@@ -2371,12 +2372,24 @@ public final class CallAudioController {
     private static boolean wiredAvailable = false;
     private static String bluetoothName = "";
     private static boolean interrupted = false;
+    private static volatile boolean inAppMusicPlaying = false;
+    private static volatile long inAppMusicGraceUntilMs = 0L;
+
+    public static void setInAppMusicPlaying(boolean playing) {
+        inAppMusicPlaying = playing;
+        if (playing) {
+            inAppMusicGraceUntilMs = SystemClock.elapsedRealtime() + 3000L;
+        } else {
+            inAppMusicGraceUntilMs = 0L;
+        }
+    }
 
     private static Listener listener = null;
     private static AudioManager audioManager = null;
     private static AudioFocusRequest focusRequest = null;
     private static AudioDeviceCallback deviceCallback = null;
     private static Object commDeviceListener = null;
+    private static Object modeChangedListener = null;
     private static PowerManager.WakeLock proximityWakeLock = null;
     private static Context appContext = null;
 
@@ -2396,13 +2409,36 @@ public final class CallAudioController {
             if (!active) return;
             if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
                 focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                if (!interrupted) {
+                int currentMode = AudioManager.MODE_NORMAL;
+                try {
+                    if (audioManager != null) {
+                        currentMode = audioManager.getMode();
+                    }
+                } catch (Throwable ignored) {}
+                boolean realCellularCall = (currentMode == AudioManager.MODE_IN_CALL);
+                if (!realCellularCall && currentMode == AudioManager.MODE_RINGTONE) {
+                    // Incoming SIM call is merely ringing — do NOT pause or hang up until the user answers it.
+                    return;
+                }
+                if (!realCellularCall && (inAppMusicPlaying || SystemClock.elapsedRealtime() < inAppMusicGraceUntilMs)) {
+                    // Never mute or interrupt the active voice/video call because of our own in-call music player.
+                    return;
+                }
+                if (realCellularCall) {
                     interrupted = true;
                     shouldNotify = true;
-                    reason = (focusChange == AudioManager.AUDIOFOCUS_LOSS) ? "audio_focus_lost" : "external_call";
+                    reason = "sim_call_answered";
+                    nowInterrupted = true;
+                    releaseProximityWakeLockLocked();
+                } else {
+                    if (!interrupted) {
+                        interrupted = true;
+                        shouldNotify = true;
+                        reason = (focusChange == AudioManager.AUDIOFOCUS_LOSS) ? "audio_focus_lost" : "external_call";
+                    }
+                    nowInterrupted = true;
+                    releaseProximityWakeLockLocked();
                 }
-                nowInterrupted = true;
-                releaseProximityWakeLockLocked();
             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
                 if (interrupted) {
                     interrupted = false;
@@ -2595,6 +2631,8 @@ public final class CallAudioController {
                 preferredRoute = "auto";
                 activeRoute = "earpiece";
                 interrupted = false;
+                inAppMusicPlaying = false;
+                inAppMusicGraceUntilMs = 0L;
                 lastUserRouteChangeMs = 0L;
                 lastTelecomRequestedRoute = "";
                 lastTelecomRequestMs = 0L;
@@ -2752,6 +2790,29 @@ public final class CallAudioController {
                 commDeviceListener = null;
             }
         }
+        if (modeChangedListener == null && Build.VERSION.SDK_INT >= 31) {
+            try {
+                AudioManager.OnModeChangedListener ml = nextMode -> {
+                    boolean notifySimAnswered = false;
+                    synchronized (LOCK) {
+                        if (!active) return;
+                        if (nextMode == AudioManager.MODE_IN_CALL) {
+                            interrupted = true;
+                            notifySimAnswered = true;
+                            releaseProximityWakeLockLocked();
+                        }
+                    }
+                    if (notifySimAnswered) {
+                        notifyInterruption(true, "sim_call_answered");
+                        notifyStateChanged();
+                    }
+                };
+                audioManager.addOnModeChangedListener(ctx.getMainExecutor(), ml);
+                modeChangedListener = ml;
+            } catch (Throwable ignored) {
+                modeChangedListener = null;
+            }
+        }
     }
 
     private static void unregisterCallbacksLocked() {
@@ -2771,6 +2832,15 @@ public final class CallAudioController {
             } catch (Throwable ignored) {
             }
             commDeviceListener = null;
+        }
+        if (modeChangedListener != null && Build.VERSION.SDK_INT >= 31) {
+            try {
+                audioManager.removeOnModeChangedListener(
+                    (AudioManager.OnModeChangedListener) modeChangedListener
+                );
+            } catch (Throwable ignored) {
+            }
+            modeChangedListener = null;
         }
     }
 

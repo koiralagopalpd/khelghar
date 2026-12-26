@@ -152,7 +152,8 @@ type SignalType =
   | "screen_state"
   | "cam_state"
   | "call_hold"
-  | "sfu_tracks";
+  | "sfu_tracks"
+  | "music_sync";
 
 type Signal = {
   type: SignalType;
@@ -1054,6 +1055,7 @@ export const PrivateCall: React.FC<{
         localRef.current?.getAudioTracks().forEach((track) => {
           track.enabled = !shouldMute;
         });
+        if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
         setAudioInterrupted(false);
         if (callRef.current) {
           setNotice("कलको आवाज पुनः सुचारु भयो।");

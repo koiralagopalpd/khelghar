@@ -496,7 +496,7 @@ export class GameRoomHub {
     }
     if (url.pathname === "/call/enqueue" && request.method === "POST") {
       const event=await request.json() as any;
-      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks"];
+      const allowedSignals=["offer","ringing","answer","ice","ice_batch","restart","end","reject","screen_state","cam_state","call_hold","sfu_tracks","music_sync"];
       if(!event||event.type!=="call:signal"||!event.toUid||!event.fromUid||!event.callId||!allowedSignals.includes(event.signalType))return Response.json({error:"Invalid call signal"},{status:400});
       const now=Date.now();
       let liveWsOnline=false;

@@ -34,6 +34,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -45,8 +46,13 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -233,7 +239,11 @@ public class NativeCallActivity extends AppCompatActivity {
         NativeCallActivity inst = activeInstance;
         if (inst != null && !inst.isFinishing()) {
             if (targetCallId != null && !targetCallId.isEmpty() && !targetCallId.equals(inst.callId)) return;
-            inst.runOnUiThread(() -> inst.applyLocalHold(held, true));
+            if (held) {
+                // Another Telecom call (SIM / Messenger / WhatsApp / etc.) was answered and took over.
+                // End this call cleanly on BOTH sides instead of leaving it stuck on hold.
+                inst.runOnUiThread(() -> inst.finishCallInternal(true, "external_call"));
+            }
         }
     }
 
@@ -448,7 +458,28 @@ public class NativeCallActivity extends AppCompatActivity {
     private View btnFlip;
     private View btnScreen;
     private View btnHold;
+    private View btnMusic;
     private View btnHangup;
+    private LinearLayout musicBar;
+    private TextView musicStatusText;
+    private View btnMusicPrev;
+    private View btnMusicPlay;
+    private View btnMusicNext;
+    private SeekBar musicVolumeSeek;
+    private WebView musicWebView;
+    private boolean musicBarVisible = false;
+    private boolean musicInitialized = false;
+    private boolean musicReady = false;
+    private boolean musicPlaying = false;
+    private int musicVolume = 60;
+    private int musicTrackIndex = -1;
+    private int musicTrackCount = 0;
+    private long musicLastPositionMs = 0L;
+    private long musicRemoteGuardUntilMs = 0L;
+    private JSONObject pendingMusicRemote = null;
+    private Runnable musicBarHideRunnable = null;
+    private static final long MUSIC_BAR_AUTO_HIDE_MS = 6000L;
+    private static final String MUSIC_PLAYER_URL = "https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/playlists/soundcloud%253Aplaylists%253A2338564695&color=%2310b981&auto_play=false&hide_related=true&show_comments=false&show_user=false&show_reposts=false&show_teaser=false&visual=false";
     private TextView noticeBanner;
     private LinearLayout waitingBanner;
     private TextView waitingTitleText;
@@ -1100,6 +1131,12 @@ public class NativeCallActivity extends AppCompatActivity {
         nameCol.addView(topStatusText);
         topBar.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        btnMusic = createCircleIconButton("music", 38, "#33FFFFFF", "#FFFFFF");
+        btnMusic.setOnClickListener(v -> toggleMusicBar());
+        LinearLayout.LayoutParams musicLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        musicLp.rightMargin = dp(8);
+        topBar.addView(btnMusic, musicLp);
+
         btnHold = createCircleIconButton("hold", 38, "#33FFFFFF", "#FFFFFF");
         btnHold.setOnClickListener(v -> toggleHold());
         LinearLayout.LayoutParams holdLp = new LinearLayout.LayoutParams(dp(38), dp(38));
@@ -1117,6 +1154,83 @@ public class NativeCallActivity extends AppCompatActivity {
 
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
         rootLayout.addView(topBar, topLp);
+
+        // Floating auto-hide shared in-call Music Bar
+        musicBar = new LinearLayout(this);
+        musicBar.setOrientation(LinearLayout.VERTICAL);
+        musicBar.setPadding(dp(12), dp(10), dp(12), dp(10));
+        musicBar.setBackground(roundBgStroke("#EB0F172A", "#6610B981", 1.1f, 16f));
+        musicBar.setElevation(dp(11));
+        musicBar.setVisibility(View.GONE);
+
+        LinearLayout musicTopRow = new LinearLayout(this);
+        musicTopRow.setOrientation(LinearLayout.HORIZONTAL);
+        musicTopRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        musicStatusText = new TextView(this);
+        musicStatusText.setText("साझा संगीत · रोकिएको");
+        musicStatusText.setTextColor(Color.parseColor("#E2E8F0"));
+        musicStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        musicStatusText.setTypeface(Typeface.DEFAULT_BOLD);
+        musicStatusText.setSingleLine(true);
+        musicStatusText.setEllipsize(TextUtils.TruncateAt.END);
+        musicTopRow.addView(musicStatusText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnMusicPrev = createCircleIconButton("prev_track", 34, "#26FFFFFF", "#FFFFFF");
+        btnMusicPrev.setOnClickListener(v -> { scheduleMusicBarAutoHide(); playRandomMusicTrack(true); });
+        LinearLayout.LayoutParams mpLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        mpLp.rightMargin = dp(8);
+        musicTopRow.addView(btnMusicPrev, mpLp);
+
+        btnMusicPlay = createCircleIconButton("resume", 36, "#10B981", "#052E16");
+        btnMusicPlay.setOnClickListener(v -> { scheduleMusicBarAutoHide(); toggleMusicPlayback(); });
+        LinearLayout.LayoutParams mplLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        mplLp.rightMargin = dp(8);
+        musicTopRow.addView(btnMusicPlay, mplLp);
+
+        btnMusicNext = createCircleIconButton("next_track", 34, "#26FFFFFF", "#FFFFFF");
+        btnMusicNext.setOnClickListener(v -> { scheduleMusicBarAutoHide(); playRandomMusicTrack(true); });
+        musicTopRow.addView(btnMusicNext, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        musicBar.addView(musicTopRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout musicVolRow = new LinearLayout(this);
+        musicVolRow.setOrientation(LinearLayout.HORIZONTAL);
+        musicVolRow.setGravity(Gravity.CENTER_VERTICAL);
+        musicVolRow.setPadding(0, dp(8), 0, 0);
+
+        TextView musicVolLabel = new TextView(this);
+        musicVolLabel.setText("संगीत भोल्युम");
+        musicVolLabel.setTextColor(Color.parseColor("#94A3B8"));
+        musicVolLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        musicVolRow.addView(musicVolLabel);
+
+        musicVolumeSeek = new SeekBar(this);
+        musicVolumeSeek.setMax(100);
+        musicVolumeSeek.setProgress(musicVolume);
+        musicVolumeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    musicVolume = Math.max(0, Math.min(100, progress));
+                    evalMusicJs("if (window.__gmSetVol) window.__gmSetVol(" + musicVolume + ");");
+                    scheduleMusicBarAutoHide();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { cancelMusicBarAutoHide(); }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { scheduleMusicBarAutoHide(); }
+        });
+        LinearLayout.LayoutParams volSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        volSeekLp.leftMargin = dp(10);
+        musicVolRow.addView(musicVolumeSeek, volSeekLp);
+
+        musicBar.addView(musicVolRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams musicBarLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        musicBarLp.topMargin = dp(76);
+        musicBarLp.leftMargin = dp(14);
+        musicBarLp.rightMargin = dp(14);
+        rootLayout.addView(musicBar, musicBarLp);
 
         // Call Waiting overlay banner
         waitingBanner = new LinearLayout(this);
@@ -1307,6 +1421,13 @@ public class NativeCallActivity extends AppCompatActivity {
             wlp.rightMargin = insetRightPx + dp(14);
             waitingBanner.setLayoutParams(wlp);
         }
+        if (musicBar != null && musicBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) musicBar.getLayoutParams();
+            mlp.topMargin = insetTopPx + dp(68);
+            mlp.leftMargin = insetLeftPx + dp(14);
+            mlp.rightMargin = insetRightPx + dp(14);
+            musicBar.setLayoutParams(mlp);
+        }
         if (noticeBanner != null && noticeBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams nlp = (FrameLayout.LayoutParams) noticeBanner.getLayoutParams();
             nlp.topMargin = insetTopPx + dp(72);
@@ -1447,6 +1568,7 @@ public class NativeCallActivity extends AppCompatActivity {
         if (btnHold != null) {
             updateIconBtn(btnHold, localHeld ? "resume" : "hold", localHeld ? "#F59E0B" : "#33FFFFFF", localHeld ? "#0F172A" : "#FFFFFF");
         }
+        updateMusicUi();
 
         boolean showVideoBtns = "video".equals(mode) || screenSharing;
         btnFlip.setVisibility("video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
@@ -1913,6 +2035,11 @@ public class NativeCallActivity extends AppCompatActivity {
 
     private void handleAudioInterruption(boolean interrupted, String reason) {
         if (ending) return;
+        if (interrupted && "sim_call_answered".equals(reason)) {
+            // A real SIM call was answered — end this call cleanly on BOTH sides.
+            finishCallInternal(true, "external_call");
+            return;
+        }
         audioInterrupted = interrupted;
         if (interrupted) {
             stopOutgoingRingback();
@@ -3355,6 +3482,10 @@ public class NativeCallActivity extends AppCompatActivity {
                 }
                 return;
             }
+            if ("music_sync".equals(type)) {
+                handleIncomingMusicSync(msg.optJSONObject("payload"));
+                return;
+            }
             if ("sfu_tracks".equals(type)) {
                 peerAnswered = true;
                 stopOutgoingRingback();
@@ -3782,6 +3913,7 @@ public class NativeCallActivity extends AppCompatActivity {
         topBar.setVisibility(inPiP ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
         bottomBar.setVisibility(inPiP ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
         localPipCard.setVisibility(!inPiP && "video".equals(mode) && !cameraOff && !screenSharing ? View.VISIBLE : View.GONE);
+        if (musicBar != null) musicBar.setVisibility(!inPiP && musicBarVisible ? View.VISIBLE : View.GONE);
         noticeBanner.setVisibility(View.GONE);
         if (!inPiP && !ending && webrtcStarted) {
             refreshVideoSurfacesAndTracks();
@@ -3824,6 +3956,9 @@ public class NativeCallActivity extends AppCompatActivity {
         if (outgoingIceFlushRunnable != null) mainHandler.removeCallbacks(outgoingIceFlushRunnable);
         if (hideNoticeRunnable != null) mainHandler.removeCallbacks(hideNoticeRunnable);
         if (controlsHideRunnable != null) mainHandler.removeCallbacks(controlsHideRunnable);
+        cancelMusicBarAutoHide();
+        destroyMusicWebView();
+        try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
         if (!sfuSessionId.isEmpty() && !sfuPublishedMids.isEmpty()) {
             try {
                 JSONArray closeArr = new JSONArray();
@@ -4069,6 +4204,32 @@ public class NativeCallActivity extends AppCompatActivity {
                 path.lineTo(cx - u * 0.42f, cy + u * 0.72f);
                 path.close();
                 c.drawPath(path, paint);
+            } else if ("music".equals(icon)) {
+                paint.setStyle(Paint.Style.STROKE);
+                c.drawLine(cx - u * 0.25f, cy + u * 0.56f, cx - u * 0.25f, cy - u * 0.62f, paint);
+                c.drawLine(cx + u * 0.56f, cy + u * 0.38f, cx + u * 0.56f, cy - u * 0.80f, paint);
+                c.drawLine(cx - u * 0.25f, cy - u * 0.62f, cx + u * 0.56f, cy - u * 0.80f, paint);
+                paint.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx - u * 0.45f, cy + u * 0.56f, u * 0.24f, paint);
+                c.drawCircle(cx + u * 0.36f, cy + u * 0.38f, u * 0.24f, paint);
+            } else if ("prev_track".equals(icon)) {
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(cx - u * 0.68f, cy - u * 0.64f, cx - u * 0.44f, cy + u * 0.64f);
+                c.drawRoundRect(rect, u * 0.08f, u * 0.08f, paint);
+                path.moveTo(cx + u * 0.58f, cy - u * 0.62f);
+                path.lineTo(cx - u * 0.36f, cy);
+                path.lineTo(cx + u * 0.58f, cy + u * 0.62f);
+                path.close();
+                c.drawPath(path, paint);
+            } else if ("next_track".equals(icon)) {
+                paint.setStyle(Paint.Style.FILL);
+                path.moveTo(cx - u * 0.58f, cy - u * 0.62f);
+                path.lineTo(cx + u * 0.36f, cy);
+                path.lineTo(cx - u * 0.58f, cy + u * 0.62f);
+                path.close();
+                c.drawPath(path, paint);
+                rect.set(cx + u * 0.44f, cy - u * 0.64f, cx + u * 0.68f, cy + u * 0.64f);
+                c.drawRoundRect(rect, u * 0.08f, u * 0.08f, paint);
             } else if ("minimize".equals(icon)) {
                 c.drawLine(cx - u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
                 c.drawLine(cx + u * 0.55f, cy - u * 0.12f, cx, cy + u * 0.44f, paint);
@@ -4076,6 +4237,370 @@ public class NativeCallActivity extends AppCompatActivity {
                 rect.set(cx - u * 0.96f, cy - u * 0.24f, cx + u * 0.96f, cy + u * 0.88f);
                 c.drawArc(rect, 205f, 130f, false, paint);
             }
+        }
+    }
+
+    private void updateMusicUi() {
+        if (btnMusic != null) {
+            updateIconBtn(btnMusic, "music", musicPlaying ? "#10B981" : (musicBarVisible ? "#4D10B981" : "#33FFFFFF"), musicPlaying ? "#052E16" : "#FFFFFF");
+        }
+        if (btnMusicPlay != null) {
+            updateIconBtn(btnMusicPlay, musicPlaying ? "hold" : "resume", musicPlaying ? "#F59E0B" : "#10B981", "#052E16");
+        }
+        if (musicStatusText != null) {
+            if (!musicInitialized || !musicReady) {
+                musicStatusText.setText(musicInitialized ? "साझा संगीत · लोड हुँदैछ…" : "साझा संगीत · तयार");
+            } else if (musicPlaying) {
+                musicStatusText.setText("साझा संगीत · बज्दैछ");
+            } else {
+                musicStatusText.setText("साझा संगीत · रोकिएको");
+            }
+        }
+    }
+
+    private void toggleMusicBar() {
+        if (btnMusic != null) btnMusic.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (musicBarVisible) {
+            hideMusicBar();
+            return;
+        }
+        ensureMusicWebView();
+        musicBarVisible = true;
+        if (musicBar != null && !inPiP) musicBar.setVisibility(View.VISIBLE);
+        updateMusicUi();
+        scheduleMusicBarAutoHide();
+    }
+
+    private void hideMusicBar() {
+        cancelMusicBarAutoHide();
+        musicBarVisible = false;
+        if (musicBar != null) musicBar.setVisibility(View.GONE);
+        updateMusicUi();
+    }
+
+    private void cancelMusicBarAutoHide() {
+        if (musicBarHideRunnable != null) {
+            mainHandler.removeCallbacks(musicBarHideRunnable);
+            musicBarHideRunnable = null;
+        }
+    }
+
+    private void scheduleMusicBarAutoHide() {
+        cancelMusicBarAutoHide();
+        musicBarHideRunnable = () -> {
+            musicBarHideRunnable = null;
+            if (musicBarVisible) {
+                musicBarVisible = false;
+                if (musicBar != null) musicBar.setVisibility(View.GONE);
+                updateMusicUi();
+            }
+        };
+        mainHandler.postDelayed(musicBarHideRunnable, MUSIC_BAR_AUTO_HIDE_MS);
+    }
+
+    private int pickRandomMusicIndex(int exclude) {
+        int count = musicTrackCount;
+        if (count <= 1) return 0;
+        int next = (int) (Math.random() * count);
+        if (next == exclude) next = (next + 1) % count;
+        return next;
+    }
+
+    private void ensureMusicWebView() {
+        if (musicInitialized || ending || rootLayout == null) return;
+        musicInitialized = true;
+        try {
+            musicWebView = new WebView(this);
+            WebSettings s = musicWebView.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setMediaPlaybackRequiresUserGesture(false);
+            s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
+            musicWebView.setWebViewClient(new WebViewClient());
+            musicWebView.addJavascriptInterface(new MusicJsBridge(), "GCallMusic");
+            musicWebView.setAlpha(0f);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT);
+            rootLayout.addView(musicWebView, 0, lp);
+
+            String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                + "<body style='margin:0;padding:0;background:transparent;'>"
+                + "<iframe id='sc' width='1' height='1' scrolling='no' frameborder='no' allow='autoplay' src='" + MUSIC_PLAYER_URL + "'></iframe>"
+                + "<script src='https://w.soundcloud.com/player/api.js'></script>"
+                + "<script>"
+                + "(function(){"
+                + "var w=null,ready=false,pending=null,vol=" + musicVolume + ",count=0;"
+                + "function bind(){"
+                + "if(w||!window.SC||!window.SC.Widget){setTimeout(bind,200);return;}"
+                + "var el=document.getElementById('sc');if(!el){setTimeout(bind,200);return;}"
+                + "w=window.SC.Widget(el);"
+                + "var E=window.SC.Widget.Events;"
+                + "w.bind(E.READY,function(){"
+                + "ready=true;try{w.setVolume(vol);}catch(e){}"
+                + "try{w.getSounds(function(arr){count=Array.isArray(arr)?arr.length:0;if(window.GCallMusic)window.GCallMusic.onReady(count);});}catch(e){if(window.GCallMusic)window.GCallMusic.onReady(0);}"
+                + "if(pending){var p=pending;pending=null;window.__gmApply(p.idx,p.pos,p.play);}"
+                + "});"
+                + "w.bind(E.PLAY,function(){try{w.getCurrentSoundIndex(function(i){w.getPosition(function(pos){if(window.GCallMusic)window.GCallMusic.onPlay(Number(i)||0,Number(pos)||0);});});}catch(e){if(window.GCallMusic)window.GCallMusic.onPlay(0,0);}});"
+                + "w.bind(E.PAUSE,function(){try{w.getCurrentSoundIndex(function(i){w.getPosition(function(pos){if(window.GCallMusic)window.GCallMusic.onPause(Number(i)||0,Number(pos)||0);});});}catch(e){if(window.GCallMusic)window.GCallMusic.onPause(0,0);}});"
+                + "w.bind(E.FINISH,function(){if(window.GCallMusic)window.GCallMusic.onFinish();});"
+                + "}"
+                + "window.__gmSetVol=function(v){vol=Math.max(0,Math.min(100,Number(v)||0));if(ready&&w){try{w.setVolume(vol);}catch(e){}}};"
+                + "window.__gmPause=function(){if(ready&&w){try{w.pause();}catch(e){}}else{pending=null;}};"
+                + "window.__gmPauseReport=function(){if(ready&&w){try{w.getCurrentSoundIndex(function(i){w.getPosition(function(pos){try{w.pause();}catch(e){}if(window.GCallMusic)window.GCallMusic.onLocalPause(Number(i)||0,Number(pos)||0);});});}catch(e){try{w.pause();}catch(ex){}if(window.GCallMusic)window.GCallMusic.onLocalPause(-1,0);}}else{pending=null;if(window.GCallMusic)window.GCallMusic.onLocalPause(-1,0);}};"
+                + "window.__gmPlay=function(){if(ready&&w){try{w.setVolume(vol);w.play();}catch(e){}}};"
+                + "window.__gmApply=function(idx,pos,doPlay){"
+                + "if(!ready||!w){pending={idx:idx,pos:pos,play:doPlay};return;}"
+                + "try{w.setVolume(vol);}catch(e){}"
+                + "var applyPos=function(){if(pos>0){try{w.seekTo(pos);}catch(e){}}if(doPlay){try{w.play();}catch(e){}}else{try{w.pause();}catch(e){}}};"
+                + "if(idx>=0){try{w.skip(idx);setTimeout(applyPos,350);}catch(e){applyPos();}}else{applyPos();}"
+                + "};"
+                + "bind();"
+                + "})();"
+                + "</script></body></html>";
+            musicWebView.loadDataWithBaseURL("https://w.soundcloud.com/", html, "text/html", "UTF-8", null);
+        } catch (Throwable t) {
+            logCallWarn("ensureMusicWebView", t);
+            musicInitialized = false;
+        }
+        updateMusicUi();
+    }
+
+    private void evalMusicJs(String js) {
+        if (musicWebView == null || ending) return;
+        mainHandler.post(() -> {
+            try {
+                if (musicWebView != null && !ending) {
+                    musicWebView.evaluateJavascript(js, null);
+                }
+            } catch (Throwable t) {
+                logCallWarn("evalMusicJs", t);
+            }
+        });
+    }
+
+    private void sendMusicSyncSignal(String action, int trackIndex, long positionMs, boolean playing) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", action);
+            payload.put("trackIndex", trackIndex);
+            payload.put("positionMs", Math.max(0L, positionMs));
+            payload.put("playing", playing);
+            payload.put("sentAt", System.currentTimeMillis());
+            emitSignal("music_sync", payload, "");
+        } catch (Throwable t) {
+            logCallWarn("sendMusicSyncSignal", t);
+        }
+    }
+
+    private void toggleMusicPlayback() {
+        ensureMusicWebView();
+        if (musicPlaying) {
+            musicPlaying = false;
+            try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
+            evalMusicJs("if (window.__gmPauseReport) window.__gmPauseReport(); else if (window.__gmPause) window.__gmPause();");
+            updateMusicUi();
+            return;
+        }
+        musicPlaying = true;
+        try { CallAudioController.setInAppMusicPlaying(true); } catch (Throwable ignored) {}
+        if (!musicReady) {
+            try {
+                pendingMusicRemote = new JSONObject()
+                    .put("action", "track")
+                    .put("trackIndex", musicTrackIndex)
+                    .put("positionMs", musicLastPositionMs)
+                    .put("playing", true)
+                    .put("localOrigin", true);
+            } catch (Throwable ignored) {}
+        } else {
+            if (musicTrackIndex < 0) {
+                musicTrackIndex = pickRandomMusicIndex(-1);
+                musicLastPositionMs = 0L;
+            }
+            evalMusicJs("if (window.__gmApply) window.__gmApply(" + musicTrackIndex + "," + musicLastPositionMs + ",true);");
+            sendMusicSyncSignal("track", musicTrackIndex, musicLastPositionMs, true);
+        }
+        updateMusicUi();
+    }
+
+    private void playRandomMusicTrack(boolean forcePlayIfStopped) {
+        ensureMusicWebView();
+        int nextIdx = pickRandomMusicIndex(musicTrackIndex);
+        musicTrackIndex = nextIdx;
+        musicLastPositionMs = 0L;
+        boolean shouldPlay = forcePlayIfStopped || musicPlaying;
+        musicPlaying = shouldPlay;
+        try { CallAudioController.setInAppMusicPlaying(shouldPlay); } catch (Throwable ignored) {}
+        if (!musicReady) {
+            try {
+                pendingMusicRemote = new JSONObject()
+                    .put("action", "track")
+                    .put("trackIndex", nextIdx)
+                    .put("positionMs", 0L)
+                    .put("playing", shouldPlay);
+            } catch (Throwable ignored) {}
+        } else {
+            evalMusicJs("if (window.__gmApply) window.__gmApply(" + nextIdx + ",0," + (shouldPlay ? "true" : "false") + ");");
+        }
+        sendMusicSyncSignal("track", nextIdx, 0L, shouldPlay);
+        updateMusicUi();
+    }
+
+    private void handleIncomingMusicSync(JSONObject payload) {
+        if (payload == null || ending) return;
+        final String action = payload.optString("action", "");
+        if (!"play".equals(action) && !"pause".equals(action) && !"track".equals(action) && !"seek".equals(action)) return;
+        final int idx = payload.optInt("trackIndex", musicTrackIndex);
+        long pos = Math.max(0L, payload.optLong("positionMs", 0L));
+        long sentAt = payload.optLong("sentAt", 0L);
+        final boolean shouldPlay = "play".equals(action) || ("track".equals(action) && payload.optBoolean("playing", false));
+        if (shouldPlay && sentAt > 0L) {
+            long drift = System.currentTimeMillis() - sentAt;
+            if (drift > 0L && drift < 2500L) pos += drift;
+        }
+        final long finalPos = pos;
+        musicRemoteGuardUntilMs = SystemClock.elapsedRealtime() + 2500L;
+        ensureMusicWebView();
+
+        if ("pause".equals(action)) {
+            musicPlaying = false;
+            musicLastPositionMs = finalPos;
+            if (idx >= 0) musicTrackIndex = idx;
+            try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
+            evalMusicJs("if (window.__gmPause) window.__gmPause();");
+            updateMusicUi();
+            return;
+        }
+        if ("seek".equals(action)) {
+            musicLastPositionMs = finalPos;
+            if (musicReady) {
+                evalMusicJs("if (window.__gmApply) window.__gmApply(-1," + finalPos + "," + (musicPlaying ? "true" : "false") + ");");
+            }
+            return;
+        }
+        // play or track
+        musicTrackIndex = idx;
+        musicLastPositionMs = finalPos;
+        musicPlaying = shouldPlay;
+        try { CallAudioController.setInAppMusicPlaying(shouldPlay); } catch (Throwable ignored) {}
+        if (!musicReady) {
+            pendingMusicRemote = payload;
+        } else {
+            evalMusicJs("if (window.__gmApply) window.__gmApply(" + idx + "," + finalPos + "," + (shouldPlay ? "true" : "false") + ");");
+        }
+        updateMusicUi();
+    }
+
+    private void destroyMusicWebView() {
+        try {
+            if (musicWebView != null) {
+                musicWebView.stopLoading();
+                if (musicWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) musicWebView.getParent()).removeView(musicWebView);
+                }
+                musicWebView.destroy();
+                musicWebView = null;
+            }
+        } catch (Throwable t) {
+            logCallWarn("destroyMusicWebView", t);
+        }
+        musicInitialized = false;
+        musicReady = false;
+        musicPlaying = false;
+        pendingMusicRemote = null;
+    }
+
+    private final class MusicJsBridge {
+        @JavascriptInterface
+        public void onReady(final int count) {
+            mainHandler.post(() -> {
+                if (ending) return;
+                musicReady = true;
+                if (count > 0) musicTrackCount = count;
+                if (pendingMusicRemote != null) {
+                    JSONObject p = pendingMusicRemote;
+                    pendingMusicRemote = null;
+                    int idx = p.optInt("trackIndex", -1);
+                    boolean localOrigin = p.optBoolean("localOrigin", false);
+                    long pos = Math.max(0L, p.optLong("positionMs", 0L));
+                    boolean doPlay = "play".equals(p.optString("action", "")) || p.optBoolean("playing", false);
+                    if (idx < 0 && doPlay) {
+                        idx = pickRandomMusicIndex(-1);
+                        musicTrackIndex = idx;
+                        pos = 0L;
+                        musicLastPositionMs = 0L;
+                    }
+                    if (doPlay) {
+                        try { CallAudioController.setInAppMusicPlaying(true); } catch (Throwable ignored) {}
+                    }
+                    evalMusicJs("if (window.__gmApply) window.__gmApply(" + idx + "," + pos + "," + (doPlay ? "true" : "false") + ");");
+                    if (localOrigin) {
+                        sendMusicSyncSignal("track", idx, pos, doPlay);
+                    }
+                }
+                updateMusicUi();
+            });
+        }
+
+        @JavascriptInterface
+        public void onLocalPause(final int idx, final long posMs) {
+            mainHandler.post(() -> {
+                if (ending) return;
+                musicPlaying = false;
+                if (idx >= 0) musicTrackIndex = idx;
+                musicLastPositionMs = Math.max(0L, posMs);
+                try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
+                sendMusicSyncSignal("pause", musicTrackIndex, musicLastPositionMs, false);
+                updateMusicUi();
+            });
+        }
+
+        @JavascriptInterface
+        public void onPlay(final int idx, final long posMs) {
+            mainHandler.post(() -> {
+                if (ending) return;
+                musicPlaying = true;
+                if (idx >= 0) musicTrackIndex = idx;
+                musicLastPositionMs = Math.max(0L, posMs);
+                try { CallAudioController.setInAppMusicPlaying(true); } catch (Throwable ignored) {}
+                updateMusicUi();
+            });
+        }
+
+        @JavascriptInterface
+        public void onPause(final int idx, final long posMs) {
+            mainHandler.post(() -> {
+                if (ending) return;
+                if (SystemClock.elapsedRealtime() < musicRemoteGuardUntilMs) return;
+                musicPlaying = false;
+                if (idx >= 0) musicTrackIndex = idx;
+                musicLastPositionMs = Math.max(0L, posMs);
+                try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
+                updateMusicUi();
+            });
+        }
+
+        @JavascriptInterface
+        public void onFinish() {
+            mainHandler.post(() -> {
+                if (ending) return;
+                if (SystemClock.elapsedRealtime() < musicRemoteGuardUntilMs) return;
+                if (musicTrackCount > 1) {
+                    musicRemoteGuardUntilMs = SystemClock.elapsedRealtime() + 2000L;
+                    int nextIdx = pickRandomMusicIndex(musicTrackIndex);
+                    musicTrackIndex = nextIdx;
+                    musicLastPositionMs = 0L;
+                    musicPlaying = true;
+                    try { CallAudioController.setInAppMusicPlaying(true); } catch (Throwable ignored) {}
+                    evalMusicJs("if (window.__gmApply) window.__gmApply(" + nextIdx + ",0,true);");
+                    sendMusicSyncSignal("track", nextIdx, 0L, true);
+                    updateMusicUi();
+                } else {
+                    musicPlaying = false;
+                    try { CallAudioController.setInAppMusicPlaying(false); } catch (Throwable ignored) {}
+                    updateMusicUi();
+                }
+            });
         }
     }
 }
