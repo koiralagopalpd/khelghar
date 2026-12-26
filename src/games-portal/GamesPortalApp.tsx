@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Download, ExternalLink, Gamepad2, Menu, Smartphone, X } from 'lucide-react';
+import { Download, ExternalLink, Gamepad2, Menu, Smartphone, X } from 'lucide-react';
 import { GAMES_CATALOG, type GameCategory, type GameMeta, type GameType } from '../games/catalog';
 import { STANDALONE_GAME_COMPONENTS } from './gamesRegistry';
 
@@ -164,6 +164,8 @@ export function GamesPortalApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const catalogScrollRef = useRef<HTMLDivElement | null>(null);
+  const gameScrollRef = useRef<HTMLDivElement | null>(null);
 
   const t = COPY[lang];
 
@@ -250,7 +252,9 @@ export function GamesPortalApp() {
     setMenuOpen(false);
     setActiveGame(id);
     updateUrlForGame(id, isEmbed);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (gameScrollRef.current) {
+      gameScrollRef.current.scrollTop = 0;
+    }
   };
 
   const exitGame = () => {
@@ -279,33 +283,11 @@ export function GamesPortalApp() {
   if (activeGame) {
     const ActiveGameComp = STANDALONE_GAME_COMPONENTS[activeGame];
     return (
-      <div className="min-h-dvh flex flex-col bg-[#08111B] text-slate-100">
-        <div className="sticky top-0 z-50 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0D1826]/95 px-3 py-2 backdrop-blur-md">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={exitGame}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:bg-white/10"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>{t.allGames}</span>
-            </button>
-            <div className="min-w-0 truncate text-sm font-bold text-white">
-              {lang === 'ne'
-                ? activeMeta?.titleNe || 'खेल'
-                : activeMeta?.titleEn || 'Game'}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={toggleLang}
-            className="inline-flex shrink-0 items-center rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
-          >
-            {t.langSwitch}
-          </button>
-        </div>
-
-        <div className="relative flex-1 overflow-auto">
+      <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#08111B] text-slate-100">
+        <div
+          ref={gameScrollRef}
+          className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain"
+        >
           <Suspense
             fallback={
               <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 p-6 text-center">
@@ -324,7 +306,7 @@ export function GamesPortalApp() {
         </div>
 
         {!isEmbed && (
-          <div className="border-t border-emerald-400/15 bg-[#0C1724] px-4 py-3">
+          <div className="shrink-0 border-t border-emerald-400/15 bg-[#0C1724] px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]">
             <div className="mx-auto flex max-w-4xl flex-col items-center justify-between gap-2 text-center sm:flex-row sm:text-left">
               <div className="text-xs text-slate-300">
                 <span className="font-semibold text-white">{t.playBarNoteBold}</span>{' '}
@@ -347,7 +329,10 @@ export function GamesPortalApp() {
   }
 
   return (
-    <div className="min-h-dvh bg-[#FAF9F6] text-[#0F1D2F]">
+    <div
+      ref={catalogScrollRef}
+      className="h-dvh w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[#FAF9F6] text-[#0F1D2F]"
+    >
       <header className="sticky top-0 z-30 border-b border-[#E8E5DE] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3">
           <a
@@ -521,7 +506,7 @@ export function GamesPortalApp() {
         </section>
       </main>
 
-      <footer className="border-t border-[#E8E5DE] bg-white px-4 py-4 text-center text-xs text-[#647082]">
+      <footer className="border-t border-[#E8E5DE] bg-white px-4 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-center text-xs text-[#647082]">
         <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-2 sm:flex-row">
           <span>© {new Date().getFullYear()} {t.footer}</span>
           <a

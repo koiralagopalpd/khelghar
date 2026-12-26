@@ -1,0 +1,1 @@
+import{a as e}from"./GameTopMenu-CRupRNKc.js";function t(t=`light`){if(typeof window<`u`&&e())try{let e=window.GChautariAndroid;if(e&&typeof e.hapticImpact==`function`){e.hapticImpact(t);return}if(typeof navigator<`u`&&typeof navigator.vibrate==`function`){let e=t===`heavy`?22:t===`success`?16:t===`medium`?12:7;navigator.vibrate(e)}}catch{}}export{t};
