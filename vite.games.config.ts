@@ -38,6 +38,10 @@ export default defineConfig(() => {
           if (fs.existsSync(publicAssets)) {
             fs.cpSync(publicAssets, distAssets, { recursive: true, force: true });
           }
+          const gamesManifestSrc = path.resolve(rootDir, 'public/games/games.json');
+          if (fs.existsSync(gamesManifestSrc)) {
+            fs.copyFileSync(gamesManifestSrc, path.join(distGamesDir, 'games.json'));
+          }
           fs.writeFileSync(path.join(distGamesDir, '_headers'), PORTAL_HEADERS, 'utf8');
         },
       },

@@ -1,0 +1,118 @@
+{
+  "hub_url": "/games/",
+  "apk_url": "https://github.com/koiralagopalpd/khelghar/releases/download/android-latest/g-chautari-latest.apk",
+  "games": [
+    {
+      "id": "pasa_ludo",
+      "name_en": "Ludo",
+      "name_ne": "लुडो",
+      "thumb": "/games/assets/ludo-card.webp",
+      "url": "/games/?game=pasa_ludo",
+      "category": "board dice"
+    },
+    {
+      "id": "snake_ladder",
+      "name_en": "Snakes & Ladders",
+      "name_ne": "सर्प र सिँढी",
+      "thumb": "/games/assets/snake-ladder-card.svg",
+      "url": "/games/?game=snake_ladder",
+      "category": "board dice kids"
+    },
+    {
+      "id": "bagh_chal",
+      "name_en": "Bagh-Chal",
+      "name_ne": "बाघचाल",
+      "thumb": "/games/assets/baghchal-card.webp",
+      "url": "/games/?game=bagh_chal",
+      "category": "nepali board strategy"
+    },
+    {
+      "id": "carrom",
+      "name_en": "Carrom Board",
+      "name_ne": "क्याराम बोर्ड",
+      "thumb": "/games/assets/carrom-card.webp",
+      "url": "/games/?game=carrom",
+      "category": "board skill"
+    },
+    {
+      "id": "tayal_chal",
+      "name_en": "Tayal-Chal",
+      "name_ne": "टायलचाल",
+      "thumb": "/games/assets/tayalchal-card.svg",
+      "url": "/games/?game=tayal_chal",
+      "category": "nepali puzzle"
+    },
+    {
+      "id": "call_break",
+      "name_en": "Call Break",
+      "name_ne": "कॉल ब्रेक",
+      "thumb": "/games/assets/callbreak-card.svg",
+      "url": "/games/?game=call_break",
+      "category": "card trick"
+    },
+    {
+      "id": "quiz",
+      "name_en": "Nepali Quiz",
+      "name_ne": "हाजिरी जवाफ",
+      "thumb": "/games/assets/quiz-card.svg",
+      "url": "/games/?game=quiz",
+      "category": "kids quiz"
+    },
+    {
+      "id": "yatra",
+      "name_en": "Nepal Journey",
+      "name_ne": "यात्रा",
+      "thumb": "/games/assets/yatra-card.svg",
+      "url": "/games/?game=yatra",
+      "category": "nepali puzzle"
+    },
+    {
+      "id": "twenty_nine",
+      "name_en": "29 Card Game",
+      "name_ne": "२९ तास (29)",
+      "thumb": "/games/assets/twentynine-card.svg",
+      "url": "/games/?game=twenty_nine",
+      "category": "card team"
+    },
+    {
+      "id": "baghchal_puzzle",
+      "name_en": "Bagh-Chal Puzzles",
+      "name_ne": "बाघचाल पजल",
+      "thumb": "/games/assets/baghchal-puzzle-card.svg",
+      "url": "/games/?game=baghchal_puzzle",
+      "category": "nepali puzzle strategy"
+    },
+    {
+      "id": "checkers",
+      "name_en": "Checkers",
+      "name_ne": "चेकर्स",
+      "thumb": "/games/assets/checkers-card.svg",
+      "url": "/games/?game=checkers",
+      "category": "board strategy"
+    },
+    {
+      "id": "akshar_khel",
+      "name_en": "Nepali Alphabet Fun",
+      "name_ne": "अक्षर खेल",
+      "thumb": "/games/assets/akshar-khel-card.svg",
+      "url": "/games/?game=akshar_khel",
+      "category": "kids learning"
+    },
+    {
+      "id": "hisab_daud",
+      "name_en": "Kids Math Sprint",
+      "name_ne": "हिसाब दौड",
+      "thumb": "/games/assets/hisab-daud-card.svg",
+      "url": "/games/?game=hisab_daud",
+      "category": "kids math"
+    },
+    {
+      "id": "nepal_khoj",
+      "name_en": "Nepal Explorer Memory",
+      "name_ne": "नेपाल खोज",
+      "thumb": "/games/assets/nepal-khoj-card.svg",
+      "url": "/games/?game=nepal_khoj",
+      "category": "kids memory"
+    }
+  ]
+}

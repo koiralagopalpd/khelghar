@@ -16,6 +16,7 @@ on:
       - 'src/types/game.ts'
       - 'src/index.css'
       - 'public/assets/**'
+      - 'public/games/games.json'
       - 'games.html'
       - 'vite.games.config.ts'
       - 'wrangler-games.jsonc'
